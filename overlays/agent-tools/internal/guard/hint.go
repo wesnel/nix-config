@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -15,7 +16,7 @@ import (
 // branch-changed event, from which the next edit reads the last; a
 // session without a plan gets no hint. It never denies. c is this host's
 // plans.
-func branchHint(session string, toolInput json.RawMessage, cwd string, c plans.Config) string {
+func branchHint(ctx context.Context, session string, toolInput json.RawMessage, cwd string, c plans.Config) string {
 	var in struct {
 		FilePath string `json:"file_path"`
 	}
@@ -23,7 +24,7 @@ func branchHint(session string, toolInput json.RawMessage, cwd string, c plans.C
 	if session == "" || in.FilePath == "" {
 		return ""
 	}
-	top, g := worktreeOf(expandPath(in.FilePath, cwd))
+	top, g := worktreeOf(ctx, expandPath(ctx, in.FilePath, cwd))
 	if top == "" {
 		return ""
 	}
@@ -35,13 +36,13 @@ func branchHint(session string, toolInput json.RawMessage, cwd string, c plans.C
 	}
 	// A branch or tip git did not give, as when it stalled, is not noted. A
 	// rebase in progress is on the branch it rebases (worktreeBranch).
-	branch, ok := worktreeBranch(g)
+	branch, ok := worktreeBranch(ctx, g)
 	if !ok {
 		return ""
 	}
 	tip := ""
 	if branch == "" {
-		if tip, ok = g.run("rev-parse", "--short", "HEAD"); !ok {
+		if tip, ok = g.run(ctx, "rev-parse", "--short", "HEAD"); !ok {
 			return ""
 		}
 	}

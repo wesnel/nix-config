@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -21,10 +23,11 @@ func AuthorizeGitStage(session, agent, worktree string) error {
 		return err
 	}
 	in := input{ToolName: gitStageTool, ToolInput: data, SessionID: session, AgentID: agent}
-	edits, _, reason := editPaths(in)
+	ctx := withStallRecord(env.With(context.Background(), env.Process()))
+	edits, _, reason := editPaths(ctx, in)
 	if reason == "" {
 		conf, confErr := loadPlans()
-		reason = checkOwner(in, edits, conf, confErr)
+		reason = checkOwner(ctx, in, edits, conf, confErr)
 	}
 	if reason != "" {
 		return fmt.Errorf("Git stage ownership: %s", reason)
@@ -55,7 +58,7 @@ func loadPlans() (*plans.Config, error) {
 // Shell edits are only those shellEdits names: a write through a script it
 // cannot read passes. edits are editPaths(in); conf is this host's plans,
 // and nil where confErr says why they cannot be loaded.
-func checkOwner(in input, edits []editPath, conf *plans.Config, confErr error) string {
+func checkOwner(ctx context.Context, in input, edits []editPath, conf *plans.Config, confErr error) string {
 	if len(edits) == 0 {
 		return ""
 	}
@@ -74,9 +77,9 @@ func checkOwner(in input, edits []editPath, conf *plans.Config, confErr error) s
 		}
 	}
 	if in.AgentID != "" {
-		return subagentEdits(in.AgentID, paths, owners, c.Dir)
+		return subagentEdits(ctx, in.AgentID, paths, owners, c.Dir)
 	}
-	if reason := checkNamedOwners(paths, owners); reason != "" {
+	if reason := checkNamedOwners(ctx, paths, owners); reason != "" {
 		return reason
 	}
 	for _, e := range edits {
@@ -86,7 +89,7 @@ func checkOwner(in input, edits []editPath, conf *plans.Config, confErr error) s
 			// calls still count.
 			continue
 		}
-		if reason := checkAssociatedWorktree(e, in, c, confErr, owners); reason != "" {
+		if reason := checkAssociatedWorktree(ctx, e, in, c, confErr, owners); reason != "" {
 			return reason
 		}
 	}
@@ -123,10 +126,10 @@ func pathsOf(edits []editPath) []string {
 // call is, as check reads it, and is a run of its own in a directory the
 // guard cannot know, since the session may be a shell anywhere. A
 // git_stage call edits the worktree it names, which must be absolute.
-func editPaths(in input) ([]editPath, []unreadRun, string) {
+func editPaths(ctx context.Context, in input) ([]editPath, []unreadRun, string) {
 	if line, ok, _ := shellCommand(in.ToolName, in.ToolInput, in.Cwd); ok {
 		// An input that does not decode is denied before.
-		edits, runs, reason := shellEdits(line.text, line.dir)
+		edits, runs, reason := shellEdits(ctx, line.text, line.dir)
 		if line.typed && reason == "" {
 			runs = append(runs, unreadRun{program: in.ToolName})
 		}
@@ -148,7 +151,7 @@ func editPaths(in input) ([]editPath, []unreadRun, string) {
 		var edits []editPath
 		for _, c := range changes {
 			if c.path != "" {
-				edits = append(edits, editPath{path: physical(rawPath(c.path, in.Cwd))})
+				edits = append(edits, editPath{path: physical(rawPath(ctx, c.path, in.Cwd))})
 			}
 		}
 		return edits, nil, ""
@@ -156,10 +159,10 @@ func editPaths(in input) ([]editPath, []unreadRun, string) {
 	return nil, nil, ""
 }
 
-func checkNamedOwners(paths []string, owners map[string]string) string {
+func checkNamedOwners(ctx context.Context, paths []string, owners map[string]string) string {
 	for _, p := range paths {
-		top, _ := worktreeOf(p)
-		if gitStalled.Load() {
+		top, _ := worktreeOf(ctx, p)
+		if gitStalled(ctx).Load() {
 			return stalledGit
 		}
 		if owner := owners[top]; top != "" && owner != "" && owner != plans.MainAgent {
@@ -171,15 +174,15 @@ func checkNamedOwners(paths []string, owners map[string]string) string {
 	return ""
 }
 
-func checkAssociatedWorktree(e editPath, in input, c plans.Config, err error, owners map[string]string) string {
-	top, g := worktreeOf(e.path)
-	if gitStalled.Load() {
+func checkAssociatedWorktree(ctx context.Context, e editPath, in input, c plans.Config, err error, owners map[string]string) string {
+	top, g := worktreeOf(ctx, e.path)
+	if gitStalled(ctx).Load() {
 		return stalledGit
 	}
 	if g.dir == "" {
 		return ""
 	}
-	opened, ok := openedRepo(g.dir)
+	opened, ok := openedRepo(ctx, g.dir)
 	if !ok {
 		return "The guard cannot determine the repository this edit changes. Ask the operator to repair its Git metadata before editing."
 	}
@@ -197,14 +200,14 @@ func checkAssociatedWorktree(e editPath, in input, c plans.Config, err error, ow
 		return fmt.Sprintf("The guard cannot read worktree associations: %v. Ask the operator to repair the plans before editing.", findErr)
 	}
 	if association == nil && owners[top] == "" && len(opened) > 0 && !slices.ContainsFunc(opened, func(path string) bool {
-		return !slices.ContainsFunc(scratchRoots(), func(root string) bool { return within(path, root) })
+		return !slices.ContainsFunc(scratchRoots(env.From(ctx)), func(root string) bool { return within(path, root) })
 	}) {
 		return ""
 	}
 	if len(opened) < 3 || resolved(opened[0]) == resolved(opened[1]) {
-		return mainCheckoutRefusal(e, opened)
+		return mainCheckoutRefusal(ctx, e, opened)
 	}
-	if reason := checkTaskBranch(g); reason != "" {
+	if reason := checkTaskBranch(ctx, g); reason != "" {
 		return reason
 	}
 	if in.SessionID == "" || association == nil || !slices.Contains(association.Matched, "session") {
@@ -217,8 +220,8 @@ func checkAssociatedWorktree(e editPath, in input, c plans.Config, err error, ow
 // opened names, is refused: where a cd on the line led its git command
 // into a linked worktree of that repository, the form the guard accepts,
 // git -C with that worktree's path; else to make a task worktree.
-func mainCheckoutRefusal(e editPath, opened []string) string {
-	if linked := linkedWorktreeOf(e.alsoIn, opened); linked != "" {
+func mainCheckoutRefusal(ctx context.Context, e editPath, opened []string) string {
+	if linked := linkedWorktreeOf(ctx, e.alsoIn, opened); linked != "" {
 		return fmt.Sprintf("This may run git in the repository's main checkout: the guard cannot tell that the cd before it still holds. "+
 			"Run that git command as `git -C %s ...`, without the cd.", shellQuote(linked))
 	}
@@ -238,9 +241,9 @@ func associatedPlan(c plans.Config, session, top string) (*plans.Found, error) {
 	return nil, nil
 }
 
-func checkTaskBranch(g gitState) string {
-	branch, branchOK := worktreeBranch(g)
-	defaults, defaultsOK := g.run("for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD")
+func checkTaskBranch(ctx context.Context, g gitState) string {
+	branch, branchOK := worktreeBranch(ctx, g)
+	defaults, defaultsOK := g.run(ctx, "for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD")
 	if !branchOK || !defaultsOK {
 		return "The guard cannot read this worktree's branch. Ask the operator to repair its Git metadata before editing."
 	}
@@ -262,12 +265,12 @@ func checkTaskBranch(g gitState) string {
 // HEAD it is the branch a rebase in progress will move, which head-name in
 // the worktree's git dir names; a rebase of a detached HEAD writes
 // "detached HEAD" there, which names no branch.
-func worktreeBranch(g gitState) (string, bool) {
-	branch, ok := g.run("branch", "--show-current")
+func worktreeBranch(ctx context.Context, g gitState) (string, bool) {
+	branch, ok := g.run(ctx, "branch", "--show-current")
 	if !ok || branch != "" {
 		return branch, ok
 	}
-	dir, ok := g.run("rev-parse", "--absolute-git-dir")
+	dir, ok := g.run(ctx, "rev-parse", "--absolute-git-dir")
 	if !ok {
 		return "", false
 	}
@@ -285,8 +288,8 @@ const openPlaces = scratchPlaces + " and the plans directory"
 
 // openRoots are the directories every edit fence leaves open: the scratch
 // roots, plansDir unless it is "", and devices such as /dev/null.
-func openRoots(plansDir string) []string {
-	roots := slices.Concat(scratchRoots(), []string{"/dev"})
+func openRoots(ctx context.Context, plansDir string) []string {
+	roots := slices.Concat(scratchRoots(env.From(ctx)), []string{"/dev"})
 	if plansDir != "" {
 		roots = append(roots, plansDir)
 	}
@@ -301,7 +304,7 @@ func isOpen(path string, roots []string) bool {
 // subagentEdits returns why agent may not edit one of paths, or "": it
 // edits only the worktrees owners gives it and openRoots(plansDir). A path
 // in a worktree owners names is the owner's alone, even in scratch.
-func subagentEdits(agent string, paths []string, owners map[string]string, plansDir string) string {
+func subagentEdits(ctx context.Context, agent string, paths []string, owners map[string]string, plansDir string) string {
 	var mine []string
 	for wt, a := range owners {
 		if a == agent {
@@ -309,12 +312,12 @@ func subagentEdits(agent string, paths []string, owners map[string]string, plans
 		}
 	}
 	sort.Strings(mine)
-	free := openRoots(plansDir)
+	free := openRoots(ctx, plansDir)
 	for _, p := range paths {
 		if within(p, "/dev") {
 			continue
 		}
-		top, _ := worktreeOf(p)
+		top, _ := worktreeOf(ctx, p)
 		if owner, named := owners[top]; top != "" && named {
 			if owner == agent {
 				continue
@@ -366,7 +369,7 @@ const subagentStash = "Every worktree shares one stash, so a sub-agent's entry c
 // restores a stash entry. It runs before check, whose rules for tagged
 // entries would otherwise answer first. The sub-agent is the event's
 // agent_id, as for checkOwner.
-func checkSubagentStash(in input) string {
+func checkSubagentStash(ctx context.Context, in input) string {
 	if in.AgentID == "" {
 		return ""
 	}
@@ -379,22 +382,22 @@ func checkSubagentStash(in input) string {
 		Command string `json:"command"`
 	}
 	json.Unmarshal(in.ToolInput, &args)
-	return stashWrites(args.Command, 0)
+	return stashWrites(ctx, args.Command, 0)
 }
 
 // stashWrites returns subagentStash if a command line runs a `git stash`
 // other than list or show, or "".
-func stashWrites(text string, depth int) string {
+func stashWrites(ctx context.Context, text string, depth int) string {
 	if depth > maxDepth {
 		return ""
 	}
 	v := visitor{
-		script: func(text string) string { return stashWrites(text, depth+1) },
+		script: func(text string) string { return stashWrites(ctx, text, depth+1) },
 		call:   checkStashWrite,
 	}
 	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 {
-			if reason := unwrap(call{words: words, expands: expands}, v); reason != "" {
+			if reason := unwrap(ctx, call{words: words, expands: expands}, v); reason != "" {
 				return reason
 			}
 		}
@@ -425,7 +428,7 @@ func checkStashWrite(c call) string {
 // worktreeOf is the top level of the worktree holding path, which need not
 // exist yet and may be a directory, with its symlinks resolved, and the git
 // state there; "" when none holds it.
-func worktreeOf(path string) (string, gitState) {
+func worktreeOf(ctx context.Context, path string) (string, gitState) {
 	if !filepath.IsAbs(path) {
 		return "", gitState{}
 	}
@@ -444,7 +447,7 @@ func worktreeOf(path string) (string, gitState) {
 		dir = parent
 	}
 	g := gitState{dir: dir}
-	top, ok := g.run("rev-parse", "--show-toplevel")
+	top, ok := g.run(ctx, "rev-parse", "--show-toplevel")
 	if !ok {
 		return "", g
 	}
@@ -471,28 +474,28 @@ var operationExits = map[string]map[string]bool{
 // after its words); and a refusal for a command
 // whose writes it cannot place. Each git write carries the other
 // directories its call is judged in after a cd (gitAfterCd).
-func shellEdits(text, dir string) ([]editPath, []unreadRun, string) {
+func shellEdits(ctx context.Context, text, dir string) ([]editPath, []unreadRun, string) {
 	var edits []editPath
 	var runs []unreadRun
 	var after gitAfterCd
-	reason := walkShell(text, dir, 0, func(c call, cwd string, first bool) string {
+	reason := walkShell(ctx, text, dir, 0, func(c call, cwd string, first bool) string {
 		if first {
 			after.endCall()
 		}
 		named := c.named()
-		runs = append(runs, unreadRunsOf(c.redirectedLast(), cwd)...)
+		runs = append(runs, unreadRunsOf(ctx, c.redirectedLast(), cwd)...)
 		if c.expands[0] && named.expands[0] {
 			return ""
 		}
 		// A cd's redirections open their files where it starts, before it
 		// changes directory: walkShell hands it on first.
-		for _, t := range changedFiles(base(named.words[0]), named.words[1:], redirections(c.words)) {
-			if p := fencePath(t, cwd); filepath.IsAbs(p) {
+		for _, t := range changedFiles(ctx, base(named.words[0]), named.words[1:], redirections(c.words)) {
+			if p := fencePath(ctx, t, cwd); filepath.IsAbs(p) {
 				edits = append(edits, editPath{path: p})
 			}
 		}
-		paths, reason := gitWritePaths(named, cwd)
-		after.visit(named, cwd, paths)
+		paths, reason := gitWritePaths(ctx, named, cwd)
+		after.visit(ctx, named, cwd, paths)
 		edits = append(edits, paths...)
 		return reason
 	})
@@ -526,9 +529,9 @@ type gitAfterCd struct {
 
 // visit reads named, a call walkShell gives in cwd, whose git writes are
 // edits.
-func (g *gitAfterCd) visit(named call, cwd string, edits []editPath) {
+func (g *gitAfterCd) visit(ctx context.Context, named call, cwd string, edits []editPath) {
 	if !named.expands[0] && (named.words[0] == "cd" || named.words[0] == "pushd") {
-		if to := cdTarget(named, cwd); to != "" {
+		if to := cdTarget(ctx, named, cwd); to != "" {
 			g.reached = addDir(g.reached, to)
 		}
 	}
@@ -570,23 +573,23 @@ func (g *gitAfterCd) endCall() {
 // b. A word that starts with a variable ($f.go, $out) is judged as cwd,
 // where the variable most often leads, so the guard never passes it
 // unjudged.
-func fencePath(word, cwd string) string {
+func fencePath(ctx context.Context, word, cwd string) string {
 	for _, p := range []string{"$PWD", "${PWD}"} {
 		if (word == p || strings.HasPrefix(word, p+"/")) && cwd != "" {
 			word = cwd + strings.TrimPrefix(word, p)
 			break
 		}
 	}
-	word = shellPath(word, true)
+	word = shellPath(ctx, word, true)
 	parts := strings.Split(word, "/")
 	i := slices.IndexFunc(parts, func(p string) bool { return strings.ContainsAny(p, "$`") })
 	switch {
 	case i < 0, slices.Contains(parts[i+1:], ".."):
-		return physical(rawPath(word, cwd))
+		return physical(rawPath(ctx, word, cwd))
 	case i == 1 && parts[0] == "":
 		return "/"
 	}
-	return physical(rawPath(strings.Join(parts[:i], "/"), cwd))
+	return physical(rawPath(ctx, strings.Join(parts[:i], "/"), cwd))
 }
 
 // gitWritePaths names the absolute paths a git command, run in cwd, writes,
@@ -595,11 +598,11 @@ func fencePath(word, cwd string) string {
 // the directory a worktree add runs in tagged, as is the one any other
 // command but git worktree's runs in; a refusal when a worktree target
 // cannot be resolved.
-func gitWritePaths(c call, cwd string) ([]editPath, string) {
+func gitWritePaths(ctx context.Context, c call, cwd string) ([]editPath, string) {
 	if base(c.words[0]) != "git" {
 		return nil, ""
 	}
-	words, dir, relocated := gitMutationLocation(c, cwd)
+	words, dir, relocated := gitMutationLocation(ctx, c, cwd)
 	if len(words) == 0 || !gitWrites[words[0]] || gitRead(words[0], words[1:]) || !filepath.IsAbs(dir) {
 		return nil, ""
 	}
@@ -614,12 +617,12 @@ func gitWritePaths(c call, cwd string) ([]editPath, string) {
 		positional := gitPositionals(words[0], words[1:])
 		var paths []editPath
 		if len(positional) > 1 {
-			paths = append(paths, editPath{path: fencePath(words[1+positional[1]], dir)})
+			paths = append(paths, editPath{path: fencePath(ctx, words[1+positional[1]], dir)})
 		}
 		return append(paths, editPath{path: dir, worktreeAdd: true}), ""
 	}
 	if len(words) > 1 && words[0] == "worktree" && (words[1] == "remove" || words[1] == "move") {
-		return worktreeMutationTargets(words, dir)
+		return worktreeMutationTargets(ctx, words, dir)
 	}
 	return []editPath{{path: dir, gitRan: true}}, ""
 }
@@ -627,17 +630,17 @@ func gitWritePaths(c call, cwd string) ([]editPath, string) {
 // linkedWorktreeOf is the one of dirs, the other directories a git
 // command was judged in, that is in a linked worktree of the repository
 // opened names, by its common directory; "" when none is or several are.
-func linkedWorktreeOf(dirs []string, opened []string) string {
+func linkedWorktreeOf(ctx context.Context, dirs []string, opened []string) string {
 	if len(opened) < 2 {
 		return ""
 	}
 	found := ""
 	for _, d := range dirs {
-		top, g := worktreeOf(d)
+		top, g := worktreeOf(ctx, d)
 		if top == "" {
 			continue
 		}
-		other, ok := openedRepo(g.dir)
+		other, ok := openedRepo(ctx, g.dir)
 		if !ok || len(other) < 3 || resolved(other[0]) == resolved(other[1]) || resolved(other[1]) != resolved(opened[1]) {
 			continue
 		}
@@ -649,7 +652,7 @@ func linkedWorktreeOf(dirs []string, opened []string) string {
 	return found
 }
 
-func gitMutationLocation(c call, cwd string) ([]string, string, bool) {
+func gitMutationLocation(ctx context.Context, c call, cwd string) ([]string, string, bool) {
 	dir, words := cwd, c.words[1:]
 	relocated := false
 	for _, kv := range append(slices.Clone(c.env), c.assigned...) {
@@ -665,7 +668,7 @@ func gitMutationLocation(c call, cwd string) ([]string, string, bool) {
 		}
 		switch {
 		case words[0] == "-C" && len(words) > 1:
-			dir = fencePath(words[1], dir)
+			dir = fencePath(ctx, words[1], dir)
 			words = words[2:]
 		case gitValueFlags[words[0]]:
 			words = words[min(2, len(words)):]
@@ -676,7 +679,7 @@ func gitMutationLocation(c call, cwd string) ([]string, string, bool) {
 	return words, dir, relocated
 }
 
-func worktreeMutationTargets(words []string, dir string) ([]editPath, string) {
+func worktreeMutationTargets(ctx context.Context, words []string, dir string) ([]editPath, string) {
 	args := words[2:]
 	for len(args) > 0 && (args[0] == "-f" || args[0] == "--force") {
 		args = args[1:]
@@ -691,37 +694,37 @@ func worktreeMutationTargets(words []string, dir string) ([]editPath, string) {
 	if len(args) != want || strings.HasPrefix(args[0], "-") {
 		return nil, "The guard cannot determine this worktree command's targets. Use an explicit worktree path and only --force or -- before it."
 	}
-	target, reason := worktreeTarget(dir, args[0])
+	target, reason := worktreeTarget(ctx, dir, args[0])
 	if reason != "" {
 		return nil, reason
 	}
 	paths := []editPath{{path: target}}
 	if want == 2 {
-		paths = append(paths, editPath{path: fencePath(args[1], dir)})
+		paths = append(paths, editPath{path: fencePath(ctx, args[1], dir)})
 	}
 	return paths, ""
 }
 
 // Require an absolute path so Git's suffix and case-matching rules cannot
 // select a different worktree from the one whose ownership is checked.
-func worktreeTarget(dir, word string) (string, string) {
+func worktreeTarget(ctx context.Context, dir, word string) (string, string) {
 	refusal := "The guard cannot resolve this worktree target. Use an existing worktree's absolute path from `git worktree list`."
 	if !filepath.IsAbs(word) || strings.ContainsAny(word, "$`") {
 		return "", refusal
 	}
 	g := gitState{dir: dir}
-	listing, ok := g.run("worktree", "list", "--porcelain", "-z")
+	listing, ok := g.run(ctx, "worktree", "list", "--porcelain", "-z")
 	if !ok {
-		if gitStalled.Load() {
+		if gitStalled(ctx).Load() {
 			return "", stalledGit
 		}
 		return "", refusal
 	}
-	path := resolved(fencePath(word, dir))
+	path := resolved(fencePath(ctx, word, dir))
 	for _, field := range strings.Split(listing, "\x00") {
 		if target, ok := strings.CutPrefix(field, "worktree "); ok {
 			if resolved(target) == path {
-				top, _ := worktreeOf(target)
+				top, _ := worktreeOf(ctx, target)
 				if top != "" && resolved(top) == path {
 					return top, ""
 				}

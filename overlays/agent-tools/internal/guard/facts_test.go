@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -41,7 +42,7 @@ func planned(t *testing.T) (main, linked string, p plans.Plan) {
 	os.Mkdir(main, 0o755)
 	os.Mkdir(scratch, 0o755)
 	old := scratchRoots
-	scratchRoots = func() []string { return []string{scratch} }
+	scratchRoots = func(env.Env) []string { return []string{scratch} }
 	t.Cleanup(func() { scratchRoots = old })
 	gitIn(t, main, "init", "-q", "-b", "main")
 	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
@@ -81,7 +82,7 @@ func claudeEvent(session, cwd, command, stdout string) string {
 func postHook(t *testing.T, event string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if code := Main([]string{"--post"}, strings.NewReader(event), &out, io.Discard); code != 0 {
+	if code := mainIn(guardCtx(t), []string{"--post"}, strings.NewReader(event), &out, io.Discard); code != 0 {
 		t.Errorf("%s: exit %d", event, code)
 	}
 	return out.String()

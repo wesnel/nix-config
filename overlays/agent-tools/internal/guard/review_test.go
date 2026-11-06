@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -34,7 +35,7 @@ func TestPendingPlanReview(t *testing.T) {
 		gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
 		gitIn(t, main, "worktree", "add", "-q", "-b", "loop", repo)
 		old := scratchRoots
-		scratchRoots = func() []string { return []string{scratch} }
+		scratchRoots = func(env.Env) []string { return []string{scratch} }
 		t.Cleanup(func() { scratchRoots = old })
 		c := plans.Config{Dir: filepath.Join(root, "agents"), Host: "box"}
 		config := filepath.Join(root, "config.json")

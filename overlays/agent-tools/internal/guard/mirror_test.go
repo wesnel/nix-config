@@ -13,11 +13,11 @@ import (
 )
 
 func TestMirrorBoundary(t *testing.T) {
-	root := fakeHome(t)
-	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	ctx, root := fakeHome(t)
+	ctx = bake(t, ctx, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	t.Run("reviewed native reads", func(t *testing.T) {
 		for _, name := range []string{"find_pages", "read_page"} {
-			if reason := CheckBaseline("mcp__codex_apps__chatgpt_space__"+name, json.RawMessage(`{}`)); reason != "" {
+			if reason := CheckBaseline(ctx, "mcp__codex_apps__chatgpt_space__"+name, json.RawMessage(`{}`)); reason != "" {
 				t.Errorf("reviewed read denied: %s", reason)
 			}
 		}
@@ -25,23 +25,23 @@ func TestMirrorBoundary(t *testing.T) {
 	t.Run("protected mirror state", func(t *testing.T) {
 		file := filepath.Join(agentplans.Dir(), "mirrors", "session.json")
 		in, _ := json.Marshal(map[string]string{"file_path": file, "content": "{}"})
-		if CheckBaseline("Write", in) == "" {
+		if CheckBaseline(ctx, "Write", in) == "" {
 			t.Error("mirror binding is writable")
 		}
-		if judge(t, root, "echo '{}' > "+file) == "" {
+		if judge(ctx, root, "echo '{}' > "+file) == "" {
 			t.Error("shell can overwrite binding")
 		}
 	})
 	t.Run("receipt cannot be forged by shell", func(t *testing.T) {
 		for _, cmd := range []string{"plan-dash record", "env plan-dash record", "sh -c 'plan-dash record'"} {
-			if judge(t, root, cmd) == "" {
+			if judge(ctx, root, cmd) == "" {
 				t.Errorf("shell can forge receipt: %s", cmd)
 			}
 		}
 	})
 	t.Run("session identity cannot be replaced", func(t *testing.T) {
 		for _, cmd := range []string{"CODEX_THREAD_ID=other plan-dash snapshot", "env CLAUDE_CODE_SESSION_ID=other plan-dash snapshot", "export CODEX_THREAD_ID=other; plan-dash snapshot", "unset CODEX_THREAD_ID; plan-dash snapshot"} {
-			if judge(t, root, cmd) == "" {
+			if judge(ctx, root, cmd) == "" {
 				t.Errorf("forged session allowed: %s", cmd)
 			}
 		}
@@ -49,12 +49,12 @@ func TestMirrorBoundary(t *testing.T) {
 	t.Run("subagent cannot prepare or claim", func(t *testing.T) {
 		for _, cmd := range []string{"plan-dash snapshot", "plan-dash claim", "plan-dash release", "sh -c 'plan-dash snapshot --open'"} {
 			args, _ := json.Marshal(map[string]string{"command": cmd})
-			if reason, _ := judgeInput(input{ToolName: "Bash", ToolInput: args, AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
+			if reason, _ := judgeInput(ctx, input{ToolName: "Bash", ToolInput: args, AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
 				t.Errorf("subagent mutation allowed: %s", cmd)
 			}
 		}
 		for tool, args := range map[string]string{"local_shell": `{"command":["plan-dash","snapshot"]}`, "Monitor": `{"command":"plan-dash snapshot"}`, "write_stdin": `{"chars":"plan-dash snapshot\n"}`} {
-			if reason, _ := judgeInput(input{ToolName: tool, ToolInput: json.RawMessage(args), AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
+			if reason, _ := judgeInput(ctx, input{ToolName: tool, ToolInput: json.RawMessage(args), AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
 				t.Errorf("subagent mutation allowed through %s", tool)
 			}
 		}
@@ -62,8 +62,8 @@ func TestMirrorBoundary(t *testing.T) {
 }
 
 func TestArtifactMirrorScope(t *testing.T) {
-	root := fakeHome(t)
-	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	ctx, root := fakeHome(t)
+	ctx = bake(t, ctx, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	config := filepath.Join(root, "config", "agent-tools", "config.json")
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
@@ -75,19 +75,19 @@ func TestArtifactMirrorScope(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "owner")
 	judgeArtifact := func(raw string, session string) string {
 		t.Helper()
-		reason, _ := judgeInput(input{ToolName: "Artifact", ToolInput: json.RawMessage(raw), SessionID: session, ToolUseID: "call", Cwd: root}, baseline)
+		reason, _ := judgeInput(ctx, input{ToolName: "Artifact", ToolInput: json.RawMessage(raw), SessionID: session, ToolUseID: "call", Cwd: root}, baseline)
 		return reason
 	}
 	ordinary := `{"command":"publish","url":"https://claude.ai/artifact/unrelated","file_path":"/tmp/ordinary.html"}`
 	ordinaryEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "owner", "tool_name": "Artifact", "tool_use_id": "ordinary", "tool_input": json.RawMessage(ordinary), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/unrelated"}})
-	if err := RecordMirror(ordinaryEvent); err != nil {
+	if err := RecordMirror(ctx, ordinaryEvent); err != nil {
 		t.Errorf("ordinary post-tool receipt produced hook error: %v", err)
 	}
 	for _, raw := range []string{ordinary, `{"command":"list"}`, `{"command":"read"}`} {
 		if reason := judgeArtifact(raw, "owner"); reason != "" {
 			t.Errorf("ordinary native Artifact refused: %s", reason)
 		}
-		if reason := CheckBaseline("Artifact", json.RawMessage(raw)); reason != "" {
+		if reason := CheckBaseline(ctx, "Artifact", json.RawMessage(raw)); reason != "" {
 			t.Errorf("ordinary Artifact refused without hook identity: %s", reason)
 		}
 	}
@@ -96,7 +96,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	in, _ := json.Marshal(map[string]any{"command": "publish", "file_path": m.File, "capabilities": map[string]any{}})
-	if reason := CheckBaseline("Artifact", in); reason == "" {
+	if reason := CheckBaseline(ctx, "Artifact", in); reason == "" {
 		t.Fatal("protected snapshot allowed without native identity")
 	}
 	if reason := judgeArtifact(string(in), "owner"); reason != "" {
@@ -109,14 +109,14 @@ func TestArtifactMirrorScope(t *testing.T) {
 	if reason := judgeArtifact(ordinary, "owner"); reason != "" {
 		t.Errorf("owning a mirror blocks unrelated publish: %s", reason)
 	}
-	if err := RecordMirror(ordinaryEvent); err != nil {
+	if err := RecordMirror(ctx, ordinaryEvent); err != nil {
 		t.Errorf("owning a mirror blocks unrelated post-tool receipt: %v", err)
 	}
 	update, _ := json.Marshal(map[string]any{"command": "publish", "url": "https://claude.ai/artifact/mirror", "file_path": m.File, "capabilities": map[string]any{}})
 	if reason := judgeArtifact(string(update), "owner"); reason != "" {
 		t.Fatalf("exact owned Artifact update refused: %s", reason)
 	}
-	if err := RecordMirror(ordinaryEvent); err != nil {
+	if err := RecordMirror(ctx, ordinaryEvent); err != nil {
 		t.Errorf("pending mirror blocks unrelated receipt: %v", err)
 	}
 	pending, err := agentplans.LoadMirror("claude:owner")
@@ -129,7 +129,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 		if reason := judgeArtifact(string(raw), "other"); reason == "" {
 			t.Errorf("cross-session mirror target allowed: %s", url)
 		}
-		if reason := CheckBaseline("Artifact", raw); reason == "" {
+		if reason := CheckBaseline(ctx, "Artifact", raw); reason == "" {
 			t.Errorf("mirror target allowed without hook identity: %s", url)
 		}
 	}
@@ -140,12 +140,12 @@ func TestArtifactMirrorScope(t *testing.T) {
 	}
 	for _, cwd := range []string{"", "relative"} {
 		event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Artifact", "cwd": cwd, "tool_input": map[string]any{"command": "publish", "file_path": "snapshot.html"}})
-		if err := RecordMirror(event); err == nil {
+		if err := RecordMirror(ctx, event); err == nil {
 			t.Errorf("relative post-tool source accepted cwd %q", cwd)
 		}
 	}
 	protectedEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "other", "tool_name": "Artifact", "tool_use_id": "wrong", "tool_input": map[string]any{"command": "publish", "url": "https://claude.ai/artifact/mirror", "file_path": "/tmp/other.html"}})
-	if err := RecordMirror(protectedEvent); err == nil {
+	if err := RecordMirror(ctx, protectedEvent); err == nil {
 		t.Error("protected receipt mismatch ignored")
 	}
 	for _, linkKind := range []string{"symlink", "hardlink"} {
@@ -160,7 +160,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, _ := json.Marshal(map[string]any{"command": "publish", "file_path": alias})
-		if reason := CheckBaseline("Artifact", raw); reason == "" {
+		if reason := CheckBaseline(ctx, "Artifact", raw); reason == "" {
 			t.Errorf("protected %s snapshot allowed", linkKind)
 		}
 	}
@@ -177,8 +177,8 @@ func TestArtifactMirrorScope(t *testing.T) {
 }
 
 func TestMirrorNative(t *testing.T) {
-	root := fakeHome(t)
-	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	ctx, root := fakeHome(t)
+	ctx = bake(t, ctx, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "session")
 	m, err := agentplans.PrepareMirror("codex:session", "plan", "Current plan", "<p>plan</p>", []byte("<p>plan</p>"))

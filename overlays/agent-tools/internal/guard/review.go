@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -20,11 +21,11 @@ import (
 // not held: its edits are fenced to its own worktree already (checkOwner).
 // edits and runs are editPaths(in); conf is this host's plans, and with
 // none nothing is held.
-func checkPlanReview(in input, edits []editPath, runs []unreadRun, conf *plans.Config) string {
+func checkPlanReview(ctx context.Context, in input, edits []editPath, runs []unreadRun, conf *plans.Config) string {
 	if !reviewHolds(in) || conf == nil {
 		return ""
 	}
-	free := openRoots(conf.Dir)
+	free := openRoots(ctx, conf.Dir)
 	runs = slices.DeleteFunc(slices.Clone(runs), func(r unreadRun) bool { return isOpen(r.where, free) })
 	paths := slices.DeleteFunc(pathsOf(edits), func(path string) bool { return isOpen(path, free) })
 	if len(paths)+len(runs) == 0 {
@@ -85,14 +86,14 @@ var editors = set("vi", "vim", "nvim")
 // a command. go test, emacs --batch and inline code (bash -c, python3 -c)
 // are not: the first two run code the change holds, and the shell's script
 // is read in turn.
-func unreadRunsOf(c call, cwd string) []unreadRun {
-	unread, sources := runsUnread(c)
+func unreadRunsOf(ctx context.Context, c call, cwd string) []unreadRun {
+	unread, sources := runsUnread(ctx, c)
 	if !unread {
 		return nil
 	}
 	out := []unreadRun{{program: c.words[0], where: cwd}}
 	for _, s := range sources {
-		if p := expandPath(s, cwd); filepath.IsAbs(p) {
+		if p := expandPath(ctx, s, cwd); filepath.IsAbs(p) {
 			out = append(out, unreadRun{program: c.words[0], where: p})
 		}
 	}
@@ -109,7 +110,7 @@ func unreadRunsOf(c call, cwd string) []unreadRun {
 // say so, what the program's location options name, and the local flake
 // nix run builds it from. Code on standard
 // input from the line itself (<<, <<<) is inline, as -c is.
-func runsUnread(c call) (bool, []string) {
+func runsUnread(ctx context.Context, c call) (bool, []string) {
 	if c.flake != "" {
 		return true, []string{c.flake}
 	}
@@ -118,7 +119,7 @@ func runsUnread(c call) (bool, []string) {
 	}
 	name, args := c.words[0], c.words[1:]
 	if strings.Contains(name, "/") {
-		if !systemProgram(name) {
+		if !systemProgram(ctx, name) {
 			return true, []string{name}
 		}
 		name = base(name)
@@ -209,10 +210,11 @@ var profileBin = regexp.MustCompile(`^/etc/profiles/per-user/[^/]+/bin$`)
 // systemProgram reports whether path, a program's, lies under one of
 // systemDirs, a per-user profile's bin or the user's ~/.nix-profile/bin,
 // with no .. to climb out.
-func systemProgram(path string) bool {
+func systemProgram(ctx context.Context, path string) bool {
 	if strings.Contains("/"+path+"/", "/../") || !strings.HasPrefix(path, "/") {
 		return false
 	}
+	home := homeDir(ctx)
 	for dir := filepath.Dir(path); dir != "/"; dir = filepath.Dir(dir) {
 		if slices.Contains(systemDirs, dir) || profileBin.MatchString(dir) || dir == home+"/.nix-profile/bin" {
 			return true

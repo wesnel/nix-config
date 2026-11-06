@@ -1,15 +1,16 @@
 package guard
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -21,7 +22,7 @@ import (
 // request, on a session's first commit, and after a command that logs a
 // hand-back or mints a sign-pass ID, as its output shows, it adds the line
 // that hands over the skill whose rules apply. Otherwise it prints nothing.
-func post(stdin io.Reader, stdout io.Writer) int {
+func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	var in struct {
 		ToolInput    json.RawMessage `json:"tool_input"`
 		ToolResponse json.RawMessage `json:"tool_response"`
@@ -39,18 +40,18 @@ func post(stdin io.Reader, stdout io.Writer) int {
 		return 0
 	}
 	if in.Cwd == "" {
-		in.Cwd, _ = os.Getwd()
+		in.Cwd = env.From(ctx).Dir()
 	}
 	texts := responseTexts(in.ToolResponse)
-	lines := recordFacts(in.SessionID, in.Cwd, args.Command, texts, time.Now())
-	if targets := pushedTo(texts); len(targets) > 0 && pushes(args.Command, 0) {
+	lines := recordFacts(ctx, in.SessionID, in.Cwd, args.Command, texts, time.Now())
+	if targets := pushedTo(texts); len(targets) > 0 && pushes(ctx, args.Command, 0) {
 		lines = append(lines, fmt.Sprintf("You just pushed to GitHub. Start `agent-pr wait ci %s` in the background now, "+
 			"and act on its result as the signing-pass skill's \"After a push\" says.", strings.Join(targets, " ")))
 	}
-	if writesPullRequest(args.Command, 0) {
+	if writesPullRequest(ctx, args.Command, 0) {
 		lines = append(lines, pullRequestRules)
 	}
-	if ran := handsBack(args.Command, 0); ran["log"] && loggedHandBack(texts) || ran["sign-id"] && mintedSignID(texts) {
+	if ran := handsBack(ctx, args.Command, 0); ran["log"] && loggedHandBack(texts) || ran["sign-id"] && mintedSignID(texts) {
 		lines = append(lines, retroRules)
 	}
 	if len(lines) == 0 {
@@ -68,14 +69,14 @@ const pullRequestRules = "You just opened or edited a pull request. Load the `pu
 
 // writesPullRequest reports whether a command line runs `gh pr create`,
 // `gh pr edit` or `agent-pr open`.
-func writesPullRequest(text string, depth int) bool {
+func writesPullRequest(ctx context.Context, text string, depth int) bool {
 	if depth > maxDepth {
 		return false
 	}
 	found := false
 	v := visitor{
 		script: func(text string) string {
-			found = found || writesPullRequest(text, depth+1)
+			found = found || writesPullRequest(ctx, text, depth+1)
 			return ""
 		},
 		call: func(c call) string {
@@ -95,7 +96,7 @@ func writesPullRequest(text string, depth int) bool {
 	}
 	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 {
-			unwrap(call{words: words, expands: expands}, v)
+			unwrap(ctx, call{words: words, expands: expands}, v)
 		}
 	}
 	return found
@@ -109,14 +110,14 @@ const retroRules = "You just logged a hand-back or minted a sign-pass ID. Load t
 // handsBack is what a command line runs that hands work back, each once:
 // "log" for `agent-plan log` with --kind handed-back, and "sign-id" for
 // `agent-plan sign-id`.
-func handsBack(text string, depth int) map[string]bool {
+func handsBack(ctx context.Context, text string, depth int) map[string]bool {
 	found := map[string]bool{}
 	if depth > maxDepth {
 		return found
 	}
 	v := visitor{
 		script: func(text string) string {
-			for name := range handsBack(text, depth+1) {
+			for name := range handsBack(ctx, text, depth+1) {
 				found[name] = true
 			}
 			return ""
@@ -138,7 +139,7 @@ func handsBack(text string, depth int) map[string]bool {
 	}
 	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 {
-			unwrap(call{words: words, expands: expands}, v)
+			unwrap(ctx, call{words: words, expands: expands}, v)
 		}
 	}
 	return found
@@ -172,19 +173,21 @@ func mintedSignID(texts []string) bool {
 
 // pushes reports whether a command line runs a command that pushes to
 // GitHub (pushers).
-func pushes(text string, depth int) bool { return len(pushers(text, depth)) > 0 }
+func pushes(ctx context.Context, text string, depth int) bool {
+	return len(pushers(ctx, text, depth)) > 0
+}
 
 // pushers are the commands a command line runs that push to GitHub, each
 // once: `agent-pr open` or `agent-pr push` without --dry-run, or
 // `git sign-pass` with --push or --set-upstream.
-func pushers(text string, depth int) map[string]bool {
+func pushers(ctx context.Context, text string, depth int) map[string]bool {
 	found := map[string]bool{}
 	if depth > maxDepth {
 		return found
 	}
 	v := visitor{
 		script: func(text string) string {
-			for name := range pushers(text, depth+1) {
+			for name := range pushers(ctx, text, depth+1) {
 				found[name] = true
 			}
 			return ""
@@ -198,7 +201,7 @@ func pushers(text string, depth int) map[string]bool {
 	}
 	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 {
-			unwrap(call{words: words, expands: expands}, v)
+			unwrap(ctx, call{words: words, expands: expands}, v)
 		}
 	}
 	return found

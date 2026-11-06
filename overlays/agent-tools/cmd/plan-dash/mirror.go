@@ -118,7 +118,7 @@ func mirrorClaim(release bool, stdout, stderr io.Writer) int {
 func mirrorRecord(stdin io.Reader, stdout, stderr io.Writer) int {
 	data, err := io.ReadAll(io.LimitReader(stdin, 2<<20))
 	if err == nil {
-		err = guard.RecordMirror(data)
+		err = guard.RecordMirror(context.Background(), data)
 	}
 	return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 }

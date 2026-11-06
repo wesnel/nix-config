@@ -19,7 +19,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -29,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -77,13 +77,19 @@ const (
 // denial it cannot write, goes to stderr with exit 2, Claude Code's status
 // for a blocked call, and a tool input it cannot read is denied.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return mainIn(env.With(context.Background(), env.Process()), args, stdin, stdout, stderr)
+}
+
+// mainIn is Main run under the Env of ctx: its variables and working
+// directory stand for the guard's own.
+func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	who := baseline
 	switch {
 	case len(args) == 1 && args[0] == "--baseline":
 	case len(args) == 1 && args[0] == "--reviewer":
 		who = reviewer
 	case len(args) == 1 && args[0] == "--post":
-		return post(stdin, stdout)
+		return post(withStallRecord(ctx), stdin, stdout)
 	default:
 		fmt.Fprintf(stderr, "agent-ops guard: takes --baseline, --reviewer or --post; got %q\n", args)
 		return 1
@@ -94,13 +100,13 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if in.Cwd == "" {
-		in.Cwd, _ = os.Getwd()
+		in.Cwd = env.From(ctx).Dir()
 	}
 	var hint string
 	var updatedInput map[string]any
-	reason := judged(func() string {
+	reason := judged(ctx, func(ctx context.Context) string {
 		var reason string
-		reason, hint, updatedInput = judgeCall(in, who)
+		reason, hint, updatedInput = judgeCall(ctx, in, who)
 		return reason
 	})
 	if in.TurnID != "" && who == baseline && (reason == opsCall || nativeMCPApproval(in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
@@ -148,8 +154,8 @@ func writeAllowed(stdout io.Writer, updatedInput map[string]any, hint string) {
 
 // judgeCall is judgeInput's reason and hint, and for a Codex git_stage
 // call it allows, the input the call runs with, which carries its grant.
-func judgeCall(in input, who role) (string, string, map[string]any) {
-	reason, hint := judgeInput(in, who)
+func judgeCall(ctx context.Context, in input, who role) (string, string, map[string]any) {
+	reason, hint := judgeInput(ctx, in, who)
 	if reason != "" || !codexGitStage(in) {
 		return reason, hint, nil
 	}
@@ -157,11 +163,11 @@ func judgeCall(in input, who role) (string, string, map[string]any) {
 	return reason, "", updatedInput
 }
 
-func judgeInput(in input, who role) (string, string) {
-	if handled, reason := checkMirror(in, who); handled {
+func judgeInput(ctx context.Context, in input, who role) (string, string) {
+	if handled, reason := checkMirror(ctx, in, who); handled {
 		return reason, ""
 	}
-	if reason := checkSubagentStash(in); reason != "" {
+	if reason := checkSubagentStash(ctx, in); reason != "" {
 		return reason, ""
 	}
 	// Claude Code's shell, where its sandbox's exclusions apply; Codex
@@ -170,32 +176,32 @@ func judgeInput(in input, who role) (string, string) {
 	claudeShell := in.ToolName == "Bash" && in.TurnID == "" && who == baseline
 	shell, _, _ := shellCommand(in.ToolName, in.ToolInput, in.Cwd)
 	if claudeShell {
-		if reason := checkExcludedAlone(shell.text); reason != "" {
+		if reason := checkExcludedAlone(ctx, shell.text); reason != "" {
 			return reason, ""
 		}
 	}
 	// Codex's git_stage is judged by its worktree's owner, as an edit,
 	// rather than by the approval every other agent_ops call gets.
-	if reason := check(in.ToolName, in.ToolInput, who, in.Cwd); reason != "" && (reason != opsCall || !codexGitStage(in)) {
+	if reason := check(ctx, in.ToolName, in.ToolInput, who, in.Cwd); reason != "" && (reason != opsCall || !codexGitStage(in)) {
 		return reason, ""
 	}
 	if claudeShell {
-		if reason := checkPlainGh(shell.text); reason != "" {
+		if reason := checkPlainGh(ctx, shell.text); reason != "" {
 			return reason, ""
 		}
 	}
 	// Codex alone keeps a command's terminal for write_stdin.
-	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(shell.text) {
+	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(ctx, shell.text) {
 		return readsTerminal, ""
 	}
-	return judgeEdits(in)
+	return judgeEdits(ctx, in)
 }
 
 // judgeEdits is judgeInput's checks of a call's edits, which share its
 // paths and this host's plans: why the call is denied, or the branch
 // hint for a file edit.
-func judgeEdits(in input) (string, string) {
-	edits, runs, reason := editPaths(in)
+func judgeEdits(ctx context.Context, in input) (string, string) {
+	edits, runs, reason := editPaths(ctx, in)
 	if reason != "" {
 		return reason, ""
 	}
@@ -208,15 +214,15 @@ func judgeEdits(in input) (string, string) {
 	if len(edits)+len(runs) > 0 {
 		conf, confErr = loadPlans()
 	}
-	if reason := checkOwner(in, edits, conf, confErr); reason != "" {
+	if reason := checkOwner(ctx, in, edits, conf, confErr); reason != "" {
 		return reason, ""
 	}
-	if reason := checkPlanReview(in, edits, runs, conf); reason != "" {
+	if reason := checkPlanReview(ctx, in, edits, runs, conf); reason != "" {
 		return reason, ""
 	}
 	// The hint runs git too, so it is judged with the rest.
 	if conf != nil && (in.ToolName == "Edit" || in.ToolName == "Write" || in.ToolName == "MultiEdit") {
-		return "", branchHint(in.SessionID, in.ToolInput, in.Cwd, *conf)
+		return "", branchHint(ctx, in.SessionID, in.ToolInput, in.Cwd, *conf)
 	}
 	return "", ""
 }
@@ -259,18 +265,18 @@ const unreadable = "The guard cannot read this call's input, so it cannot check 
 	"argument under its documented name and type, or put the command in your report for the operator."
 
 // CheckBaseline returns why a tool call by an ordinary session, run in the
-// current directory, is denied, or "" to allow it.
-func CheckBaseline(tool string, toolInput json.RawMessage) string {
-	dir, _ := os.Getwd()
-	return judged(func() string { return check(tool, toolInput, baseline, dir) })
+// working directory of ctx's Env, is denied, or "" to allow it.
+func CheckBaseline(ctx context.Context, tool string, toolInput json.RawMessage) string {
+	dir := env.From(ctx).Dir()
+	return judged(ctx, func(ctx context.Context) string { return check(ctx, tool, toolInput, baseline, dir) })
 }
 
 // CheckReviewer is CheckBaseline for a reviewer, which only reads: it is also
 // denied git commands that change the repository and every agent-pr command
 // but the reading ones, and is told so whichever rule a call breaks.
-func CheckReviewer(tool string, toolInput json.RawMessage) string {
-	dir, _ := os.Getwd()
-	return judged(func() string { return check(tool, toolInput, reviewer, dir) })
+func CheckReviewer(ctx context.Context, tool string, toolInput json.RawMessage) string {
+	dir := env.From(ctx).Dir()
+	return judged(ctx, func(ctx context.Context) string { return check(ctx, tool, toolInput, reviewer, dir) })
 }
 
 // check returns a denial's reason, which reaches the agent verbatim: a first
@@ -278,9 +284,9 @@ func CheckReviewer(tool string, toolInput json.RawMessage) string {
 // backticks or handing the step to the operator. A reason that only says no
 // sends the agent looking for another way through. TestCheck and TestPolicy
 // hold every reason to this.
-func check(tool string, toolInput json.RawMessage, who role, dir string) string {
+func check(ctx context.Context, tool string, toolInput json.RawMessage, who role, dir string) string {
 	if tool == "Artifact" {
-		protected, err := artifactMirrorScope(toolInput, dir)
+		protected, err := artifactMirrorScope(ctx, toolInput, dir)
 		if err != nil {
 			return unreadable
 		}
@@ -297,7 +303,7 @@ func check(tool string, toolInput json.RawMessage, who role, dir string) string 
 		if err != nil {
 			return unreadable
 		}
-		reason := command(line.text, 0, who, line.dir, checkout, line.background)
+		reason := command(ctx, line.text, 0, who, line.dir, checkout, line.background)
 		if reason != "" && line.typed {
 			return typed + reason
 		}
@@ -305,12 +311,12 @@ func check(tool string, toolInput json.RawMessage, who role, dir string) string 
 	}
 	switch {
 	case tool == "ExitWorktree":
-		return checkExitWorktree(toolInput, dir)
+		return checkExitWorktree(ctx, toolInput, dir)
 	case tool == "Edit" || tool == "Write" || tool == "MultiEdit" || tool == "NotebookEdit" || tool == "apply_patch":
-		if reason := checkLoopSettings(tool, toolInput, dir); reason != "" {
+		if reason := checkLoopSettings(ctx, tool, toolInput, dir); reason != "" {
 			return reason
 		}
-		return checkFileTool(tool, toolInput, dir)
+		return checkFileTool(ctx, tool, toolInput, dir)
 	}
 	return ""
 }
@@ -396,7 +402,7 @@ const maxDepth = 3
 
 // command judges a command line run in dir, from a call made in checkout,
 // in the background when background is set.
-func command(text string, depth int, who role, dir, checkout string, background bool) string {
+func command(ctx context.Context, text string, depth int, who role, dir, checkout string, background bool) string {
 	if depth > maxDepth {
 		return ""
 	}
@@ -415,7 +421,7 @@ func command(text string, depth int, who role, dir, checkout string, background 
 		}
 	}
 	// The dump in `env | grep PATTERN` is checked with its search.
-	if envSearch(text, calls) {
+	if envSearch(ctx, text, calls) {
 		calls, backgrounds, ends, tops = calls[1:], backgrounds[1:], ends[1:], tops[1:]
 	}
 	files := readableFiles(depth, len(calls), dir)
@@ -436,10 +442,10 @@ func command(text string, depth int, who role, dir, checkout string, background 
 	moved := false
 	v := visitor{
 		script: func(text string) string {
-			return commandsInDirs(text, depth+1, who, w.here, checkout, bg)
+			return commandsInDirs(ctx, text, depth+1, who, w.here, checkout, bg)
 		},
 		call: func(c call) string {
-			if changed, reason := checkDirectoryChange(c, &w, who, files, checkout, end); changed {
+			if changed, reason := checkDirectoryChange(ctx, c, &w, who, files, checkout, end); changed {
 				return reason
 			}
 			if !bg && longSleep(c.named()) {
@@ -449,18 +455,18 @@ func command(text string, depth int, who role, dir, checkout string, background 
 			if top {
 				assigned = commandAssignments(c, assigned)
 			}
-			if reason := programInDirs(c, who, files, w.here, checkout); reason != "" {
+			if reason := programInDirs(ctx, c, who, files, w.here, checkout); reason != "" {
 				return reason
 			}
-			staged = append(staged, stagedPaths(c, w.here, moved)...)
+			staged = append(staged, stagedPaths(ctx, c, w.here, moved)...)
 			moved = movesGit(c, moved)
 			return ""
 		},
 	}
 	for i, c := range calls {
 		bg, end, top = backgrounds[i], ends[i], tops[i]
-		w.begin(c)
-		if reason := unwrap(c, v); reason != "" {
+		w.begin(ctx, c)
+		if reason := unwrap(ctx, c, v); reason != "" {
 			return reason
 		}
 		w.next(end)
@@ -479,9 +485,9 @@ func readableFiles(depth, calls int, dir string) string {
 	return ""
 }
 
-func commandsInDirs(text string, depth int, who role, dirs []string, checkout string, background bool) string {
+func commandsInDirs(ctx context.Context, text string, depth int, who role, dirs []string, checkout string, background bool) string {
 	for _, cwd := range dirs {
-		if reason := command(text, depth, who, cwd, checkout, background); reason != "" {
+		if reason := command(ctx, text, depth, who, cwd, checkout, background); reason != "" {
 			return reason
 		}
 	}
@@ -498,25 +504,25 @@ func commandAssignments(c call, assigned []string) []string {
 	return assigned
 }
 
-func checkDirectoryChange(c call, w *cwds, who role, files, checkout, end string) (bool, string) {
+func checkDirectoryChange(ctx context.Context, c call, w *cwds, who role, files, checkout, end string) (bool, string) {
 	p := c.named()
 	if len(p.words) > 0 && !p.expands[0] && (p.words[0] == "cd" || p.words[0] == "pushd") {
 		// Redirections before cd open their files where the
 		// command starts, before it changes directory.
 		if len(p.words) < len(c.words) {
-			if reason := programInDirs(c, who, files, w.here, checkout); reason != "" {
+			if reason := programInDirs(ctx, c, who, files, w.here, checkout); reason != "" {
 				return true, reason
 			}
 		}
-		w.cd(p, end)
+		w.cd(ctx, p, end)
 		return true, ""
 	}
 	return false, ""
 }
 
-func programInDirs(c call, who role, files string, dirs []string, checkout string) string {
+func programInDirs(ctx context.Context, c call, who role, files string, dirs []string, checkout string) string {
 	for _, cwd := range dirs {
-		if reason := program(c, who, files, cwd, checkout); reason != "" {
+		if reason := program(ctx, c, who, files, cwd, checkout); reason != "" {
 			return reason
 		}
 	}
@@ -542,28 +548,28 @@ func unset(assigned, args []string) []string {
 // is unknown and the target relative. Of what the shell expands, the guard
 // takes $TMPDIR and $HOME, which it knows, and leaves the rest to the
 // shell.
-func cdTarget(c call, cwd string) string {
+func cdTarget(ctx context.Context, c call, cwd string) string {
 	args, expands := c.words[1:], c.expands[1:]
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") && args[0] != "-" {
 		args, expands = args[1:], expands[1:]
 	}
 	if len(args) == 0 {
-		return home
+		return homeDir(ctx)
 	}
 	word := args[0]
 	if expands[0] {
-		if word = shellPath(word, true); strings.ContainsAny(word, "$`") {
+		if word = shellPath(ctx, word, true); strings.ContainsAny(word, "$`") {
 			return ""
 		}
 	}
 	if word == "-" {
 		return ""
 	}
-	path := expandPath(word, cwd)
+	path := expandPath(ctx, word, cwd)
 	// A .. after a link climbs from where the link leads, which cleaning
 	// the spelling would not.
 	if strings.Contains("/"+word+"/", "/../") {
-		path = physical(rawPath(word, cwd))
+		path = physical(rawPath(ctx, word, cwd))
 	}
 	if !filepath.IsAbs(path) {
 		return ""
@@ -574,14 +580,14 @@ func cdTarget(c call, cwd string) string {
 // program judges a call once unwrap has found the program it runs, in dir,
 // from a call made in checkout. The rules after checkSession go by the
 // program, which follows any redirections before it (call.named).
-func program(c call, who role, files, dir, checkout string) string {
-	if reason := checkCallEnvironment(c, dir); reason != "" {
+func program(ctx context.Context, c call, who role, files, dir, checkout string) string {
+	if reason := checkCallEnvironment(ctx, c, dir); reason != "" {
 		return reason
 	}
 	if len(c.words) == 0 || c.expands[0] && c.named().expands[0] {
 		return ""
 	}
-	if reason := checkSession(c, dir); reason != "" {
+	if reason := checkSession(ctx, c, dir); reason != "" {
 		return reason
 	}
 	staged := c.staged
@@ -593,11 +599,11 @@ func program(c call, who role, files, dir, checkout string) string {
 	case name == "pr-loop" || name == "git-delegate":
 		return obsoleteCommand
 	case name == "git":
-		return checkGit(words, c.expands, c.env, who, dir, checkout, c.fed, staged)
+		return checkGit(ctx, words, c.expands, c.env, who, dir, checkout, c.fed, staged)
 	case name == "gh":
-		return checkGhCall(c, who, files, dir)
+		return checkGhCall(ctx, c, who, files, dir)
 	case name == "agent-pr":
-		return checkPrLoop(words[1:], who)
+		return checkPrLoop(ctx, words[1:], who)
 	case name == "agent-ops" && who == reviewer && (len(words) < 2 || words[1] != "setup-command"):
 		return reviewerReport
 	case name == "agent-review" && who == reviewer:
@@ -620,17 +626,17 @@ func program(c call, who role, files, dir, checkout string) string {
 	return ""
 }
 
-func checkGhCall(c call, who role, files, dir string) string {
+func checkGhCall(ctx context.Context, c call, who role, files, dir string) string {
 	if reason := checkGh(c.words[1:], c.expands[1:], files, who); reason != "" {
 		if who == reviewer {
 			return reviewerReport
 		}
 		return reason
 	}
-	return checkPublicGh(c.words[1:], c.expands[1:], dir)
+	return checkPublicGh(ctx, c.words[1:], c.expands[1:], dir)
 }
 
-func checkCallEnvironment(c call, dir string) string {
+func checkCallEnvironment(ctx context.Context, c call, dir string) string {
 	if reason := checkMirrorEnvironment(c); reason != "" {
 		return reason
 	}
@@ -640,7 +646,7 @@ func checkCallEnvironment(c call, dir string) string {
 	if reason := checkNgrokEnv(c); reason != "" {
 		return reason
 	}
-	if reason := checkLoopStart(c.named(), dir); reason != "" {
+	if reason := checkLoopStart(ctx, c.named(), dir); reason != "" {
 		return reason
 	}
 	return ""
@@ -868,14 +874,14 @@ const includeConfig = "A git config include makes git read a file this session c
 // file with an [alias] section, in the text written or already there, as
 // an included file may hold, gains no `!`. dir is the session's, as
 // gitConfigFile takes it.
-func gitConfigAlias(path, dir, text string) string {
+func gitConfigAlias(ctx context.Context, path, dir, text string) string {
 	existing := ""
 	if f, err := os.Open(path); err == nil {
 		data, _ := io.ReadAll(io.LimitReader(f, 1<<20))
 		f.Close()
 		existing = string(data)
 	}
-	if !gitConfigFile(path, dir) {
+	if !gitConfigFile(ctx, path, dir) {
 		if (aliasSection.MatchString(text) || aliasSection.MatchString(existing)) && strings.Contains(text, "!") {
 			return shellAlias
 		}
@@ -901,8 +907,8 @@ func gitConfigAlias(path, dir, text string) string {
 // submodule's git directory (inModules), counts too, as written or with
 // its links resolved, in any case where names fold it, for files and
 // directories that are not there yet.
-func gitConfigFile(path, dir string) bool {
-	if filepath.IsAbs(path) && knownGitConfig(path, dir) {
+func gitConfigFile(ctx context.Context, path, dir string) bool {
+	if filepath.IsAbs(path) && knownGitConfig(ctx, path, dir) {
 		return true
 	}
 	for _, p := range []string{filepath.Clean(path), physical(path)} {
@@ -919,13 +925,14 @@ func gitConfigFile(path, dir string) bool {
 	return false
 }
 
-func knownGitConfig(path, dir string) bool {
-	config := os.Getenv("XDG_CONFIG_HOME")
+func knownGitConfig(ctx context.Context, path, dir string) bool {
+	home := homeDir(ctx)
+	config := env.From(ctx).Get("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(config) {
 		config = filepath.Join(home, ".config")
 	}
 	known := []string{filepath.Join(home, ".gitconfig"), filepath.Join(config, "git", "config")}
-	dirs, complete := gitDirsFor(path, dir)
+	dirs, complete := gitDirsFor(ctx, path, dir)
 	if !complete {
 		return true // a git directory the guard did not look at may hold it
 	}
@@ -946,9 +953,9 @@ func knownGitConfig(path, dir string) bool {
 // for a file not there yet, config or a name outside ASCII in a .git
 // directory or a submodule's git directory (inModules), as written or
 // with its links resolved, in any case where names fold it.
-func sharedConfigFile(path, dir string) bool {
+func sharedConfigFile(ctx context.Context, path, dir string) bool {
 	if filepath.IsAbs(path) {
-		dirs, complete := gitDirsFor(path, dir)
+		dirs, complete := gitDirsFor(ctx, path, dir)
 		if !complete {
 			return true // a git directory the guard did not look at may hold it
 		}
@@ -1004,7 +1011,7 @@ func inModules(dir string) bool {
 // directory of dir's repository and every submodule's git directory under
 // them (submoduleGitDirs). complete is false when there were more of those
 // than the guard looks at.
-func gitDirsFor(path, dir string) (dirs []string, complete bool) {
+func gitDirsFor(ctx context.Context, path, dir string) (dirs []string, complete bool) {
 	complete = true
 	for d := filepath.Dir(physical(path)); ; d = filepath.Dir(d) {
 		if info, err := os.Stat(filepath.Join(d, ".git")); err == nil && info.IsDir() {
@@ -1025,7 +1032,7 @@ func gitDirsFor(path, dir string) (dirs []string, complete bool) {
 	if !ok || st.Nlink <= 1 {
 		return dirs, complete
 	}
-	out, ok := (gitState{dir: dir}).run("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	out, ok := (gitState{dir: dir}).run(ctx, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	if !ok {
 		return dirs, complete
 	}
@@ -1081,11 +1088,11 @@ var submoduleScanLimit = 1000
 // unscanned reports whether path, written from a session in dir, is a hard
 // link the guard cannot rule out being a git config, since there are more
 // submodule git directories than it looks at (gitDirsFor).
-func unscanned(path, dir string) bool {
+func unscanned(ctx context.Context, path, dir string) bool {
 	if !filepath.IsAbs(path) {
 		return false
 	}
-	_, complete := gitDirsFor(path, dir)
+	_, complete := gitDirsFor(ctx, path, dir)
 	return !complete
 }
 
@@ -1186,7 +1193,7 @@ const readyByOperator = "Marking pull requests ready notifies reviewers and is t
 // merging, and accepting a CI failure as not the PR's. The loop's mode is
 // the guard's own PR_LOOP_MODE, which review-loop sets for the session
 // and its hooks.
-func checkPrLoop(args []string, who role) string {
+func checkPrLoop(ctx context.Context, args []string, who role) string {
 	if len(args) == 0 {
 		return ""
 	}
@@ -1204,7 +1211,7 @@ func checkPrLoop(args []string, who role) string {
 	if who == reviewer && !reviewerReads[args[0]] && !waitCI {
 		return reviewerReport
 	}
-	if args[0] == "reply" && os.Getenv("PR_LOOP_MODE") != "bots" {
+	if args[0] == "reply" && env.From(ctx).Get("PR_LOOP_MODE") != "bots" {
 		return replyByOperator
 	}
 	for _, a := range args[1:] {
@@ -1328,8 +1335,8 @@ func branchWrites(args []string) bool {
 // the hook's directory. expands says which words the shell expands, fed
 // that xargs adds more, and staged what a git add earlier on the line
 // stages (stagedPaths).
-func checkGit(words []string, expands []bool, env []string, who role, dir, checkout string, fed bool, staged []string) string {
-	i, config, located, dir, physical, reason := gitInvocationOptions(words, expands, dir)
+func checkGit(ctx context.Context, words []string, expands []bool, env []string, who role, dir, checkout string, fed bool, staged []string) string {
+	i, config, located, dir, physical, reason := gitInvocationOptions(ctx, words, expands, dir)
 	if reason != "" {
 		return reason
 	}
@@ -1341,7 +1348,7 @@ func checkGit(words []string, expands []bool, env []string, who role, dir, check
 		return obsoleteCommand
 	}
 	if who == reviewer && !gitRead(sub, rest) {
-		repo, ok := scratchRepo(sub, rest, expands[min(i+1, len(expands)):], physical, checkout, env)
+		repo, ok := scratchRepo(ctx, sub, rest, expands[min(i+1, len(expands)):], physical, checkout, env)
 		if located || !ok {
 			return reviewerGit
 		}
@@ -1349,19 +1356,19 @@ func checkGit(words []string, expands []bool, env []string, who role, dir, check
 		// is, such as never signing.
 		who, dir = baseline, repo
 	}
-	if reason := checkPlanCheckout(sub, rest, dir); reason != "" {
+	if reason := checkPlanCheckout(ctx, sub, rest, dir); reason != "" {
 		return reason
 	}
-	if reason := checkGitAgentSettings(sub, rest, expands[min(i+1, len(expands)):], physical, checkout); reason != "" {
+	if reason := checkGitAgentSettings(ctx, sub, rest, expands[min(i+1, len(expands)):], physical, checkout); reason != "" {
 		return reason
 	}
-	if reason := checkGitSession(sub, rest, gitState{dir: dir}); reason != "" {
+	if reason := checkGitSession(ctx, sub, rest, gitState{dir: dir}); reason != "" {
 		return reason
 	}
-	return checkGitOperation(sub, rest, expands[min(i+1, len(expands)):], gitState{dir: dir, config: config, env: env}, fed, staged)
+	return checkGitOperation(ctx, sub, rest, expands[min(i+1, len(expands)):], gitState{dir: dir, config: config, env: env}, fed, staged)
 }
 
-func gitInvocationOptions(words []string, expands []bool, dir string) (i int, config []string, located bool, logical, physical, reason string) {
+func gitInvocationOptions(ctx context.Context, words []string, expands []bool, dir string) (i int, config []string, located bool, logical, physical, reason string) {
 	i = 1
 	// Where git runs, as it reaches it: each -C a chdir, through links.
 	physical = dir
@@ -1376,10 +1383,10 @@ func gitInvocationOptions(words []string, expands []bool, dir string) (i int, co
 			key, _, _ = strings.Cut(strings.TrimPrefix(w, "--config-env="), "=")
 			config = append(config, w)
 		case w == "-C" && i+1 < len(words):
-			if dir = expandPath(words[i+1], dir); !filepath.IsAbs(dir) {
+			if dir = expandPath(ctx, words[i+1], dir); !filepath.IsAbs(dir) {
 				dir = ""
 			}
-			physical = physicalPath(physical, shellPath(words[i+1], i+1 < len(expands) && expands[i+1]))
+			physical = physicalPath(physical, shellPath(ctx, words[i+1], i+1 < len(expands) && expands[i+1]))
 		case w == "--git-dir" || w == "--work-tree" || strings.HasPrefix(w, "--git-dir=") || strings.HasPrefix(w, "--work-tree="):
 			dir = ""
 			located = true
@@ -1395,7 +1402,7 @@ func gitInvocationOptions(words []string, expands []bool, dir string) (i int, co
 	return i, config, located, dir, physical, ""
 }
 
-func checkGitOperation(sub string, rest []string, expands []bool, g gitState, fed bool, staged []string) string {
+func checkGitOperation(ctx context.Context, sub string, rest []string, expands []bool, g gitState, fed bool, staged []string) string {
 	switch {
 	case sub == "credential" && len(rest) > 0 && rest[0] == "fill",
 		sub == "credential-osxkeychain" && len(rest) > 0 && rest[0] == "get":
@@ -1404,7 +1411,7 @@ func checkGitOperation(sub string, rest []string, expands []bool, g gitState, fe
 		return keyTouch
 	case sub == "push":
 		return "Publishing a branch is the operator's step, signed with their key. Open a new branch as a draft PR with `agent-pr open`, or end your report with `git sign-pass --push` for the operator to run."
-	case overSSH(sub, rest, g):
+	case overSSH(ctx, sub, rest, g):
 		return keyTouch
 	case sub == "remote" && len(rest) > 0 && (rest[0] == "add" || rest[0] == "set-url"):
 		return remotes
@@ -1417,10 +1424,10 @@ func checkGitOperation(sub string, rest []string, expands []bool, g gitState, fe
 			return reason
 		}
 	}
-	if reason := checkSigning(sub, rest, g); reason != "" {
+	if reason := checkSigning(ctx, sub, rest, g); reason != "" {
 		return reason
 	}
-	return checkConflictMarkers(sub, rest, gitState{dir: g.dir}, staged)
+	return checkConflictMarkers(ctx, sub, rest, gitState{dir: g.dir}, staged)
 }
 
 func checkGitConfigWrite(rest []string, expands []bool, fed bool) string {
@@ -1481,7 +1488,7 @@ func gitLocated(env []string) bool {
 
 // scratchRepo reports whether a reviewer's git command sub, with these
 // arguments (expands saying which the shell expands) and the assignments
-// env made for it, run in dir as git reaches it, works only in a
+// vars made for it, run in dir as git reaches it, works only in a
 // repository the reviewer made for itself, and returns that repository's
 // directory: the one init or clone makes, else dir. That directory, each
 // file the command writes outside it, and the git directory, common
@@ -1490,28 +1497,28 @@ func gitLocated(env []string) bool {
 // to. A copy of a worktree, whose .git file leads back to the reviewed
 // repository, or a link into the checkout, therefore never passes. No push or pack sent to another repository
 // passes, nor a variable naming another repository's directories.
-func scratchRepo(sub string, rest []string, expands []bool, dir, checkout string, env []string) (string, bool) {
+func scratchRepo(ctx context.Context, sub string, rest []string, expands []bool, dir, checkout string, vars []string) (string, bool) {
 	if dir == "" || checkout == "" || set("push", "send-pack", "receive-pack")[sub] {
 		return "", false
 	}
-	if gitLocated(env) {
+	if gitLocated(vars) {
 		return "", false
 	}
 	// The checkout, and the repository it belongs to, wherever that is.
 	reviewed := []string{checkout}
-	if common, ok := (gitState{dir: checkout}).run("rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
+	if common, ok := (gitState{dir: checkout}).run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
 		reviewed = append(reviewed, common)
 	}
 	free := func(path string) bool {
 		return path != "" &&
 			!slices.ContainsFunc(reviewed, func(r string) bool { return within(path, r) || within(r, path) }) &&
-			slices.ContainsFunc(scratchRoots(), func(root string) bool { return within(path, root) })
+			slices.ContainsFunc(scratchRoots(env.From(ctx)), func(root string) bool { return within(path, root) })
 	}
-	repo, outputs := gitTargets(sub, rest, expands, dir)
+	repo, outputs := gitTargets(ctx, sub, rest, expands, dir)
 	if !free(repo) || slices.ContainsFunc(outputs, func(path string) bool { return !free(path) }) {
 		return "", false
 	}
-	opened, ok := openedRepo(repo)
+	opened, ok := openedRepo(ctx, repo)
 	if !ok || slices.ContainsFunc(opened, func(path string) bool { return !free(path) }) {
 		return "", false
 	}
@@ -1528,17 +1535,17 @@ var repoTimeout = 5 * time.Second
 // exist or holds no repository yet, which init or clone makes. ok is false
 // when git fails there for any other reason, or takes longer than
 // repoTimeout.
-func openedRepo(dir string) (paths []string, ok bool) {
+func openedRepo(ctx context.Context, dir string) (paths []string, ok bool) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, true
 	} else if err != nil {
 		return nil, false
 	}
 	run := func(args ...string) (string, string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), repoTimeout)
+		ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-		cmd.Env = append(gitenv.Without(os.Environ()), "LC_ALL=C")
+		cmd := commandIn(ctx, "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
@@ -1572,17 +1579,17 @@ const configUnread = "Git's configuration is named here as a file the guard cann
 // file at path, as git reads them, within repoTimeout. A file that is
 // missing, named by a relative or expanded path, or unreadable, and one
 // that includes another, is refused with the reason.
-func configFileEntries(path string) (entries [][2]string, reason string) {
+func configFileEntries(ctx context.Context, path string) (entries [][2]string, reason string) {
 	if !filepath.IsAbs(path) || strings.ContainsAny(path, "$`") {
 		return nil, configUnread
 	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 		return nil, configUnread
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), repoTimeout)
+	ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "config", "--file", path, "--null", "--list")
-	cmd.Env = append(gitenv.Without(os.Environ()), "LC_ALL=C")
+	cmd := commandIn(ctx, "git", "config", "--file", path, "--null", "--list")
+	cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, configUnread
@@ -1602,8 +1609,8 @@ func configFileEntries(path string) (entries [][2]string, reason string) {
 // gitTargets are the repository a git command sub, run in dir, works in
 // (the one init or clone makes, else dir) and the files and directories it
 // writes outside it, as git reaches each from dir.
-func gitTargets(sub string, args []string, expands []bool, dir string) (repo string, outputs []string) {
-	path := func(j int) string { return physicalPath(dir, shellPath(args[j], j < len(expands) && expands[j])) }
+func gitTargets(ctx context.Context, sub string, args []string, expands []bool, dir string) (repo string, outputs []string) {
+	path := func(j int) string { return physicalPath(dir, shellPath(ctx, args[j], j < len(expands) && expands[j])) }
 	type option struct{ short, long string }
 	writes := []option{{"", "--output"}}
 	switch sub {
@@ -1618,7 +1625,7 @@ func gitTargets(sub string, args []string, expands []bool, dir string) (repo str
 	}
 	for j := range args {
 		for _, o := range writes {
-			if p, ok := gitOutputOption(args, expands, dir, j, o.short, o.long); ok {
+			if p, ok := gitOutputOption(ctx, args, expands, dir, j, o.short, o.long); ok {
 				outputs = append(outputs, p)
 			}
 		}
@@ -1646,15 +1653,15 @@ func gitTargets(sub string, args []string, expands []bool, dir string) (repo str
 
 // gitOutputOption reads the path given by an option and its attached or next-word value.
 // short may be empty; returned paths follow shell expansion and filesystem links.
-func gitOutputOption(args []string, expands []bool, dir string, j int, short, long string) (string, bool) {
+func gitOutputOption(ctx context.Context, args []string, expands []bool, dir string, j int, short, long string) (string, bool) {
 	a := args[j]
 	switch {
 	case (short != "" && a == short || a == long) && j+1 < len(args):
-		return physicalPath(dir, shellPath(args[j+1], j+1 < len(expands) && expands[j+1])), true
+		return physicalPath(dir, shellPath(ctx, args[j+1], j+1 < len(expands) && expands[j+1])), true
 	case strings.HasPrefix(a, long+"="):
-		return physicalPath(dir, shellPath(strings.TrimPrefix(a, long+"="), j < len(expands) && expands[j])), true
+		return physicalPath(dir, shellPath(ctx, strings.TrimPrefix(a, long+"="), j < len(expands) && expands[j])), true
 	case short != "" && len(a) > len(short) && strings.HasPrefix(a, short) && !strings.HasPrefix(a, "--"):
-		return physicalPath(dir, shellPath(a[len(short):], j < len(expands) && expands[j])), true
+		return physicalPath(dir, shellPath(ctx, a[len(short):], j < len(expands) && expands[j])), true
 	}
 	return "", false
 }
@@ -1719,8 +1726,8 @@ func physicalPath(base, p string) string {
 // shellPath is word, a path as a command line gives it, with $HOME and ~
 // in their place, as expandPath has them, and $TMPDIR where the shell
 // expands the word.
-func shellPath(word string, expanded bool) string {
-	if tmp := os.Getenv("TMPDIR"); expanded && tmp != "" {
+func shellPath(ctx context.Context, word string, expanded bool) string {
+	if tmp := env.From(ctx).Get("TMPDIR"); expanded && tmp != "" {
 		for _, v := range []string{"${TMPDIR}", "$TMPDIR"} {
 			if word == v || strings.HasPrefix(word, v+"/") {
 				word = strings.TrimSuffix(tmp, "/") + strings.TrimPrefix(word, v)
@@ -1728,6 +1735,7 @@ func shellPath(word string, expanded bool) string {
 			}
 		}
 	}
+	home := homeDir(ctx)
 	for _, h := range []string{"${HOME}", "$HOME"} {
 		if word == h || strings.HasPrefix(word, h+"/") {
 			word = home + strings.TrimPrefix(word, h)

@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,10 +13,10 @@ import (
 // in its notes repository, a work directory and a link in it to the
 // digests' year directory, and returns a replacer that puts their paths
 // for NOTES (the notes repository), DIGEST, BRAG and WORKDIR, and the work
-// directory itself.
-func notesPaths(t *testing.T) (*strings.Replacer, string) {
+// directory itself, with the context whose Env has that home.
+func notesPaths(t *testing.T) (context.Context, *strings.Replacer, string) {
 	t.Helper()
-	_, work := planLogPaths(t)
+	ctx, _, work := planLogPaths(t)
 	notes := filepath.Join(filepath.Dir(work), "git", "notes")
 	digest := filepath.Join(notes, "digests", "2026", "11-06-demo.org")
 	brag := filepath.Join(notes, "brag", "2026.org")
@@ -26,7 +27,7 @@ func notesPaths(t *testing.T) (*strings.Replacer, string) {
 	os.Symlink(filepath.Dir(digest), filepath.Join(work, "week"))
 	// A directory whose contents may hold any name.
 	os.MkdirAll(filepath.Join(work, "forged"), 0o755)
-	return strings.NewReplacer("NOTES", notes, "DIGEST", digest, "BRAG", brag, "WORKDIR", work), work
+	return ctx, strings.NewReplacer("NOTES", notes, "DIGEST", digest, "BRAG", brag, "WORKDIR", work), work
 }
 
 // A demo digest or a brag file is written by agent-plan alone, as a plan
@@ -55,10 +56,10 @@ func TestNotesFile(t *testing.T) {
 	}
 	for _, c := range files {
 		t.Run(caseName(c.deny, c.tool+" of "+c.name), func(t *testing.T) {
-			paths, work := notesPaths(t)
+			ctx, paths, work := notesPaths(t)
 			data, _ := json.Marshal(c.input)
 			input := []byte(paths.Replace(string(data)))
-			reason := check(c.tool, input, baseline, work)
+			reason := check(ctx, c.tool, input, baseline, work)
 			if (reason != "") != c.deny {
 				t.Errorf("%s %s: deny=%v, reason %q", c.tool, input, !c.deny, reason)
 			}
@@ -109,9 +110,9 @@ func TestNotesFile(t *testing.T) {
 	}
 	for _, c := range commands {
 		t.Run(caseName(c.deny, c.command), func(t *testing.T) {
-			paths, _ := notesPaths(t)
+			ctx, paths, _ := notesPaths(t)
 			dir, command := paths.Replace(c.dir), paths.Replace(c.command)
-			reason := judge(t, dir, command)
+			reason := judge(ctx, dir, command)
 			if (reason != "") != c.deny {
 				t.Errorf("%q in %q: deny=%v, reason %q", command, dir, !c.deny, reason)
 			}
@@ -135,12 +136,12 @@ func TestGuardedDirAbsent(t *testing.T) {
 		{"agents", "git restore agents", "`agent-plan step"},
 	} {
 		t.Run(c.command+" with "+c.gone+" gone", func(t *testing.T) {
-			paths, _ := notesPaths(t)
+			ctx, paths, _ := notesPaths(t)
 			notes := paths.Replace("NOTES")
 			if err := os.RemoveAll(filepath.Join(notes, c.gone)); err != nil {
 				t.Fatal(err)
 			}
-			if reason := judge(t, notes, c.command); !strings.Contains(reason, c.want) || !saysInstead(reason) {
+			if reason := judge(ctx, notes, c.command); !strings.Contains(reason, c.want) || !saysInstead(reason) {
 				t.Errorf("%q with %s gone: reason %q, want one naming %s", c.command, c.gone, reason, c.want)
 			}
 		})
