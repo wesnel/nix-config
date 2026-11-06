@@ -2,6 +2,7 @@ package loop
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"strings"
 )
@@ -15,8 +16,8 @@ type ReadyResult struct {
 
 // Ready asks the operator on /dev/tty before marking selected drafts ready.
 // Repeating it skips PRs that are already ready, including after a partial failure.
-func Ready(target string) (any, error) {
-	plan, err := MergePreview(target)
+func Ready(ctx context.Context, target string) (any, error) {
+	plan, err := MergePreview(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -42,14 +43,14 @@ func Ready(target string) (any, error) {
 		if !pr.IsDraft {
 			continue
 		}
-		fresh, err := recheckMergePlan(plan)
+		fresh, err := recheckMergePlan(ctx, plan)
 		if err != nil {
 			return result, err
 		}
 		if !fresh.PRs[i].IsDraft {
 			continue
 		}
-		if err := markReady(pr); err != nil {
+		if err := markReady(ctx, pr); err != nil {
 			return result, err
 		}
 		result.Ready = append(result.Ready, pr.Number)
@@ -75,7 +76,7 @@ func confirmReady(drafts []MergePlanPR) (bool, error) {
 	return strings.TrimSpace(answer) == "y", nil
 }
 
-func markReady(pr MergePlanPR) error {
+func markReady(ctx context.Context, pr MergePlanPR) error {
 	var data struct {
 		MarkPullRequestReadyForReview struct {
 			PullRequest *struct {
@@ -84,7 +85,7 @@ func markReady(pr MergePlanPR) error {
 			}
 		}
 	}
-	err := graphQL(`mutation($id: ID!) {
+	err := graphQL(ctx, `mutation($id: ID!) {
 		markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id isDraft } }
 	}`, map[string]any{"id": pr.ID}, &data)
 	if err != nil {

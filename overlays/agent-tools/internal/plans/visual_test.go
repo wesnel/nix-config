@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -36,7 +37,7 @@ func reviewedRepo(t *testing.T, diagrams ...record.Diagram) (string, string) {
 	head := strings.TrimSpace(gitIn(t, repo, "rev-parse", "HEAD"))
 	t.Setenv(hostpaths.TestConfigHomeEnv, t.TempDir())
 	t.Setenv(hostpaths.TestStateHomeEnv, t.TempDir())
-	path, err := record.RangeFile(base, head)
+	path, err := record.RangeFile(env.Process(), base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +100,8 @@ func TestVisual(t *testing.T) {
 	// read where it is.
 	t.Run("a kept diagram under its GitHub name", func(t *testing.T) {
 		repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
-		kept := filepath.Join(record.Dir(), "ranges", span+".org")
-		old := filepath.Join(record.Dir(), "o", "r", span+".org")
+		kept := filepath.Join(record.Dir(env.Process()), "ranges", span+".org")
+		old := filepath.Join(record.Dir(env.Process()), "o", "r", span+".org")
 		if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
 			t.Fatal(err)
 		}

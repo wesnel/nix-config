@@ -77,7 +77,7 @@ func TestInventory(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(inventoryResponse([]any{inventoryPull(100001)}, false, nil))
 		})
-		got, err := Inventory("o/r")
+		got, err := Inventory(t.Context(), "o/r")
 		if err != nil || got == nil || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 100001 || requests != 1 {
 			t.Fatalf("inventory %+v, error %v, requests %d; want one open-connection page", got, err, requests)
 		}
@@ -103,7 +103,7 @@ func TestInventory(t *testing.T) {
 			row["headRepository"] = map[string]any{"fullDatabaseId": "3", "nameWithOwner": "another/r"}
 			json.NewEncoder(w).Encode(inventoryResponse([]any{row}, false, "last"))
 		})
-		got, err := Inventory("o/r")
+		got, err := Inventory(t.Context(), "o/r")
 		if err != nil || got == nil || len(got.PullRequests) != 2 || requests != 2 {
 			t.Fatalf("inventory %+v, error %v, requests %d", got, err, requests)
 		}
@@ -119,7 +119,7 @@ func TestInventory(t *testing.T) {
 	t.Run("invalid repository never requests GitHub", func(t *testing.T) {
 		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid repository reached GitHub") })
 		for _, repo := range []string{"", "o", "o/r/extra", "../r", "o/r?state=closed", "https://github.com/o/r", "o/r\n"} {
-			got, err := Inventory(repo)
+			got, err := Inventory(t.Context(), repo)
 			if err == nil || got != nil {
 				t.Errorf("Inventory(%q) = %+v, %v", repo, got, err)
 			}
@@ -131,7 +131,7 @@ func TestInventory(t *testing.T) {
 			inventoryCursor(t, r)
 			json.NewEncoder(w).Encode(inventoryResponse([]any{}, false, nil))
 		})
-		got, err := Inventory("o/r")
+		got, err := Inventory(t.Context(), "o/r")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func TestInventory(t *testing.T) {
 			row["author"], row["headRepository"] = nil, nil
 			json.NewEncoder(w).Encode(inventoryResponse([]any{row}, false, nil))
 		})
-		got, err := Inventory("o/r")
+		got, err := Inventory(t.Context(), "o/r")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +246,7 @@ func TestInventory(t *testing.T) {
 					}
 					json.NewEncoder(w).Encode(response)
 				})
-				got, err := Inventory("o/r")
+				got, err := Inventory(t.Context(), "o/r")
 				if err == nil || got != nil || requests != 2 {
 					t.Fatalf("got %+v, %v after %d requests", got, err, requests)
 				}
@@ -261,7 +261,7 @@ func TestInventory(t *testing.T) {
 			requests++
 			json.NewEncoder(w).Encode(inventoryResponse([]any{inventoryPull(requests)}, true, fmt.Sprint("cursor-", requests)))
 		})
-		got, err := Inventory("o/r")
+		got, err := Inventory(t.Context(), "o/r")
 		if got != nil || err == nil || !strings.Contains(err.Error(), "exceeded") || requests != 1000 {
 			t.Fatalf("limit: inventory nil=%t, error=%v, requests=%d", got == nil, err, requests)
 		}

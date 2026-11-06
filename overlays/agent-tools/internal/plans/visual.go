@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/diagram"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -74,7 +75,7 @@ func ReadDiagram(top, given, id string) (KeptDiagram, error) {
 		}
 	}
 	span := shas[0] + ".." + shas[1]
-	path, err := record.FindRange(owner, repo, shas[0], shas[1])
+	path, err := record.FindRange(env.Process(), owner, repo, shas[0], shas[1])
 	if err != nil {
 		return KeptDiagram{}, err
 	}

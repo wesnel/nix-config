@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/repos"
@@ -25,10 +26,11 @@ func loopPlan(t *testing.T, worktrees, branches []string) plans.Plan {
 	c := plans.Config{Dir: filepath.Join(root, "agents"), Host: "box"}
 	t.Setenv("AGENT_TOOLS_CONFIG", filepath.Join(root, "config.json"))
 	data, _ := json.Marshal(map[string]any{"plans": c})
-	if err := os.MkdirAll(filepath.Dir(repos.Path()), 0o755); err != nil {
+	config := repos.Path(env.Process())
+	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(repos.Path(), data, 0o644); err != nil {
+	if err := os.WriteFile(config, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for i, w := range worktrees {
@@ -75,16 +77,16 @@ func expectEvents(t *testing.T, p plans.Plan, want ...string) {
 // outcomes.
 func TestLoopEvents(t *testing.T) {
 	t.Run("reply and resolve", func(t *testing.T) {
-		fakeRepo(t)
-		t.Setenv(ModeEnv, "bots")
+		f := fakeRepo(t)
+		ctx := f.in("bots")
 		p := loopPlan(t, []string{git.Dir}, nil)
-		if _, err := Reply("bot1", "done"); err != nil {
+		if _, err := Reply(ctx, "bot1", "done"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Resolve("bot1"); err != nil {
+		if _, err := Resolve(ctx, "bot1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Reply("theirs", "x"); err == nil {
+		if _, err := Reply(ctx, "theirs", "x"); err == nil {
 			t.Fatal("replied to a thread the policy refuses")
 		}
 		expectEvents(t, p, "replied: in thread bot1 on #1", "resolved: thread bot1 on #1")
@@ -94,14 +96,13 @@ func TestLoopEvents(t *testing.T) {
 	// file's outcome, in the round given, so the agent need not log it;
 	// a thread already resolved, answered by nothing, is not.
 	t.Run("a reply file settles findings", func(t *testing.T) {
-		fakeRepo(t)
-		t.Setenv(ModeEnv, "bots")
+		f := fakeRepo(t)
 		p := loopPlan(t, []string{git.Dir}, nil)
 		plan, err := ParseReplies(replyFile)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReplyAll(plan, 3); err != nil {
+		if _, err := ReplyAll(f.in("bots"), plan, 3); err != nil {
 			t.Fatal(err)
 		}
 		events, err := p.Events()
@@ -136,7 +137,7 @@ func TestLoopEvents(t *testing.T) {
 		f := ciRepo(t)
 		f.checks["a1"] = passing
 		p := loopPlan(t, []string{git.Dir}, nil)
-		if _, _, err := WaitCI([]string{"1"}, "", time.Hour, time.Minute, 3*time.Minute); err != nil {
+		if _, _, err := WaitCI(t.Context(), []string{"1"}, "", time.Hour, time.Minute, 3*time.Minute); err != nil {
 			t.Fatal(err)
 		}
 		expectEvents(t, p, "ci-waited: passed: #1")
@@ -178,7 +179,7 @@ func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Open("feat", "", "Add feat", "Why it is needed.", false); (err != nil) != lockTracking {
+	if _, err := Open(t.Context(), "feat", "", "Add feat", "Why it is needed.", false); (err != nil) != lockTracking {
 		t.Fatalf("open: %v, want an error only with the tracking ref locked", err)
 	}
 	text, _ := os.ReadFile(p.File())

@@ -206,11 +206,11 @@ func (p *PR) Counts() Counts {
 }
 
 // Dir is where records are kept, a fixed path under the host's XDG state
-// directory, which Emacs computes too. The sandbox denies its commands
-// writing here, and Claude Code's file tools are denied it
+// directory as e gives it, which Emacs computes too. The sandbox denies its
+// commands writing here, and Claude Code's file tools are denied it
 // (modules/home-manager/claude), so only the excluded writers change it.
-func Dir() string {
-	return filepath.Join(hostpaths.StateHome(env.Process()), "agent-tools", "reviews")
+func Dir(e env.Env) string {
+	return filepath.Join(hostpaths.StateHome(e), "agent-tools", "reviews")
 }
 
 // name is an owner or repository name, GitHub's form, which keeps a record
@@ -224,11 +224,11 @@ var sha = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // RangesDir holds every range record written, keyed by its commits' IDs
 // alone, so a repository needs no GitHub name to have one.
-func RangesDir() string { return filepath.Join(Dir(), "ranges") }
+func RangesDir(e env.Env) string { return filepath.Join(Dir(e), "ranges") }
 
 // RangeFile is where the record of base..head, both full SHAs, is
 // written: ranges/BASE..HEAD.org under Dir.
-func RangeFile(base, head string) (string, error) { return rangeFile(Dir(), base, head) }
+func RangeFile(e env.Env, base, head string) (string, error) { return rangeFile(Dir(e), base, head) }
 
 // rangeFile is RangeFile with the records kept under dir in place of Dir,
 // as are the other unexported functions taking a dir, so a test passes a
@@ -246,8 +246,8 @@ func rangeFile(dir, base, head string) (string, error) {
 // repo are "" for a repository with no GitHub name. A record under
 // owner/repo is never moved; UpdateRange writes a change to one at
 // RangeFile's path.
-func FindRange(owner, repo, base, head string) (string, error) {
-	return findRange(Dir(), owner, repo, base, head)
+func FindRange(e env.Env, owner, repo, base, head string) (string, error) {
+	return findRange(Dir(e), owner, repo, base, head)
 }
 
 func findRange(dir, owner, repo, base, head string) (string, error) {
@@ -265,15 +265,16 @@ func findRange(dir, owner, repo, base, head string) (string, error) {
 	return path, nil
 }
 
-// PRFile is the record of pull request n's threads in owner/repo.
-func PRFile(owner, repo string, n int) (string, error) {
+// PRFile is the record of pull request n's threads in owner/repo, in
+// Dir(e).
+func PRFile(e env.Env, owner, repo string, n int) (string, error) {
 	if err := checkRepo(owner, repo); err != nil {
 		return "", err
 	}
 	if n <= 0 {
 		return "", fmt.Errorf("%d is not a pull request number", n)
 	}
-	return filepath.Join(Dir(), owner, repo, fmt.Sprintf("pr-%d.org", n)), nil
+	return filepath.Join(Dir(e), owner, repo, fmt.Sprintf("pr-%d.org", n)), nil
 }
 
 func checkRepo(owner, repo string) error {

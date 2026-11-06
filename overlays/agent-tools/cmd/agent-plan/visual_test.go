@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -39,7 +40,7 @@ func TestVisualCommand(t *testing.T) {
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "tip")
 	base, head := gitIn(t, repo, "rev-parse", "HEAD~1"), gitIn(t, repo, "rev-parse", "HEAD")
-	path, err := record.RangeFile(base, head)
+	path, err := record.RangeFile(env.Process(), base, head)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -58,7 +59,7 @@ func numbered(prefix string, ids []string) int {
 // record.UpdateRange does.
 func writeRuns(path string, s *source, r *span, title string, runs []*typeRun, now time.Time) (*record.Range, string, error) {
 	var kept record.Range
-	written, err := record.UpdateRange(path, func(rec *record.Range) error {
+	written, err := record.UpdateRange(env.Process(), path, func(rec *record.Range) error {
 		rec.Repo, rec.Base, rec.Head, rec.PR, rec.Title, rec.Updated = s.slug(), r.base, r.tip, s.number, title, now
 		var findings, rounds []string
 		for _, f := range rec.Findings {
@@ -199,7 +200,7 @@ func priorText(path string, s *source) (string, error) {
 // newestForPR is the newest range record of s's pull request but the one
 // at except, with its path, as record.NewestRange finds it.
 func newestForPR(s *source, except string) (*record.Range, string, error) {
-	return record.NewestRange(s.owner, s.repo, s.number, except)
+	return record.NewestRange(env.Process(), s.owner, s.repo, s.number, except)
 }
 
 // recordOf is the path of the range record a SOURCE names, for show and
@@ -214,7 +215,7 @@ func recordOf(s *source) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return record.FindRange(s.owner, s.repo, r.base, r.tip)
+	return record.FindRange(env.Process(), s.owner, s.repo, r.base, r.tip)
 }
 
 // ShowUsage is `agent-review show -h`.
@@ -430,7 +431,7 @@ func showDoc(s *source) (*ShowDoc, error) {
 		}
 	}
 	if number != 0 {
-		prPath, err := record.PRFile(owner, repo, number)
+		prPath, err := record.PRFile(env.Process(), owner, repo, number)
 		if err != nil {
 			return nil, err
 		}
@@ -546,7 +547,7 @@ func settle(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return report(nil, noReviewToSettle(s, path))
 	}
 	var settled *ShowFinding
-	_, err = record.UpdateRange(path, func(rec *record.Range) error {
+	_, err = record.UpdateRange(env.Process(), path, func(rec *record.Range) error {
 		var err error
 		settled, err = settleFinding(rec, s.given, id, state, *target, reason)
 		return err
@@ -588,7 +589,7 @@ func noReviewToSettle(s *source, path string) error {
 		return none
 	}
 	base, _, _ := strings.Cut(filepath.Base(path), "..")
-	listed, err := record.Ranges(s.owner, s.repo, base)
+	listed, err := record.Ranges(env.Process(), s.owner, s.repo, base)
 	if err != nil || len(listed) == 0 {
 		return none
 	}

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -97,7 +98,8 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	var err error
 	code := 0
 	if command == "setup" {
-		result, err, code = setupCommand(flags.Args(), stderr)
+		// Setup runs in this process's environment.
+		result, err, code = setupCommand(context.Background(), flags.Args(), stderr)
 	} else if flags.NArg() != 0 {
 		err = errors.New("setup-command takes no arguments; see agent-ops --help")
 	} else {
@@ -106,7 +108,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	return cli.Report("agent-ops", result, err, code, stdout, stderr)
 }
 
-func setupCommand(rest []string, stderr io.Writer) (any, error, int) {
+func setupCommand(ctx context.Context, rest []string, stderr io.Writer) (any, error, int) {
 	var err error
 	if len(rest) > 1 {
 		return nil, errors.New("setup takes at most one path; see agent-ops --help"), 0
@@ -130,7 +132,7 @@ func setupCommand(rest []string, stderr io.Writer) (any, error, int) {
 	}
 	runs := []loop.SetupRun{}
 	if setup.Command != "" {
-		runs = loop.RunSetup(setup.Command, []string{dir}, stderr)
+		runs = loop.RunSetup(ctx, setup.Command, []string{dir}, stderr)
 	}
 	result := map[string]any{"settings": setup.Settings, "command": setup.Command, "runs": runs}
 	code := setupFailures(runs, stderr)

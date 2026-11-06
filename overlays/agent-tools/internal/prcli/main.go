@@ -2,6 +2,7 @@
 package prcli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -244,11 +245,13 @@ func Run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 		return code
 	}
 	rest := flags.Args()
+	// The loop runs in this process's environment.
+	ctx := context.Background()
 	if command == "list" {
 		if len(rest) != 0 {
 			return cli.Report("agent-pr", nil, errors.New("list takes --repo OWNER/NAME and no positional arguments"), 0, stdout, stderr)
 		}
-		result, err := loop.Inventory(*repo)
+		result, err := loop.Inventory(ctx, *repo)
 		return cli.Report("agent-pr", result, err, 0, stdout, stderr)
 	}
 	if *repo != "" {
@@ -268,59 +271,59 @@ func Run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	code := 0
 	switch command {
 	case "open":
-		result, err = openCommand(rest, *base, *title, *dryRun, body)
+		result, err = openCommand(ctx, rest, *base, *title, *dryRun, body)
 	case "publication-status":
 		var steps []loop.NextStep
-		if steps, err = loop.Next(rest); err == nil && !*asJSON {
+		if steps, err = loop.Next(ctx, rest); err == nil && !*asJSON {
 			fmt.Fprint(stdout, loop.FormatNext(steps))
 			return 0
 		}
 		result = steps
 	case "stack":
-		result, err = stackCommand(rest)
+		result, err = stackCommand(ctx, rest)
 	case "link":
-		result, err = loop.Link(rest)
+		result, err = loop.Link(ctx, rest)
 	case "merge":
-		result, err = mergeCommand(rest, *method)
+		result, err = mergeCommand(ctx, rest, *method)
 	case "merge-preview":
-		result, err = mergeInspectionCommand(command, rest)
+		result, err = mergeInspectionCommand(ctx, command, rest)
 	case "ready":
-		result, err = mergeInspectionCommand(command, rest)
+		result, err = mergeInspectionCommand(ctx, command, rest)
 		return reportReady(result, err, stdout, stderr)
 	case "push":
-		result, err = pushCommand(rest, leases, *dryRun)
+		result, err = pushCommand(ctx, rest, leases, *dryRun)
 	case "threads":
-		result, err = threadsCommand(rest, *all)
+		result, err = threadsCommand(ctx, rest, *all)
 	case "reply":
-		result, err = replyCommand(rest, *from, *bodyFile, *round, stdin, body)
+		result, err = replyCommand(ctx, rest, *from, *bodyFile, *round, stdin, body)
 	case "resolve":
 		if err = need(1); err == nil {
-			result, err = loop.Resolve(rest[0])
+			result, err = loop.Resolve(ctx, rest[0])
 		}
 	case "draft":
-		result, err = draftCommand(rest, *outcome, body)
+		result, err = draftCommand(ctx, rest, *outcome, body)
 	case "post":
-		result, err = postCommand(rest)
+		result, err = postCommand(ctx, rest)
 	case "request":
-		result, err = loop.Request(rest, bots, accepted)
+		result, err = loop.Request(ctx, rest, bots, accepted)
 	case "status":
-		result, err = loop.Status(rest)
+		result, err = loop.Status(ctx, rest)
 	case "ci":
-		result, err = loop.CIStatuses(rest)
+		result, err = loop.CIStatuses(ctx, rest)
 	case "logs":
 		if err = need(2); err == nil {
 			var text string
-			if text, err = loop.Logs(rest[0], rest[1], *lines); err == nil {
+			if text, err = loop.Logs(ctx, rest[0], rest[1], *lines); err == nil {
 				fmt.Fprintln(stdout, text)
 				return 0
 			}
 		}
 	case "wait":
-		result, err, code = waitCommand(flags, rest, *sha, *timeout, *interval, *grace)
+		result, err, code = waitCommand(ctx, flags, rest, *sha, *timeout, *interval, *grace)
 	case "sign-check":
-		result, err = loop.SignCheck()
+		result, err = loop.SignCheck(ctx)
 	case "end":
-		result, err = loop.End(rest)
+		result, err = loop.End(ctx, rest)
 	default:
 		fmt.Fprint(stderr, Usage)
 		return 2
@@ -342,7 +345,7 @@ func parsePRNumber(arg string) (int, error) {
 	return n, nil
 }
 
-func openCommand(rest []string, base, title string, dryRun bool, body func() (string, error)) (any, error) {
+func openCommand(ctx context.Context, rest []string, base, title string, dryRun bool, body func() (string, error)) (any, error) {
 	if len(rest) > 1 {
 		return nil, errors.New("open takes at most one branch; see agent-pr --help")
 	}
@@ -356,12 +359,12 @@ func openCommand(rest []string, base, title string, dryRun bool, body func() (st
 		return nil, err
 	}
 	if text, err = body(); err == nil {
-		return loop.Open(branch, base, title, text, dryRun)
+		return loop.Open(ctx, branch, base, title, text, dryRun)
 	}
 	return nil, err
 }
 
-func stackCommand(rest []string) (any, error) {
+func stackCommand(ctx context.Context, rest []string) (any, error) {
 	if len(rest) > 1 {
 		return nil, errors.New("stack takes at most one PR or branch; see agent-pr --help")
 	}
@@ -369,10 +372,10 @@ func stackCommand(rest []string) (any, error) {
 	if len(rest) == 1 {
 		target = rest[0]
 	}
-	return loop.Stack(target)
+	return loop.Stack(ctx, target)
 }
 
-func mergeCommand(rest []string, method string) (any, error) {
+func mergeCommand(ctx context.Context, rest []string, method string) (any, error) {
 	if len(rest) > 1 {
 		return nil, errors.New("merge takes at most one PR or branch, the top of what to merge; see agent-pr --help")
 	}
@@ -380,12 +383,12 @@ func mergeCommand(rest []string, method string) (any, error) {
 	if len(rest) == 1 {
 		target = rest[0]
 	}
-	return loop.Merge(target, method)
+	return loop.Merge(ctx, target, method)
 }
 
 var runReady = loop.Ready
 
-func mergeInspectionCommand(command string, rest []string) (any, error) {
+func mergeInspectionCommand(ctx context.Context, command string, rest []string) (any, error) {
 	if len(rest) > 1 {
 		return nil, fmt.Errorf("%s takes at most one PR or branch; see agent-pr --help", command)
 	}
@@ -394,9 +397,9 @@ func mergeInspectionCommand(command string, rest []string) (any, error) {
 		target = rest[0]
 	}
 	if command == "ready" {
-		return runReady(target)
+		return runReady(ctx, target)
 	}
-	return loop.MergePreview(target)
+	return loop.MergePreview(ctx, target)
 }
 
 func reportReady(result any, err error, stdout, stderr io.Writer) int {
@@ -408,7 +411,7 @@ func reportReady(result any, err error, stdout, stderr io.Writer) int {
 	return cli.Report("agent-pr", result, err, 0, stdout, stderr)
 }
 
-func pushCommand(rest, leases []string, dryRun bool) (any, error) {
+func pushCommand(ctx context.Context, rest, leases []string, dryRun bool) (any, error) {
 	byBranch := map[string]string{}
 	for _, l := range leases {
 		b, oid, ok := strings.Cut(l, "=")
@@ -417,10 +420,10 @@ func pushCommand(rest, leases []string, dryRun bool) (any, error) {
 		}
 		byBranch[b] = oid
 	}
-	return loop.Push(rest, byBranch, dryRun)
+	return loop.Push(ctx, rest, byBranch, dryRun)
 }
 
-func threadsCommand(rest []string, all bool) (any, error) {
+func threadsCommand(ctx context.Context, rest []string, all bool) (any, error) {
 	if err := needArgs("threads", rest, 1); err != nil {
 		return nil, err
 	}
@@ -428,12 +431,12 @@ func threadsCommand(rest []string, all bool) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loop.Threads(n, all)
+	return loop.Threads(ctx, n, all)
 }
 
-func replyCommand(rest []string, from, bodyFile string, round int, stdin io.Reader, body func() (string, error)) (any, error) {
+func replyCommand(ctx context.Context, rest []string, from, bodyFile string, round int, stdin io.Reader, body func() (string, error)) (any, error) {
 	if from != "" {
-		return replyFrom(from, bodyFile, round, rest, stdin)
+		return replyFrom(ctx, from, bodyFile, round, rest, stdin)
 	}
 	if err := needArgs("reply", rest, 1); err != nil {
 		return nil, err
@@ -442,10 +445,10 @@ func replyCommand(rest []string, from, bodyFile string, round int, stdin io.Read
 	if err != nil {
 		return nil, err
 	}
-	return loop.Reply(rest[0], text)
+	return loop.Reply(ctx, rest[0], text)
 }
 
-func draftCommand(rest []string, outcome string, body func() (string, error)) (any, error) {
+func draftCommand(ctx context.Context, rest []string, outcome string, body func() (string, error)) (any, error) {
 	if err := needArgs("draft", rest, 1); err != nil {
 		return nil, err
 	}
@@ -453,10 +456,10 @@ func draftCommand(rest []string, outcome string, body func() (string, error)) (a
 	if err != nil {
 		return nil, err
 	}
-	return loop.Draft(rest[0], text, outcome)
+	return loop.Draft(ctx, rest[0], text, outcome)
 }
 
-func postCommand(rest []string) (any, error) {
+func postCommand(ctx context.Context, rest []string) (any, error) {
 	if len(rest) == 0 {
 		return nil, errors.New("post takes the PR, then any of its threads; see agent-pr --help")
 	}
@@ -464,10 +467,10 @@ func postCommand(rest []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loop.Post(n, rest[1:])
+	return loop.Post(ctx, n, rest[1:])
 }
 
-func waitCommand(flags *flag.FlagSet, rest []string, sha string, timeout, interval, grace int) (any, error, int) {
+func waitCommand(ctx context.Context, flags *flag.FlagSet, rest []string, sha string, timeout, interval, grace int) (any, error, int) {
 	var result any
 	var err error
 	code := 0
@@ -483,7 +486,7 @@ func waitCommand(flags *flag.FlagSet, rest []string, sha string, timeout, interv
 	switch {
 	case target == "ci":
 		var w *loop.CIWait
-		w, settled, err = loop.WaitCI(rest, sha, wait, every, time.Duration(grace)*time.Second)
+		w, settled, err = loop.WaitCI(ctx, rest, sha, wait, every, time.Duration(grace)*time.Second)
 		result = w
 		if err == nil && w.Result == "noChecks" {
 			code = 4
@@ -491,7 +494,7 @@ func waitCommand(flags *flag.FlagSet, rest []string, sha string, timeout, interv
 	case ciOnly:
 		err = errors.New("--sha and --grace are for wait ci")
 	default:
-		result, settled, err = loop.WaitReviews(rest, wait, every)
+		result, settled, err = loop.WaitReviews(ctx, rest, wait, every)
 	}
 	if !settled {
 		code = 3
@@ -508,7 +511,7 @@ func needArgs(command string, rest []string, n int) error {
 
 // replyFrom posts the replies in a reply file (- for stdin), answering
 // review round round.
-func replyFrom(path, bodyFile string, round int, rest []string, stdin io.Reader) (any, error) {
+func replyFrom(ctx context.Context, path, bodyFile string, round int, rest []string, stdin io.Reader) (any, error) {
 	if bodyFile != "" || len(rest) != 0 {
 		return nil, errors.New("reply --from takes no THREAD and no --body-file; the file names the threads")
 	}
@@ -531,7 +534,7 @@ func replyFrom(path, bodyFile string, round int, rest []string, stdin io.Reader)
 			return nil, fmt.Errorf("the reply to %s: %w", r.Thread, err)
 		}
 	}
-	return loop.ReplyAll(plan, round)
+	return loop.ReplyAll(ctx, plan, round)
 }
 
 // interleave moves flags ahead of positional arguments, since the standard

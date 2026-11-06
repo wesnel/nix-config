@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -264,12 +265,13 @@ func recordsHash(pr string) string {
 	if err != nil {
 		return ""
 	}
-	listed, _ := record.PRRanges(owner, repo, number)
+	e := env.Process()
+	listed, _ := record.PRRanges(e, owner, repo, number)
 	var paths []string
 	for _, l := range listed {
 		paths = append(paths, l.Path)
 	}
-	if path, err := record.PRFile(owner, repo, number); err == nil {
+	if path, err := record.PRFile(e, owner, repo, number); err == nil {
 		paths = append(paths, path)
 	}
 	sum := sha256.New()

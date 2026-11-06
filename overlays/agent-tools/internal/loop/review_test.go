@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,9 +39,12 @@ type fakeReview struct {
 	requested []string
 	posted    []string
 	deleted   []int64
+	// ctx carries the Env request runs in: a bots-mode loop with the
+	// test's bots configured.
+	ctx context.Context
 }
 
-func (f *fakeReview) graphQL(query string, vars map[string]any, out any) error {
+func (f *fakeReview) graphQL(ctx context.Context, query string, vars map[string]any, out any) error {
 	var data any
 	switch {
 	case strings.Contains(query, "search(query"):
@@ -91,13 +95,13 @@ func (f *fakeReview) graphQL(query string, vars map[string]any, out any) error {
 			"isDraft": true, "headRefName": pr.head, "headRefOid": pr.headOid,
 			"reviews": map[string]any{"nodes": reviews}, "reviewRequests": map[string]any{"nodes": requested}}}}
 	default:
-		return f.fakeCI.graphQL(query, vars, out)
+		return f.fakeCI.graphQL(ctx, query, vars, out)
 	}
 	encoded, _ := json.Marshal(data)
 	return json.Unmarshal(encoded, out)
 }
 
-func (f *fakeReview) rest(method, path string, body, out any) error {
+func (f *fakeReview) rest(_ context.Context, method, path string, body, out any) error {
 	switch {
 	case method == "POST" && path == "repos/o/r/issues/1/comments":
 		text := body.(map[string]string)["body"]
@@ -123,16 +127,15 @@ func (f *fakeReview) rest(method, path string, body, out any) error {
 func reviewRepo(t *testing.T, config string, threads ...fakeReviewThread) *fakeReview {
 	t.Helper()
 	f := &fakeReview{fakeCI: ciRepo(t), threads: threads}
-	t.Setenv(ModeEnv, "bots")
 	f.checks["a1"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "SUCCESS"}}
 	graphQL = f.graphQL
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PR_LOOP_CONFIG", path)
+	f.ctx = withEnv(t.Context(), ModeEnv+"=bots", "PR_LOOP_CONFIG="+path)
 	oldRequest, oldREST := requestReviewer, commentsREST
-	requestReviewer = func(slug string, number int, reviewer string) error {
+	requestReviewer = func(_ context.Context, slug string, number int, reviewer string) error {
 		f.requested = append(f.requested, reviewer)
 		return nil
 	}
@@ -150,7 +153,7 @@ func TestReviewStatusThreads(t *testing.T) {
 	// pilot's login pattern also matches Copilot's: a thread is counted
 	// once, for the first bot by name that matches its author, as `agent-pr
 	// threads` labels it.
-	reviewRepo(t, `{"bots": {
+	f := reviewRepo(t, `{"bots": {
 		"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}},
 		"pilot": {"login": "pilot", "request": {"comment": "/pilot"}},
 		"qodo": {"login": "^qodo-code-review", "request": {"comment": "/agentic_review"}, "resolvesOwnThreads": true}}}`,
@@ -160,7 +163,7 @@ func TestReviewStatusThreads(t *testing.T) {
 		fakeReviewThread{first: "josh", last: "josh"},
 		fakeReviewThread{first: qodoLogin, last: qodoLogin},
 	)
-	review, err := reviewStatus("o/r", 1, "me")
+	review, err := reviewStatus(f.ctx, "o/r", 1, "me")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +186,7 @@ func TestRequest(t *testing.T) {
 	t.Run("outside a bots-mode loop", func(t *testing.T) {
 		for _, mode := range []string{"", "people"} {
 			f := reviewRepo(t, config)
-			t.Setenv(ModeEnv, mode)
-			if _, err := Request(nil, nil, nil); !refusedWell(err) || len(f.requested) != 0 {
+			if _, err := Request(withEnv(f.ctx, ModeEnv+"="+mode), nil, nil, nil); !refusedWell(err) || len(f.requested) != 0 {
 				t.Errorf("mode %q: %v, requested %v", mode, err, f.requested)
 			}
 		}
@@ -192,7 +194,7 @@ func TestRequest(t *testing.T) {
 
 	t.Run("copilot as a reviewer", func(t *testing.T) {
 		f := reviewRepo(t, config)
-		if _, err := Request(nil, nil, nil); err != nil {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if fmt.Sprint(f.requested) != "[@copilot]" || len(f.posted) != 0 {
@@ -207,7 +209,7 @@ func TestRequest(t *testing.T) {
 		f.comments = []fakeIssueComment{{id: 7, login: "me", body: "/agentic_review", at: "2026-10-19T09:00:00Z"},
 			{id: 8, login: "josh", body: "/agentic_review", at: "2026-10-19T09:00:00Z"}}
 		f.reviews = []fakeSubmitted{{login: qodoLogin, commit: "a0", at: "2026-10-19T10:00:00Z"}}
-		if _, err := Request(nil, nil, nil); err != nil {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if fmt.Sprint(f.posted) != "[/agentic_review]" || fmt.Sprint(f.deleted) != "[7]" {
@@ -219,7 +221,7 @@ func TestRequest(t *testing.T) {
 	t.Run("qodo after someone else's trigger", func(t *testing.T) {
 		f := reviewRepo(t, qodo)
 		f.comments = []fakeIssueComment{{id: 8, login: "josh", body: "/agentic_review", at: "2026-10-19T09:00:00Z"}}
-		if _, err := Request(nil, nil, nil); err != nil || fmt.Sprint(f.posted) != "[/agentic_review]" {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil || fmt.Sprint(f.posted) != "[/agentic_review]" {
 			t.Errorf("not asked: %v, posted %v", err, f.posted)
 		}
 	})
@@ -227,7 +229,7 @@ func TestRequest(t *testing.T) {
 	t.Run("qodo has reviewed this head", func(t *testing.T) {
 		f := reviewRepo(t, qodo)
 		f.reviews = []fakeSubmitted{{login: qodoLogin, commit: "a1", at: "2026-10-19T10:00:00Z"}}
-		if _, err := Request(nil, nil, nil); err != nil || len(f.posted) != 0 {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil || len(f.posted) != 0 {
 			t.Errorf("asked again for a reviewed head: %v, posted %v", err, f.posted)
 		}
 	})
@@ -238,11 +240,11 @@ func TestRequest(t *testing.T) {
 		f := reviewRepo(t, qodo)
 		f.comments = []fakeIssueComment{{id: 7, login: "me", body: "/agentic_review", at: "2026-10-19T09:00:00Z"}}
 		f.reviews = []fakeSubmitted{{login: qodoLogin, commit: "a0", at: "2026-10-19T10:00:00Z"}}
-		if _, err := Request(nil, nil, nil); err != nil || len(f.posted) != 1 {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil || len(f.posted) != 1 {
 			t.Fatalf("not asked again after a push: %v, posted %v", err, f.posted)
 		}
 		// Asked, and not yet answered: pending, so not asked twice.
-		if _, err := Request(nil, nil, nil); err != nil || len(f.posted) != 1 {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil || len(f.posted) != 1 {
 			t.Errorf("asked twice: %v, posted %v", err, f.posted)
 		}
 	})
@@ -253,7 +255,7 @@ func TestRequest(t *testing.T) {
 		f := reviewRepo(t, config,
 			fakeReviewThread{first: copilotLogin, last: "me"},
 			fakeReviewThread{first: copilotLogin, last: copilotLogin})
-		_, err := Request(nil, nil, nil)
+		_, err := Request(f.ctx, nil, nil, nil)
 		if !refused(err) || !strings.Contains(err.Error(), "agent-pr threads 1") {
 			t.Errorf("an unanswered thread: %v", err)
 		}
@@ -270,7 +272,7 @@ func TestRequest(t *testing.T) {
 			fakeReviewThread{first: copilotLogin, last: "me"},
 			fakeReviewThread{first: copilotLogin, last: copilotLogin, resolved: true},
 			fakeReviewThread{first: "josh", last: "josh"})
-		if _, err := Request(nil, nil, nil); err != nil {
+		if _, err := Request(f.ctx, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(f.requested) != 1 || f.requested[0] != "@copilot" {
@@ -281,10 +283,10 @@ func TestRequest(t *testing.T) {
 	t.Run("CI failing", func(t *testing.T) {
 		f := reviewRepo(t, config)
 		f.checks["a1"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "FAILURE"}}
-		if _, err := Request(nil, nil, nil); !refused(err) || len(f.requested) != 0 {
+		if _, err := Request(f.ctx, nil, nil, nil); !refused(err) || len(f.requested) != 0 {
 			t.Errorf("CI failing: %v", err)
 		}
-		if _, err := Request(nil, nil, []string{"build"}); err != nil || len(f.requested) != 1 {
+		if _, err := Request(f.ctx, nil, nil, []string{"build"}); err != nil || len(f.requested) != 1 {
 			t.Errorf("an accepted failure: %v, %v", err, f.requested)
 		}
 	})
@@ -325,14 +327,14 @@ func TestQodoResultComment(t *testing.T) {
 	}
 	// standing is qodo's standing on PR 1 as status and wait reviews report
 	// it, after checking that both agree.
-	standing := func(t *testing.T) *BotReview {
+	standing := func(t *testing.T, f *fakeReview) *BotReview {
 		t.Helper()
-		statuses, err := Status([]string{"1"})
+		statuses, err := Status(f.ctx, []string{"1"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		fromStatus := statuses.([]map[string]any)[0]["bots"].(map[string]*BotReview)["qodo"]
-		waited, settled, err := WaitReviews([]string{"1"}, 0, 0)
+		waited, settled, err := WaitReviews(f.ctx, []string{"1"}, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,8 +349,8 @@ func TestQodoResultComment(t *testing.T) {
 	}
 
 	t.Run("no issues on the head", func(t *testing.T) {
-		repo(t, head, clean, answer)
-		got := standing(t)
+		f := repo(t, head, clean, answer)
+		got := standing(t, f)
 		if !got.ReviewedHead || got.Pending || got.Verdict != "approval" || got.At != answer {
 			t.Errorf("qodo %+v, want the head reviewed at %s, approval, not pending", *got, answer)
 		}
@@ -356,16 +358,16 @@ func TestQodoResultComment(t *testing.T) {
 
 	// After a push, the comment on the earlier head says nothing of the new one.
 	t.Run("no issues on an earlier head", func(t *testing.T) {
-		repo(t, "b2", clean, answer)
-		if got := standing(t); got.ReviewedHead || !got.Pending {
+		f := repo(t, "b2", clean, answer)
+		if got := standing(t, f); got.ReviewedHead || !got.Pending {
 			t.Errorf("qodo %+v, want the new head pending", *got)
 		}
 	})
 
 	// A comment older than the trigger answers an earlier request.
 	t.Run("no issues before the trigger", func(t *testing.T) {
-		repo(t, head, clean, "2026-11-06T23:18:00Z")
-		if got := standing(t); got.ReviewedHead || !got.Pending {
+		f := repo(t, head, clean, "2026-11-06T23:18:00Z")
+		if got := standing(t, f); got.ReviewedHead || !got.Pending {
 			t.Errorf("qodo %+v, want pending", *got)
 		}
 	})
@@ -374,7 +376,7 @@ func TestQodoResultComment(t *testing.T) {
 	t.Run("a later review", func(t *testing.T) {
 		f := repo(t, head, clean, answer)
 		f.reviews = []fakeSubmitted{{login: qodoLogin, commit: head, at: "2026-11-06T23:25:00Z"}}
-		if got := standing(t); !got.ReviewedHead || got.Pending || got.At != "2026-11-06T23:25:00Z" {
+		if got := standing(t, f); !got.ReviewedHead || got.Pending || got.At != "2026-11-06T23:25:00Z" {
 			t.Errorf("qodo %+v, want the review's standing", *got)
 		}
 	})
@@ -383,7 +385,7 @@ func TestQodoResultComment(t *testing.T) {
 	t.Run("not from qodo", func(t *testing.T) {
 		f := repo(t, head, clean, answer)
 		f.comments[1].login = "josh"
-		if got := standing(t); got.ReviewedHead || !got.Pending {
+		if got := standing(t, f); got.ReviewedHead || !got.Pending {
 			t.Errorf("qodo %+v, want pending", *got)
 		}
 	})
@@ -391,8 +393,8 @@ func TestQodoResultComment(t *testing.T) {
 	// A comment on the head without a result's text, such as a chat reply,
 	// is not a review.
 	t.Run("no result", func(t *testing.T) {
-		repo(t, head, strings.Replace(clean, "Great, no issues found!", "Looking into it", 1), answer)
-		if got := standing(t); got.ReviewedHead || !got.Pending {
+		f := repo(t, head, strings.Replace(clean, "Great, no issues found!", "Looking into it", 1), answer)
+		if got := standing(t, f); got.ReviewedHead || !got.Pending {
 			t.Errorf("qodo %+v, want pending", *got)
 		}
 	})
@@ -400,16 +402,16 @@ func TestQodoResultComment(t *testing.T) {
 	// A review again, which edits the summary comment in place, ends with
 	// the link comment; it names no verdict.
 	t.Run("updated on the head", func(t *testing.T) {
-		repo(t, head, updated, answer)
-		got := standing(t)
+		f := repo(t, head, updated, answer)
+		got := standing(t, f)
 		if !got.ReviewedHead || got.Pending || got.Verdict != "unknown" || got.At != answer {
 			t.Errorf("qodo %+v, want the head reviewed at %s, verdict unknown, not pending", *got, answer)
 		}
 	})
 
 	t.Run("updated on an earlier head", func(t *testing.T) {
-		repo(t, "b2", updated, answer)
-		if got := standing(t); got.ReviewedHead || !got.Pending {
+		f := repo(t, "b2", updated, answer)
+		if got := standing(t, f); got.ReviewedHead || !got.Pending {
 			t.Errorf("qodo %+v, want the new head pending", *got)
 		}
 	})
@@ -418,10 +420,9 @@ func TestQodoResultComment(t *testing.T) {
 // end deletes the viewer's trigger comments alone.
 func TestEnd(t *testing.T) {
 	f := reviewRepo(t, `{"bots": {"qodo": {"login": "^qodo-code-review", "request": {"comment": "/agentic_review"}}}}`)
-	t.Setenv(ModeEnv, "")
 	f.comments = []fakeIssueComment{{id: 7, login: "me", body: "/agentic_review"}, {id: 8, login: "josh", body: "/agentic_review"},
 		{id: 9, login: "me", body: "Thanks"}, {id: 10, login: "me", body: "/agentic_review"}}
-	got, err := End(nil)
+	got, err := End(withEnv(f.ctx, ModeEnv+"="), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

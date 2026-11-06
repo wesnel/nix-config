@@ -14,6 +14,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -22,7 +23,7 @@ import (
 )
 
 func readMirrorConfig(value any) error {
-	data, err := os.ReadFile(repos.Path())
+	data, err := os.ReadFile(repos.Path(env.Process()))
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -149,13 +150,13 @@ func writeRecords(t *testing.T) {
 	} {
 		// Both ranges are 0..head, so each is kept under its GitHub name,
 		// where records were kept before ranges/.
-		path := filepath.Join(record.Dir(), r.owner, r.repo, strings.Repeat("0", 40)+".."+head+".org")
+		path := filepath.Join(record.Dir(env.Process()), r.owner, r.repo, strings.Repeat("0", 40)+".."+head+".org")
 		rec := r.rec
 		rec.Repo, rec.Base, rec.Head, rec.PR, rec.Updated = r.owner+"/"+r.repo, strings.Repeat("0", 40), head, r.pr, day
 		if err := record.Update(path, func(got *record.Range) error { *got = rec; return nil }); err != nil {
 			t.Fatal(err)
 		}
-		path, err := record.PRFile(r.owner, r.repo, r.pr)
+		path, err := record.PRFile(env.Process(), r.owner, r.repo, r.pr)
 		if err != nil {
 			t.Fatal(err)
 		}

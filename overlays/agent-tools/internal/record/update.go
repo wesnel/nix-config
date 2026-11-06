@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // doc is a record kind: *Range or *PR.
@@ -50,8 +52,8 @@ func Update[T any, P interface {
 // BASE..HEAD of path's file name, which it returns. Where nothing is there
 // yet and path is a record kept under OWNER/NAME, it starts from path's
 // record and leaves that file as it was.
-func UpdateRange(path string, apply func(*Range) error) (string, error) {
-	return updateRange(Dir(), path, apply)
+func UpdateRange(e env.Env, path string, apply func(*Range) error) (string, error) {
+	return updateRange(Dir(e), path, apply)
 }
 
 func updateRange(dir, path string, apply func(*Range) error) (string, error) {

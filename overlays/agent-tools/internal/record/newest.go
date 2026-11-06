@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // NewestRange returns the range record of owner/repo's pull request pr
@@ -17,8 +19,8 @@ import (
 // It returns nil where there is none. A record of the pull request that
 // fails its structure check fails NewestRange with a *DriftError, since
 // when it was reviewed cannot be read.
-func NewestRange(owner, repo string, pr int, except string) (*Range, string, error) {
-	return newestRange(Dir(), owner, repo, pr, except)
+func NewestRange(e env.Env, owner, repo string, pr int, except string) (*Range, string, error) {
+	return newestRange(Dir(e), owner, repo, pr, except)
 }
 
 func newestRange(dir, owner, repo string, pr int, except string) (*Range, string, error) {
@@ -50,8 +52,8 @@ func newestRange(dir, owner, repo string, pr int, except string) (*Range, string
 // Ranges does: by REPO and PR where a record reads, and by those lines of
 // its text where it does not, so a record of another repository's or pull
 // request's is passed over either way.
-func PRRanges(owner, repo string, pr int) ([]Listed, error) {
-	return prRanges(Dir(), owner, repo, pr)
+func PRRanges(e env.Env, owner, repo string, pr int) ([]Listed, error) {
+	return prRanges(Dir(e), owner, repo, pr)
 }
 
 func prRanges(dir, owner, repo string, pr int) ([]Listed, error) {
@@ -96,8 +98,8 @@ type Listed struct {
 // "", those under owner/repo, but for one whose file name a
 // record under ranges/ has, which wins. A record that cannot be read is
 // listed with its Err, so each caller decides whether to pass over it.
-func Ranges(owner, repo, base string) ([]Listed, error) {
-	return ranges(Dir(), owner, repo, base)
+func Ranges(e env.Env, owner, repo, base string) ([]Listed, error) {
+	return ranges(Dir(e), owner, repo, base)
 }
 
 func ranges(dir, owner, repo, base string) ([]Listed, error) {

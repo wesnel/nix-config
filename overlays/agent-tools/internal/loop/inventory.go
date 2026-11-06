@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -80,7 +81,7 @@ const inventoryQuery = `query($owner: String!, $name: String!, $after: String) {
 // Inventory traverses the repository's OPEN cursor connection without a checkout
 // or loop mode. Errors return no inventory. The bound counts open-PR pages;
 // concurrent changes on GitHub are not an atomic snapshot.
-func Inventory(repo string) (*PRInventory, error) {
+func Inventory(ctx context.Context, repo string) (*PRInventory, error) {
 	if !inventorySlug.MatchString(repo) {
 		return nil, fmt.Errorf("repository must be OWNER/REPO")
 	}
@@ -88,7 +89,7 @@ func Inventory(repo string) (*PRInventory, error) {
 	seenPRs, seenCursors := map[int]bool{}, map[string]bool{}
 	var after *string
 	for count := 0; count < 1000; count++ {
-		page, err := readInventoryPage(repo, after)
+		page, err := readInventoryPage(ctx, repo, after)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +117,7 @@ func Inventory(repo string) (*PRInventory, error) {
 	return nil, fmt.Errorf("pull request inventory exceeded 1000 open-PR pages; no partial inventory returned")
 }
 
-func readInventoryPage(repo string, after *string) (*inventoryPage, error) {
+func readInventoryPage(ctx context.Context, repo string, after *string) (*inventoryPage, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var data struct {
 		Repository *struct {
@@ -124,7 +125,7 @@ func readInventoryPage(repo string, after *string) (*inventoryPage, error) {
 			PullRequests  *inventoryPage
 		}
 	}
-	if err := gh.GraphQL(inventoryQuery, map[string]any{"owner": owner, "name": name, "after": after}, &data); err != nil {
+	if err := gh.GraphQL(ctx, inventoryQuery, map[string]any{"owner": owner, "name": name, "after": after}, &data); err != nil {
 		return nil, err
 	}
 	if data.Repository == nil || !strings.EqualFold(data.Repository.NameWithOwner, repo) || data.Repository.PullRequests == nil {

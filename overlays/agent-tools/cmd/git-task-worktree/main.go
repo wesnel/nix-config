@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/repos"
 	"github.com/wesnel/agent-tools/internal/taskworktree"
 )
@@ -53,7 +54,7 @@ func main() {
 	dir, err := os.Getwd()
 	root := ""
 	if err == nil {
-		root, err = taskworktree.Root(repos.Path())
+		root, err = taskworktree.Root(repos.Path(env.Process()))
 	}
 	if err == nil {
 		result, err = taskworktree.Create(dir, root, args[0], args[1])

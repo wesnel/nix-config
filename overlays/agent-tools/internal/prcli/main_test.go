@@ -2,6 +2,7 @@ package prcli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,7 +24,7 @@ func TestReadyDispatch(t *testing.T) {
 			old := runReady
 			t.Cleanup(func() { runReady = old })
 			called := false
-			runReady = func(target string) (any, error) {
+			runReady = func(_ context.Context, target string) (any, error) {
 				called = true
 				if target != "3" {
 					t.Errorf("ready target %q, want 3", target)

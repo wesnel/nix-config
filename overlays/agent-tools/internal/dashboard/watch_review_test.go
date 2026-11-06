@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -34,12 +35,12 @@ func TestWatchReviews(t *testing.T) {
 	// were kept before.
 	writeRecord := func(legacy bool, owner, repo string, pr int, head, title string) func() {
 		return func() {
-			path, err := record.RangeFile(base, head)
+			path, err := record.RangeFile(env.Process(), base, head)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if legacy {
-				path = filepath.Join(record.Dir(), owner, repo, filepath.Base(path))
+				path = filepath.Join(record.Dir(env.Process()), owner, repo, filepath.Base(path))
 			}
 			if err := record.Update(path, func(r *record.Range) error {
 				*r = record.Range{Repo: owner + "/" + repo, Base: base, Head: head, PR: pr, Title: title, Updated: now}

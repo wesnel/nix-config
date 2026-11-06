@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
 	"github.com/wesnel/agent-tools/internal/guard"
@@ -102,7 +103,7 @@ func prTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 // terminal, and the server's terminal, if it has one, is not the agent's
 // to answer.
 func replyTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
-	if os.Getenv(loop.ModeEnv) != "bots" {
+	if env.From(ctx).Get(loop.ModeEnv) != "bots" {
 		fmt.Fprintln(stderr, "agent-ops: refused: agent_pr_reply runs only in a bots-mode review loop; outside one, posting replies "+
 			"to bot threads is the operator's. Put the reply file in the worktree, and say in the report that it waits for "+
 			"`agent-pr reply --from FILE --round N` there.")
@@ -297,7 +298,7 @@ func githubProfile(ctx context.Context, argv []string, stdout, stderr io.Writer)
 			Pronouns *string `json:"pronouns"`
 		} `json:"user"`
 	}
-	err := gh.GraphQL(`query($login: String!) { user(login: $login) { name pronouns } }`, map[string]any{"login": argv[0]}, &data)
+	err := gh.GraphQL(context.Background(), `query($login: String!) { user(login: $login) { name pronouns } }`, map[string]any{"login": argv[0]}, &data)
 	if err == nil && data.User == nil {
 		err = fmt.Errorf("GitHub has no user %s", argv[0])
 	}
