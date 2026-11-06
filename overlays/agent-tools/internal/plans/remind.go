@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -48,30 +49,30 @@ var notifiedAgent = regexp.MustCompile(`<summary>Agent "(.*)" finished</summary>
 // "claude" or "codex", says whose transcript the input names.
 //
 // It returns the hook's output, or nothing, on any error too.
-func (c Config) Remind(input []byte, harness string) []byte {
+func (c Config) Remind(ctx context.Context, input []byte, harness string) []byte {
 	var hook hookTranscript
 	if json.Unmarshal(input, &hook) != nil {
 		return nil
 	}
 	if harness == "claude" {
-		if stop := c.stopAfterPastedLine(hook); stop != nil {
+		if stop := c.stopAfterPastedLine(ctx, hook); stop != nil {
 			return stop
 		}
 	}
-	out := c.remind(input)
+	out := c.remind(ctx, input)
 	if harness == "codex" {
-		if failed := c.fileFailedLines(hook, time.Now()); failed != "" {
+		if failed := c.fileFailedLines(ctx, hook, time.Now()); failed != "" {
 			out = WithContext(out, input, failed)
 		}
 	}
-	if signs := c.remindSigns(input, time.Now()); signs != "" {
+	if signs := c.remindSigns(ctx, input, time.Now()); signs != "" {
 		return WithContext(out, input, signs)
 	}
 	return out
 }
 
 // remind is Remind but for the sign-passes.
-func (c Config) remind(input []byte) []byte {
+func (c Config) remind(ctx context.Context, input []byte) []byte {
 	var in struct {
 		Event        string          `json:"hook_event_name"`
 		SessionID    string          `json:"session_id"`
@@ -94,8 +95,8 @@ func (c Config) remind(input []byte) []byte {
 			return file
 		}
 		looked = true
-		top, _ := checkout(in.Cwd)
-		if p, _, ok := c.Locate(in.SessionID, top); ok {
+		top, _ := checkout(ctx, in.Cwd)
+		if p, _, ok := c.Locate(ctx, in.SessionID, top); ok {
 			found, file = p, p.File()
 		}
 		return file

@@ -14,7 +14,7 @@ func TestPickup(t *testing.T) {
 	carried := func(t *testing.T) (Plan, Plan, Carried) {
 		t.Helper()
 		c, p := carryFixture(t)
-		got, err := c.Carry(p.File(), CarryOptions{}, later)
+		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestPickup(t *testing.T) {
 
 	t.Run("a halted plan is picked up as it is", func(t *testing.T) {
 		c := testConfig(t)
-		made, err := c.New(NewOptions{Title: "Planned", Slug: "planned", Status: "halted"}, day)
+		made, err := c.New(t.Context(), NewOptions{Title: "Planned", Slug: "planned", Status: "halted"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}

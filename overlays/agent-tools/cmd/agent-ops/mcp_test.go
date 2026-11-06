@@ -127,7 +127,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
 	planConfig := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
-	created, err := planConfig.New(plans.NewOptions{Title: "Grow the code", Slug: "grow",
+	created, err := planConfig.New(t.Context(), plans.NewOptions{Title: "Grow the code", Slug: "grow",
 		Goal: "Grow the code to three lines."}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -305,7 +305,7 @@ func stageTaskWorktree(t *testing.T, f *mcpFixture) (string, plans.Plan) {
 		t.Fatalf("worktree: %s: %v", data, err)
 	}
 	config := plans.Config{Dir: filepath.Dir(f.plan), Host: "box"}
-	made, err := config.New(plans.NewOptions{Title: "Task", Slug: "task", Worktrees: []string{worktree}, Sessions: []string{"codex:thread-1"}}, time.Now())
+	made, err := config.New(t.Context(), plans.NewOptions{Title: "Task", Slug: "task", Worktrees: []string{worktree}, Sessions: []string{"codex:thread-1"}}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

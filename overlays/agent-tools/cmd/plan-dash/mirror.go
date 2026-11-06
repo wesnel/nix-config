@@ -22,16 +22,18 @@ import (
 	"github.com/wesnel/agent-tools/internal/space"
 )
 
-func readMirrorConfig(value any) error {
-	data, err := os.ReadFile(repos.Path(env.Process()))
+// readMirrorConfig reads into value agent-tools' config, the file the Env
+// of ctx names.
+func readMirrorConfig(ctx context.Context, value any) error {
+	data, err := os.ReadFile(repos.Path(env.From(ctx)))
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(data, value)
 }
 
-func mirrorSession() (string, error) {
-	harness, id := plans.EnvSession()
+func mirrorSession(ctx context.Context) (string, error) {
+	harness, id := plans.EnvSession(env.From(ctx))
 	if id == "" {
 		return "", errors.New("no session identity: run the mirror from its owning Claude or Codex session")
 	}
@@ -56,12 +58,12 @@ func sessionPlan(c plans.Config, session string) (string, error) {
 	return "", errors.New("no session plan")
 }
 
-func snapshot(args []string, stdout, stderr io.Writer) int {
-	session, err := mirrorSession()
+func snapshot(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	session, err := mirrorSession(ctx)
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	c, err := plans.Load()
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
@@ -80,7 +82,7 @@ func snapshot(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	html, err := export.Mirror(c, file, time.Now())
+	html, err := export.Mirror(ctx, c, file, time.Now())
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
@@ -97,8 +99,8 @@ func snapshot(args []string, stdout, stderr io.Writer) int {
 	return cli.Report("plan-dash", result, err, 0, stdout, stderr)
 }
 
-func mirrorClaim(release bool, stdout, stderr io.Writer) int {
-	session, err := mirrorSession()
+func mirrorClaim(ctx context.Context, release bool, stdout, stderr io.Writer) int {
+	session, err := mirrorSession(ctx)
 	status := "released"
 	if err == nil {
 		if release {
@@ -107,7 +109,7 @@ func mirrorClaim(release bool, stdout, stderr io.Writer) int {
 			status, err = agentplans.ClaimAggregate(session)
 		}
 	}
-	targets, targetErr := agentplans.LoadTargets()
+	targets, targetErr := agentplans.LoadTargets(env.From(ctx))
 	err = errors.Join(err, targetErr)
 	return cli.Report("plan-dash", struct {
 		Status string `json:"status"`
@@ -116,17 +118,17 @@ func mirrorClaim(release bool, stdout, stderr io.Writer) int {
 	}{status, targets.ClaudePage, session}, err, 0, stdout, stderr)
 }
 
-func mirrorRecord(stdin io.Reader, stdout, stderr io.Writer) int {
+func mirrorRecord(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {
 	data, err := io.ReadAll(io.LimitReader(stdin, 2<<20))
 	if err == nil {
-		err = guard.RecordMirror(context.Background(), data)
+		err = guard.RecordMirror(ctx, data)
 	}
 	return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 }
 
 // A reminder runs only on a user turn or session start; publication never
 // runs in a hook and cannot recursively cause another model turn.
-func mirrorRemind(stdin io.Reader, stdout io.Writer) int {
+func mirrorRemind(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	data, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
 	if err != nil {
 		return 0
@@ -145,14 +147,14 @@ func mirrorRemind(stdin io.Reader, stdout io.Writer) int {
 		} `json:"agentPlans"`
 	}
 	// The target config and reminder enablement share the generated config.
-	if readMirrorConfig(&config) != nil || !config.AgentPlans.Enable {
+	if readMirrorConfig(ctx, &config) != nil || !config.AgentPlans.Enable {
 		return 0
 	}
-	c, err := plans.Load()
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return 0
 	}
-	session, err := mirrorSession()
+	session, err := mirrorSession(ctx)
 	if err != nil || event.Session == "" || !strings.HasSuffix(session, ":"+event.Session) {
 		return 0
 	}
@@ -165,18 +167,18 @@ func mirrorRemind(stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-func refresh(stdout, stderr io.Writer) int {
-	targets, err := agentplans.LoadTargets()
+func refresh(ctx context.Context, stdout, stderr io.Writer) int {
+	targets, err := agentplans.LoadTargets(env.From(ctx))
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
 	if targets.SpacePage == "" {
 		return cli.Report("plan-dash", space.Result{Status: "unconfigured"}, nil, 0, stdout, stderr)
 	}
-	if err := os.MkdirAll(agentplans.Dir(), 0o700); err != nil {
+	if err := os.MkdirAll(agentplans.Dir(env.From(ctx)), 0o700); err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	lock, err := os.OpenFile(filepath.Join(agentplans.Dir(), "refresh.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(filepath.Join(agentplans.Dir(env.From(ctx)), "refresh.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
@@ -187,17 +189,17 @@ func refresh(stdout, stderr io.Writer) int {
 		}
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	c, err := plans.Load()
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	html, err := export.Mirror(c, "", time.Now())
+	html, err := export.Mirror(ctx, c, "", time.Now())
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	p := space.Publisher{Dial: space.Codex(agentplans.Dir()), StateFile: agentplans.SpaceStateFile(), Dir: agentplans.Dir(), Revision: export.MirrorRevision(html)}
+	p := space.Publisher{Dial: space.Codex(agentplans.Dir(env.From(ctx))), StateFile: agentplans.SpaceStateFile(env.From(ctx)), Dir: agentplans.Dir(env.From(ctx)), Revision: export.MirrorRevision(html)}
 	result, err := p.Publish(ctx, targets.SpacePage, html)
 	return cli.Report("plan-dash", result, err, 0, stdout, stderr)
 }

@@ -167,7 +167,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
 	if onGitHub == "" || onGitHub == tip && pr == 0 {
-		return nextOpen(repo, view, branch)
+		return nextOpen(ctx, repo, view, branch)
 	}
 
 	dest, err := nextDestination(ctx, branch, onGitHub, tip)
@@ -211,8 +211,8 @@ func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpas
 	return dest, nil
 }
 
-func nextOpen(repo *Repo, view *remoteView, branch string) (NextStep, error) {
-	o, err := planOpen(repo, view, branch, repo.Default, operatorFormatSigned)
+func nextOpen(ctx context.Context, repo *Repo, view *remoteView, branch string) (NextStep, error) {
+	o, err := planOpen(ctx, repo, view, branch, repo.Default, operatorFormatSigned)
 	if err != nil {
 		return nil, err
 	}

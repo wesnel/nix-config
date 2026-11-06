@@ -42,7 +42,7 @@ func TestPendingPlanReview(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"plans": c})
 		os.WriteFile(config, data, 0o644)
 		t.Setenv("AGENT_TOOLS_CONFIG", config)
-		made, err := c.New(plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
+		made, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
 			Worktrees: []string{repo}, Sessions: []string{"claude:s1"}}, time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -384,11 +384,11 @@ func TestPendingPlanReview(t *testing.T) {
 	// review is held.
 	t.Run("another session of the same plan allowed", func(t *testing.T) {
 		repo, _, _, call := reviewing(t)
-		c, err := plans.Load()
+		c, err := plans.Load(env.Process())
 		if err != nil {
 			t.Fatal(err)
 		}
-		made, err := c.New(plans.NewOptions{Title: "Share the loop", Slug: "shared", Worktrees: []string{repo},
+		made, err := c.New(t.Context(), plans.NewOptions{Title: "Share the loop", Slug: "shared", Worktrees: []string{repo},
 			Sessions: []string{"claude:s1", "claude:s9"}}, time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -411,11 +411,11 @@ func TestPendingPlanReview(t *testing.T) {
 	// plan alone would miss.
 	t.Run("a review pending in the session's older plan holds", func(t *testing.T) {
 		repo, _, older, call := reviewing(t)
-		c, err := plans.Load()
+		c, err := plans.Load(env.Process())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.New(plans.NewOptions{Title: "Fix the loop", Slug: "fix-loop", Sessions: []string{"claude:s1"}},
+		if _, err := c.New(t.Context(), plans.NewOptions{Title: "Fix the loop", Slug: "fix-loop", Sessions: []string{"claude:s1"}},
 			time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}

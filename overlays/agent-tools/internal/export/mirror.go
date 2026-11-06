@@ -2,6 +2,7 @@ package export
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 // Mirror renders a self-contained, sanitized snapshot of one plan, or every
 // host's open items when planFile is empty. It reads local sources only and
 // refuses incomplete reads or HTML exceeding MaxSnapshot; lists are never capped.
-func Mirror(c plans.Config, planFile string, now time.Time) ([]byte, error) {
+func Mirror(ctx context.Context, c plans.Config, planFile string, now time.Time) ([]byte, error) {
 	if _, err := os.ReadDir(c.Dir); err != nil {
 		return nil, err
 	}
@@ -44,7 +45,7 @@ func Mirror(c plans.Config, planFile string, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sync, err := SyncOf(c, now)
+	sync, err := SyncOf(ctx, c, now)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +54,7 @@ func Mirror(c plans.Config, planFile string, now time.Time) ([]byte, error) {
 		doc.Title = "Current plan"
 	}
 	for _, p := range all {
-		out, err := mirrorPlanOf(c, p, titles, now, planFile != "")
+		out, err := mirrorPlanOf(ctx, c, p, titles, now, planFile != "")
 		if err != nil {
 			return nil, fmt.Errorf("mirror incomplete: %w", err)
 		}
@@ -113,7 +114,7 @@ func timingOf(t plans.ItemTiming) mirrorTiming {
 	return o
 }
 
-func mirrorPlanOf(c plans.Config, p plans.Plan, titles map[string]string, now time.Time, full bool) (mirrorPlan, error) {
+func mirrorPlanOf(ctx context.Context, c plans.Config, p plans.Plan, titles map[string]string, now time.Time, full bool) (mirrorPlan, error) {
 	st, err := p.StatusAt(now)
 	if err != nil {
 		return mirrorPlan{}, err
@@ -125,7 +126,7 @@ func mirrorPlanOf(c plans.Config, p plans.Plan, titles map[string]string, now ti
 	if !p.Own {
 		out.Source = "Last arrived log commit"
 	}
-	if out.Updated, err = updated(c, p); err != nil {
+	if out.Updated, err = updated(ctx, c, p); err != nil {
 		return out, err
 	}
 	ws, err := p.Workstream()

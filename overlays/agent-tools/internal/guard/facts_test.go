@@ -52,7 +52,7 @@ func planned(t *testing.T) (main, linked string, p plans.Plan) {
 	data, _ := json.Marshal(map[string]any{"plans": c})
 	os.WriteFile(config, data, 0o644)
 	t.Setenv("AGENT_TOOLS_CONFIG", config)
-	made, err := c.New(plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
+	made, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
 		Worktrees: []string{main}, Sessions: []string{"claude:s1"}}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func planned(t *testing.T) (main, linked string, p plans.Plan) {
 	text, _ := os.ReadFile(made.Plan)
 	os.WriteFile(made.Plan, []byte(strings.Replace(string(text), "** Distribution\n",
 		"** Distribution\n*** The part\n:PROPERTIES:\n:ID: P1\n:END:\n", 1)), 0o644)
-	if _, err := c.New(plans.NewOptions{Title: "The part", Parent: made.Plan, Part: "P1",
+	if _, err := c.New(t.Context(), plans.NewOptions{Title: "The part", Parent: made.Plan, Part: "P1",
 		Branches: []string{"main..part"}, Worktrees: []string{linked}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -104,11 +104,11 @@ func planProperty(t *testing.T, file, name string) string {
 // request itself (loop's TestLoopEvents).
 func testPostLinksPlans(t *testing.T) {
 	main, _, p := planned(t)
-	c, err := plans.Load()
+	c, err := plans.Load(env.Process())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.New(plans.NewOptions{Title: "Other topic", Slug: "topic", Branches: []string{"main..topic"}}, time.Now()); err != nil {
+	if _, err := c.New(t.Context(), plans.NewOptions{Title: "Other topic", Slug: "topic", Branches: []string{"main..topic"}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	gitOut(t, main, "switch", "-q", "-c", "topic")
@@ -329,7 +329,7 @@ func testPostSkipsScratchRepos(t *testing.T) {
 	// Nor is a commit there filed anywhere: not in the session's plan, nor
 	// in a plan made for it. The same commit outside scratch is logged.
 	t.Run("commit", func(t *testing.T) {
-		c, err := plans.Load()
+		c, err := plans.Load(env.Process())
 		if err != nil {
 			t.Fatal(err)
 		}

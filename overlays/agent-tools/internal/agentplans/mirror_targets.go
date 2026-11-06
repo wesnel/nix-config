@@ -6,13 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // ArtifactMirrorTargets includes every session's bound Artifact and the
 // aggregate's configured and recorded destinations. Corrupt records refuse
 // classification because an unreadable destination cannot be ruled out.
 func ArtifactMirrorTargets() ([]string, error) {
-	targets, err := LoadTargets()
+	targets, err := LoadTargets(env.Process())
 	if err != nil {
 		return nil, err
 	}

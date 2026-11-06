@@ -37,7 +37,7 @@ func AuthorizeGitStage(session, agent, worktree string) error {
 
 // loadPlans is this host's plans, or nil and why they cannot be loaded.
 func loadPlans() (*plans.Config, error) {
-	c, err := plans.Load()
+	c, err := plans.Load(env.Process())
 	if err != nil {
 		return nil, err
 	}

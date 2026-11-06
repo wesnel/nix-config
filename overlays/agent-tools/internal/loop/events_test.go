@@ -36,7 +36,7 @@ func loopPlan(t *testing.T, worktrees, branches []string) plans.Plan {
 	for i, w := range worktrees {
 		worktrees[i], _ = filepath.EvalSymlinks(w)
 	}
-	made, err := c.New(plans.NewOptions{Title: "Answer the bots", Slug: "loop", Worktrees: worktrees, Branches: branches,
+	made, err := c.New(t.Context(), plans.NewOptions{Title: "Answer the bots", Slug: "loop", Worktrees: worktrees, Branches: branches,
 		Sessions: []string{"claude:s-loop"}}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
 	}
 	url := "https://github.com/o/r/pull/7"
 	c := plans.Config{Dir: filepath.Dir(p.File()), Host: "box"}
-	made, err := c.New(plans.NewOptions{Title: "Review it", Slug: "review"}, time.Now())
+	made, err := c.New(t.Context(), plans.NewOptions{Title: "Review it", Slug: "review"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -149,7 +150,7 @@ func addCandidate(r *span, found map[string]*candidate, over func() bool, ref st
 
 func plannedCandidates(r *span, remotes map[string]string, over func() bool, add func(string, int, string, bool)) int {
 	unchecked := 0
-	for _, b := range plans.HostBranches() {
+	for _, b := range plans.HostBranches(env.Process()) {
 		if over() {
 			unchecked++
 			continue

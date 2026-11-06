@@ -146,7 +146,7 @@ func readOnlyDir(t *testing.T) string {
 func TestGitStageProbe(t *testing.T) {
 	probe := func(args ...string) (int, string, string) {
 		var out, stderr bytes.Buffer
-		code := run("git-stage-probe", args, strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-probe", args, strings.NewReader(""), &out, &stderr)
 		return code, out.String(), stderr.String()
 	}
 	t.Run("reports confined when only its workspace takes writes", func(t *testing.T) {
@@ -259,7 +259,7 @@ func TestGitStageChild(t *testing.T) {
 			}
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "a/file"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "a/file"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "sparse index") {
 			t.Fatalf("stage with sparse index: exit %d: %s", code, stderr.String())
 		}
@@ -272,7 +272,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatalf("enable split index: %s: %v", data, err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "split index") {
 			t.Fatalf("stage with split index: exit %d: %s", code, stderr.String())
 		}
@@ -285,7 +285,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatalf("configure conversion: %s: %v", data, err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "conversion") {
 			t.Fatalf("stage with automatic conversion: exit %d: %s", code, stderr.String())
 		}
@@ -296,7 +296,7 @@ func TestGitStageChild(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "trace")
 		t.Setenv("GIT_TRACE", marker)
 		var out, stderr bytes.Buffer
-		if code := run("git-stage-child", args, strings.NewReader(""), &out, &stderr); code != 0 {
+		if code := run(t.Context(), "git-stage-child", args, strings.NewReader(""), &out, &stderr); code != 0 {
 			t.Fatalf("stage: exit %d: %s", code, stderr.String())
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -328,7 +328,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "dir"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "dir"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "file") {
 			t.Fatalf("stage deleted directory: exit %d: %s", code, stderr.String())
 		}
@@ -339,7 +339,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "attributes") {
 			t.Fatalf("stage with text conversion: exit %d: %s", code, stderr.String())
 		}
@@ -354,7 +354,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", args, strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", args, strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "aliases the real index") {
 			t.Fatalf("stage with hardlinked index: exit %d: %s", code, stderr.String())
 		}
@@ -378,7 +378,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", []string{f.repo, index, objects, "code.txt"}, strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", []string{f.repo, index, objects, "code.txt"}, strings.NewReader(""), &out, &stderr)
 		if code != 0 {
 			t.Fatalf("private stage: exit %d: %s", code, stderr.String())
 		}
@@ -407,7 +407,7 @@ func TestGitStageChild(t *testing.T) {
 		}
 		var out, stderr bytes.Buffer
 		args := privateStageArgs(t, f.repo, "code.txt")
-		if code := run("git-stage-child", args, strings.NewReader(""), &out, &stderr); code != 0 {
+		if code := run(t.Context(), "git-stage-child", args, strings.NewReader(""), &out, &stderr); code != 0 {
 			t.Fatalf("stage deletion: exit %d: %s", code, stderr.String())
 		}
 		cmd := exec.Command("git", "-C", f.repo, "ls-files", "--", "code.txt")
@@ -423,7 +423,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "refused unchecked") {
 			t.Fatalf("stage with malformed config: exit %d: %s", code, stderr.String())
 		}
@@ -434,7 +434,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "filters") {
 			t.Fatalf("stage with filter attribute: exit %d: %s", code, stderr.String())
 		}
@@ -449,7 +449,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		if code := run("git-stage-child", privateStageArgs(t, f.repo, "escape/secret"), strings.NewReader(""), &out, &stderr); code == 0 {
+		if code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "escape/secret"), strings.NewReader(""), &out, &stderr); code == 0 {
 			t.Fatalf("staging through an outside symlink succeeded: %s", out.String())
 		}
 		cmd := exec.Command("git", "-C", f.repo, "ls-files", "--", "escape/secret")
@@ -471,7 +471,7 @@ func TestGitStageChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, stderr bytes.Buffer
-		code := run("git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
+		code := run(t.Context(), "git-stage-child", privateStageArgs(t, f.repo, "code.txt"), strings.NewReader(""), &out, &stderr)
 		if code == 0 || !strings.Contains(stderr.String(), "filter.evil.clean") {
 			t.Fatalf("stage with filter: exit %d: %s", code, stderr.String())
 		}

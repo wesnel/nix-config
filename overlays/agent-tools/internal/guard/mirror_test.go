@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 func TestMirrorBoundary(t *testing.T) {
@@ -23,7 +24,7 @@ func TestMirrorBoundary(t *testing.T) {
 		}
 	})
 	t.Run("protected mirror state", func(t *testing.T) {
-		file := filepath.Join(agentplans.Dir(), "mirrors", "session.json")
+		file := filepath.Join(agentplans.Dir(env.Process()), "mirrors", "session.json")
 		in, _ := json.Marshal(map[string]string{"file_path": file, "content": "{}"})
 		if CheckBaseline(ctx, "Write", in) == "" {
 			t.Error("mirror binding is writable")

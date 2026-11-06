@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -29,8 +31,8 @@ import (
 // not name the session (a part made without one, or after a /clear), so a
 // commit in a part's worktree lands on the part all the same. part is the
 // part whose file it is, or "" for the plan's own.
-func (c Config) Locate(session, worktree string) (p Plan, part string, ok bool) {
-	if !linkedWorktree(worktree) {
+func (c Config) Locate(ctx context.Context, session, worktree string) (p Plan, part string, ok bool) {
+	if !linkedWorktree(ctx, worktree) {
 		worktree = ""
 	}
 	if session == "" && worktree == "" {
@@ -150,11 +152,11 @@ func sameSession(a, b string) bool {
 // linkedWorktree is whether top is a linked worktree of its repository,
 // whose git directory differs from the repository's common one; false for
 // the main checkout, for "" and for what git cannot read.
-func linkedWorktree(top string) bool {
+func linkedWorktree(ctx context.Context, top string) bool {
 	if top == "" {
 		return false
 	}
-	out, err := git.Run("-C", top, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	out, err := git.In(ctx).Run("-C", top, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	dirs := strings.Split(out, "\n")
 	return err == nil && len(dirs) == 2 && dirs[0] != dirs[1]
 }
@@ -197,12 +199,12 @@ func (p Plan) NoteBranch(session, branch, tip, worktree string, now time.Time) (
 	return last, had, logged, err
 }
 
-// EnvSession returns the harness and its raw session ID from the environment,
-// or two empty strings outside Claude Code and Codex.
-func EnvSession() (harness, id string) {
-	for _, env := range []struct{ harness, name string }{{"claude", "CLAUDE_CODE_SESSION_ID"}, {"codex", "CODEX_THREAD_ID"}} {
-		if id := os.Getenv(env.name); id != "" {
-			return env.harness, id
+// EnvSession returns the harness and its raw session ID from e, or two
+// empty strings outside Claude Code and Codex.
+func EnvSession(e env.Env) (harness, id string) {
+	for _, v := range []struct{ harness, name string }{{"claude", "CLAUDE_CODE_SESSION_ID"}, {"codex", "CODEX_THREAD_ID"}} {
+		if id := e.Get(v.name); id != "" {
+			return v.harness, id
 		}
 	}
 	return "", ""
@@ -217,10 +219,10 @@ func EnvSession() (harness, id string) {
 // of its own already, which keeps the session's other work. It returns
 // the plan and whether it made it. Calls running at once make one plan
 // between them.
-func (c Config) RecordCommit(session, top string, e Event, now time.Time) (Plan, bool, error) {
+func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, now time.Time) (Plan, bool, error) {
 	e.Kind, e.Session = "committed", session
-	p, part, ok := c.Locate(session, top)
-	elsewhere := ok && !p.namesRepository(top)
+	p, part, ok := c.Locate(ctx, session, top)
+	elsewhere := ok && !p.namesRepository(ctx, top)
 	created := false
 	if !ok || elsewhere {
 		if top == "" {
@@ -228,9 +230,9 @@ func (c Config) RecordCommit(session, top string, e Event, now time.Time) (Plan,
 		}
 		var err error
 		if elsewhere {
-			p, part, created, err = c.unplannedElsewhere(top, now)
+			p, part, created, err = c.unplannedElsewhere(ctx, top, now)
 		} else {
-			p, part, created, err = c.unplanned(session, top, now)
+			p, part, created, err = c.unplanned(ctx, session, top, now)
 		}
 		if err != nil {
 			return Plan{}, false, err
@@ -242,8 +244,8 @@ func (c Config) RecordCommit(session, top string, e Event, now time.Time) (Plan,
 
 // namesRepository is whether a worktree any of p's files names in
 // WORKTREES is of the repository top is a worktree of, by git common dir.
-func (p Plan) namesRepository(top string) bool {
-	common := commonDir(top)
+func (p Plan) namesRepository(ctx context.Context, top string) bool {
+	common := commonDir(ctx, top)
 	files, err := p.files()
 	if common == "" || err != nil {
 		return false
@@ -254,7 +256,7 @@ func (p Plan) namesRepository(top string) bool {
 			continue
 		}
 		for _, w := range strings.Fields(props["WORKTREES"]) {
-			if w == top || commonDir(w) == common {
+			if w == top || commonDir(ctx, w) == common {
 				return true
 			}
 		}
@@ -264,8 +266,8 @@ func (p Plan) namesRepository(top string) bool {
 
 // commonDir is the git common dir of the worktree at dir, with symbolic
 // links resolved, or "" where git cannot read one.
-func commonDir(dir string) string {
-	out, err := git.Run("-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+func commonDir(ctx context.Context, dir string) string {
+	out, err := git.In(ctx).Run("-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return ""
 	}
@@ -281,8 +283,8 @@ const unplannedPrefix = "Unplanned work in "
 // unplannedElsewhere is this host's newest plan of unplanned work whose
 // own file names top, once the plans directory is locked, or else a new
 // one, which names no session, and whether it is new.
-func (c Config) unplannedElsewhere(top string, now time.Time) (Plan, string, bool, error) {
-	return c.lockedNew(now, func() (Plan, string, bool) {
+func (c Config) unplannedElsewhere(ctx context.Context, top string, now time.Time) (Plan, string, bool, error) {
+	return c.lockedNew(ctx, now, func() (Plan, string, bool) {
 		found, err := c.Find(FindOptions{Worktree: top})
 		if err != nil {
 			return Plan{}, "", false
@@ -294,20 +296,20 @@ func (c Config) unplannedElsewhere(top string, now time.Time) (Plan, string, boo
 			}
 		}
 		return Plan{}, "", false
-	}, c.unplannedOptions("", top))
+	}, c.unplannedOptions(ctx, "", top))
 }
 
 // unplanned is the plan Locate finds for session and top once this host's
 // plans directory is locked, or else a new one for them, and whether it is
 // new.
-func (c Config) unplanned(session, top string, now time.Time) (Plan, string, bool, error) {
-	return c.lockedNew(now, func() (Plan, string, bool) { return c.Locate(session, top) }, c.unplannedOptions(session, top))
+func (c Config) unplanned(ctx context.Context, session, top string, now time.Time) (Plan, string, bool, error) {
+	return c.lockedNew(ctx, now, func() (Plan, string, bool) { return c.Locate(ctx, session, top) }, c.unplannedOptions(ctx, session, top))
 }
 
 // unplannedOptions make the plan of the unplanned work in top's
 // repository, naming session where it is one.
-func (c Config) unplannedOptions(session, top string) NewOptions {
-	name := repoName(top)
+func (c Config) unplannedOptions(ctx context.Context, session, top string) NewOptions {
+	name := repoName(ctx, top)
 	o := NewOptions{Title: unplannedPrefix + name, Slug: slug("unplanned " + name), Repos: []string{name},
 		Worktrees: []string{top}, Goal: unplannedPrefix + name + ".", Status: "working"}
 	if session != "" && checkWords("session", []string{session}) == nil {
@@ -319,7 +321,7 @@ func (c Config) unplannedOptions(session, top string) NewOptions {
 // lockedNew is, once this host's plans directory is locked, the plan
 // existing finds, or else a new plan made with o, and whether it is new.
 // Calls running at once make one plan between them.
-func (c Config) lockedNew(now time.Time, existing func() (Plan, string, bool), o NewOptions) (Plan, string, bool, error) {
+func (c Config) lockedNew(ctx context.Context, now time.Time, existing func() (Plan, string, bool), o NewOptions) (Plan, string, bool, error) {
 	if err := os.MkdirAll(c.Dir, 0o755); err != nil { //nolint:gosec // the plans: notes on the work, synced through git
 		return Plan{}, "", false, err
 	}
@@ -341,7 +343,7 @@ func (c Config) lockedNew(now time.Time, existing func() (Plan, string, bool), o
 	if p, part, ok := existing(); ok {
 		return p, part, false, nil
 	}
-	made, err := c.New(o, now)
+	made, err := c.New(ctx, o, now)
 	if err != nil {
 		return Plan{}, "", false, err
 	}
@@ -351,13 +353,13 @@ func (c Config) lockedNew(now time.Time, existing func() (Plan, string, bool), o
 
 // repoName is the GitHub owner/name origin of the worktree at top fetches
 // from, else the name of the directory its repository is in.
-func repoName(top string) string {
-	if url, err := git.Run("-C", top, "remote", "get-url", "origin"); err == nil {
+func repoName(ctx context.Context, top string) string {
+	if url, err := git.In(ctx).Run("-C", top, "remote", "get-url", "origin"); err == nil {
 		if s := gh.Slug(url); s != "" {
 			return s
 		}
 	}
-	common, err := git.Run("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := git.In(ctx).Run("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return filepath.Base(top)
 	}

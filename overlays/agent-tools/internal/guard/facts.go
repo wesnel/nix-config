@@ -229,7 +229,7 @@ func newWorktree(ctx context.Context, g gitCall) string {
 // inScratchRepo is filed in no plan. Every failure leaves the plan as it
 // was.
 func recordFacts(ctx context.Context, session, cwd, command string, texts []string, now time.Time) (context []string) {
-	c, err := plans.Load()
+	c, err := plans.Load(env.Process())
 	if err != nil {
 		return nil
 	}
@@ -264,7 +264,7 @@ func locateFactPlan(ctx context.Context, c plans.Config, session, dir string) (p
 	if dir != "" {
 		top = toplevel(ctx, dir)
 	}
-	return c.Locate(session, top)
+	return c.Locate(ctx, session, top)
 }
 
 func recordPrintedCommits(ctx context.Context, c plans.Config, session string, g gitCall, output string, printed, logged map[string]bool, now time.Time) (context []string) {
@@ -299,15 +299,15 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 	}
 	top := toplevel(ctx, dir)
 	e := plans.Event{Branch: r.branch, Commit: r.subject, Summary: r.subject, Worktree: top}
-	if identity, err := plans.CommitIdentity(top, r.revision); err == nil {
+	if identity, err := plans.CommitIdentity(ctx, top, r.revision); err == nil {
 		e.Repository, e.Revision = identity.Repository, identity.Revision
 		logged[identity.Revision] = true
 	}
-	p, created, err := c.RecordCommit(who, top, e, now)
+	p, created, err := c.RecordCommit(ctx, who, top, e, now)
 	if err != nil {
 		return nil
 	}
-	c.LinkEvidence(p.File(), now)
+	c.LinkEvidence(ctx, p.File(), now)
 	if created {
 		context = append(context, fmt.Sprintf("No plan named this session or worktree, so %s was made for this commit. "+
 			"Write its goal and steps with `agent-plan section` and `agent-plan step` as the plan-work skill says, or, if the work belongs to another plan, say so in your report.", p.File()))
@@ -355,7 +355,7 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	}
 	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
 		if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
-			c.LinkEvidence(p.File(), now)
+			c.LinkEvidence(ctx, p.File(), now)
 		}
 	}
 }

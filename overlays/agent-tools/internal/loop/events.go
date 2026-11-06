@@ -1,11 +1,13 @@
 package loop
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -15,18 +17,18 @@ import (
 // worktree. ok is false where there is none, or the plans cannot be read,
 // which is reported on stderr for what, the fact going unrecorded.
 func sessionPlan(what string) (c plans.Config, p plans.Plan, part string, ok bool) {
-	c, err := plans.Load()
+	c, err := plans.Load(env.Process())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-pr: %s is not logged: %v\n", what, err)
 		return c, p, "", false
 	}
 	top, _ := git.Run("rev-parse", "--show-toplevel")
-	harness, id := plans.EnvSession()
+	harness, id := plans.EnvSession(env.Process())
 	session := ""
 	if id != "" {
 		session = harness + ":" + id
 	}
-	p, part, ok = c.Locate(session, top)
+	p, part, ok = c.Locate(context.Background(), session, top)
 	return c, p, part, ok
 }
 
@@ -59,7 +61,7 @@ func recordOpened(branch, url string) {
 		fmt.Fprintf(os.Stderr, "agent-pr: %s is not recorded in %s: %v\n", url, p.File(), err)
 	}
 	if added {
-		if _, err := c.LinkEvidence(p.File(), now); err != nil {
+		if _, err := c.LinkEvidence(context.Background(), p.File(), now); err != nil {
 			fmt.Fprintf(os.Stderr, "agent-pr: plans naming %s are not linked to %s: %v\n", url, p.File(), err)
 		}
 	}

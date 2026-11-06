@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/loop"
@@ -64,13 +65,15 @@ func main() {
 		fmt.Fprint(os.Stdout, usage)
 		return
 	}
-	os.Exit(run(args[0], args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(env.With(context.Background(), env.Process()), args[0], args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// run runs command with args, in the Env of ctx, and returns its exit
+// status.
+func run(ctx context.Context, command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch command {
 	case "mcp":
-		return mcpMain(args, stdin, stdout, stderr)
+		return mcpMain(ctx, args, stdin, stdout, stderr)
 	case "guard":
 		return guard.Main(args, stdin, stdout, stderr)
 	case "git-stage-child":
@@ -78,7 +81,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "git-stage-probe":
 		return gitStageProbe(args, stdout, stderr)
 	case "mcp-status":
-		return mcpStatus(args, stdout, stderr)
+		return mcpStatus(ctx, args, stdout, stderr)
 	case "setup", "setup-command":
 	default:
 		fmt.Fprint(stderr, usage)
@@ -88,18 +91,17 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	if code, ok := cli.Parse(flags, args, usage, stdout, stderr); !ok {
 		return code
 	}
-	if err := git.CheckLocation(); err != nil {
+	if err := git.In(ctx).CheckLocation(); err != nil {
 		return cli.Report("agent-ops", nil, err, 0, stdout, stderr)
 	}
-	if err := git.CheckConfig(""); err != nil {
+	if err := git.In(ctx).CheckConfig(""); err != nil {
 		return cli.Report("agent-ops", nil, err, 0, stdout, stderr)
 	}
 	var result any
 	var err error
 	code := 0
 	if command == "setup" {
-		// Setup runs in this process's environment.
-		result, err, code = setupCommand(context.Background(), flags.Args(), stderr)
+		result, err, code = setupCommand(ctx, flags.Args(), stderr)
 	} else if flags.NArg() != 0 {
 		err = errors.New("setup-command takes no arguments; see agent-ops --help")
 	} else {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // spaceState is why a write to the Space publisher's state is refused: it
@@ -18,12 +19,12 @@ const spaceState = "The publisher's state binds pages, blocks and session owners
 // written, through its links or, where names fold, in any case, or a
 // link to it, there yet or not.
 func spaceStateFile(path string) bool {
-	state := agentplans.SpaceStateFile()
-	mirrors := fold(physical(filepath.Join(agentplans.Dir(), "mirrors")))
+	state := agentplans.SpaceStateFile(env.Process())
+	mirrors := fold(physical(filepath.Join(agentplans.Dir(env.Process()), "mirrors")))
 	resolved := fold(physical(path))
 	return fold(filepath.Clean(path)) == fold(filepath.Clean(state)) || fold(physical(path)) == fold(physical(state)) ||
 		Reaches(path, state, false) || resolved == mirrors || strings.HasPrefix(resolved, mirrors+string(filepath.Separator)) ||
-		Reaches(path, filepath.Join(agentplans.Dir(), "mirrors"), true)
+		Reaches(path, filepath.Join(agentplans.Dir(env.Process()), "mirrors"), true)
 }
 
 // checkSpaceStateShell is spaceState for a command that writes the state:
@@ -36,10 +37,10 @@ func checkSpaceStateShell(ctx context.Context, name string, args, redirected []s
 	if shellWrites(ctx, name, args, redirected, dir, spaceStateFile) {
 		return spaceState
 	}
-	state := agentplans.SpaceStateFile()
+	state := agentplans.SpaceStateFile(env.Process())
 	for _, value := range changedFiles(ctx, name, args, redirected) {
 		path := expandPath(ctx, value, dir)
-		if spaceStateFile(path) || Reaches(state, path, true) || Reaches(filepath.Join(agentplans.Dir(), "mirrors"), path, true) {
+		if spaceStateFile(path) || Reaches(state, path, true) || Reaches(filepath.Join(agentplans.Dir(env.Process()), "mirrors"), path, true) {
 			return spaceState
 		}
 	}

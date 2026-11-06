@@ -29,8 +29,8 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 // diagram from the review record of a range it resolves there, and reads a
 // tape from a file.
 func TestVisualCommand(t *testing.T) {
-	setup(t)
-	plan := newPlan(t)
+	ctx, _ := setup(t)
+	plan := newPlan(ctx, t)
 	repo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestVisualCommand(t *testing.T) {
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "tip")
 	base, head := gitIn(t, repo, "rev-parse", "HEAD~1"), gitIn(t, repo, "rev-parse", "HEAD")
-	path, err := record.RangeFile(env.Process(), base, head)
+	path, err := record.RangeFile(env.From(ctx), base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,9 +53,9 @@ func TestVisualCommand(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(repo)
+	ctx = inDir(ctx, repo)
 
-	code, out, errs := agentPlan(t, "", "visual", plan, "--branch", "loop", "--range", "HEAD~1..HEAD", "--diagram", "D1")
+	code, out, errs := agentPlan(ctx, t, "", "visual", plan, "--branch", "loop", "--range", "HEAD~1..HEAD", "--diagram", "D1")
 	if code != 0 || !strings.Contains(out, `"id": "V1"`) {
 		t.Fatalf("diagram: %d %s %s", code, out, errs)
 	}
@@ -63,11 +63,11 @@ func TestVisualCommand(t *testing.T) {
 	if err := os.WriteFile(tape, []byte("Type \"agent-plan status\"\nEnter\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out, errs := agentPlan(t, "", "visual", plan, "--branch", "loop", "--tape", tape, "--caption", "Status"); code != 0 ||
+	if code, out, errs := agentPlan(ctx, t, "", "visual", plan, "--branch", "loop", "--tape", tape, "--caption", "Status"); code != 0 ||
 		!strings.Contains(out, `"id": "V2"`) {
 		t.Fatalf("tape: %d %s %s", code, out, errs)
 	}
-	if code, _, errs := agentPlan(t, "", "visual", plan, "V2", "--url", "http://github.com/user-attachments/assets/1a"); code != 2 ||
+	if code, _, errs := agentPlan(ctx, t, "", "visual", plan, "V2", "--url", "http://github.com/user-attachments/assets/1a"); code != 2 ||
 		!strings.Contains(errs, "refused") {
 		t.Errorf("an http URL: %d %s", code, errs)
 	}
@@ -83,7 +83,7 @@ func TestVisualCommand(t *testing.T) {
 		t.Errorf("plan:\n%s\nwant within it:\n%s", data, want)
 	}
 	for _, args := range [][]string{{"visual", plan, "--branch", "loop", "--range", "HEAD~1..HEAD"}, {"step", plan, "--caption", "x"}} {
-		if code, _, _ := agentPlan(t, "", args...); code != 2 {
+		if code, _, _ := agentPlan(ctx, t, "", args...); code != 2 {
 			t.Errorf("%v: %d", args, code)
 		}
 	}

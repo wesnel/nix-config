@@ -69,47 +69,50 @@ and the documents it wrote, as COLLECTION/ID. Exits 1 when GitHub or a
 plan could not be read, after writing the rest.
 `
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() {
+	os.Exit(run(env.With(context.Background(), env.Process()), os.Args[1:], os.Stdout, os.Stderr))
+}
 
-func run(args []string, stdout, stderr io.Writer) int {
+// run is plan-dash with args, in the Env of ctx.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && cli.IsHelp(args[0]) {
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
 	if len(args) >= 1 && args[0] == "snapshot" && len(args) <= 2 {
-		return snapshot(args[1:], stdout, stderr)
+		return snapshot(ctx, args[1:], stdout, stderr)
 	}
 	if len(args) == 1 {
 		switch args[0] {
 		case "refresh":
-			return refresh(stdout, stderr)
+			return refresh(ctx, stdout, stderr)
 		case "claim":
-			return mirrorClaim(false, stdout, stderr)
+			return mirrorClaim(ctx, false, stdout, stderr)
 		case "release":
-			return mirrorClaim(true, stdout, stderr)
+			return mirrorClaim(ctx, true, stdout, stderr)
 		case "remind":
-			return mirrorRemind(os.Stdin, stdout)
+			return mirrorRemind(ctx, os.Stdin, stdout)
 		case "record":
-			return mirrorRecord(os.Stdin, stdout, stderr)
+			return mirrorRecord(ctx, os.Stdin, stdout, stderr)
 		}
 	}
 	if len(args) == 1 && args[0] == "export" {
-		return exportDocs(stdout, stderr)
+		return exportDocs(ctx, stdout, stderr)
 	}
 	fmt.Fprint(stderr, usage)
 	return 2
 }
 
 // exportDocs writes the configured status documents to local state.
-func exportDocs(stdout, stderr io.Writer) int {
-	c, err := plans.Load()
+func exportDocs(ctx context.Context, stdout, stderr io.Writer) int {
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	state := hostpaths.StateHome(env.Process())
+	state := hostpaths.StateHome(env.From(ctx))
 	dir := filepath.Join(state, "agent-plans", "out")
 	now := time.Now()
-	e, err := export.Collect(context.Background(), c, filepath.Join(state, "plan-dash", "github.json"), now)
+	e, err := export.Collect(ctx, c, filepath.Join(state, "plan-dash", "github.json"), now)
 	err = errors.Join(err, export.Write(dir, e))
 	result := struct {
 		Dir            string    `json:"dir"`

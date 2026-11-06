@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -59,7 +60,7 @@ func (l leftOver) ids() []string { return slices.Concat(l.steps, l.followups, l.
 // and a run with nothing left to move changes nothing. It refuses while a
 // part's steps are open, since a part's work is its sub-agent's to settle
 // or hand back, and a plan with nothing to carry.
-func (c Config) Carry(plan string, o CarryOptions, now time.Time) (Carried, error) {
+func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time.Time) (Carried, error) {
 	old, err := c.Open(plan)
 	if err != nil {
 		return Carried{}, err
@@ -79,7 +80,7 @@ func (c Config) Carry(plan string, o CarryOptions, now time.Time) (Carried, erro
 		return Carried{}, refusal.New("%s leaves nothing open to carry. Hand it back with `agent-plan log %s --item %s --kind handed-back`",
 			old.Name, old.file(""), old.Name)
 	}
-	target, err := c.carryTarget(old, o, now)
+	target, err := c.carryTarget(ctx, old, o, now)
 	if err != nil {
 		return Carried{}, err
 	}
@@ -165,7 +166,7 @@ func (p Plan) leftOver() (leftOver, error) {
 // CARRIED_TO names; else one of this host's whose CARRIED_FROM names it,
 // made by a run that stopped before CARRIED_TO was written; else a new
 // one.
-func (c Config) carryTarget(old Plan, o CarryOptions, now time.Time) (Plan, error) {
+func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now time.Time) (Plan, error) {
 	props, err := planHeading(old.file(""))
 	if err != nil {
 		return Plan{}, err
@@ -197,7 +198,7 @@ func (c Config) carryTarget(old Plan, o CarryOptions, now time.Time) (Plan, erro
 	if slug == "" {
 		slug = planSlug(old.Name)
 	}
-	made, err := c.New(NewOptions{Title: title, Slug: slug, Repos: strings.Fields(props["REPOSITORIES"]),
+	made, err := c.New(ctx, NewOptions{Title: title, Slug: slug, Repos: strings.Fields(props["REPOSITORIES"]),
 		Branches: strings.Fields(props["BRANCHES"]), Worktrees: strings.Fields(props["WORKTREES"]),
 		Harness: props["HARNESS"], carriedFrom: old.Name, carriedWorkstream: refOf(props["WORKSTREAM"])}, now)
 	if err != nil {

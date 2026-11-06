@@ -51,7 +51,7 @@ func Push(ctx context.Context, branches []string, leases map[string]string, dryR
 		return nil, err
 	}
 
-	updates, known, err := planPush(repo, prs, branches, leases)
+	updates, known, err := planPush(ctx, repo, prs, branches, leases)
 	if err != nil {
 		return nil, err
 	}
@@ -137,11 +137,11 @@ func orderPush(repo *Repo, prs map[string]*PR, branches []string, leases map[str
 	return nil
 }
 
-func planPush(repo *Repo, prs map[string]*PR, branches []string, leases map[string]string) ([]pushUpdate, []string, error) {
+func planPush(ctx context.Context, repo *Repo, prs map[string]*PR, branches []string, leases map[string]string) ([]pushUpdate, []string, error) {
 	var updates []pushUpdate
 	known := []string{}
 	for _, b := range branches {
-		u, remoteParent, err := preparePush(repo, prs, b, leases)
+		u, remoteParent, err := preparePush(ctx, repo, prs, b, leases)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -156,7 +156,7 @@ func planPush(repo *Repo, prs map[string]*PR, branches []string, leases map[stri
 	return updates, known, nil
 }
 
-func preparePush(repo *Repo, prs map[string]*PR, b string, leases map[string]string) (pushUpdate, string, error) {
+func preparePush(ctx context.Context, repo *Repo, prs map[string]*PR, b string, leases map[string]string) (pushUpdate, string, error) {
 	var err error
 	pr := prs[b]
 	expected, leased := leases[b]
@@ -184,23 +184,23 @@ func preparePush(repo *Repo, prs map[string]*PR, b string, leases map[string]str
 		return pushUpdate{}, "", err
 	}
 	if !pr.IsDraft {
-		if err := checkReadyPush(b, remoteParent, expected, localParent, local); err != nil {
+		if err := checkReadyPush(ctx, b, remoteParent, expected, localParent, local); err != nil {
 			return pushUpdate{}, "", err
 		}
 	}
 	return pushUpdate{b, local, expected}, remoteParent, nil
 }
 
-func checkReadyPush(b, remoteParent, expected, localParent, local string) error {
-	before, err := commitsBetween(remoteParent, expected)
+func checkReadyPush(ctx context.Context, b, remoteParent, expected, localParent, local string) error {
+	before, err := commitsBetween(ctx, remoteParent, expected)
 	if err != nil {
 		return err
 	}
-	now, err := commitsBetween(localParent, local)
+	now, err := commitsBetween(ctx, localParent, local)
 	if err != nil {
 		return err
 	}
-	if err := checkFixups(b, own(before), now); err != nil {
+	if err := checkFixups(ctx, b, own(before), now); err != nil {
 		return err
 	}
 	if err := checkPatches(b, remoteParent, expected, localParent, local); err != nil {

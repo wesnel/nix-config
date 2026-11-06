@@ -28,9 +28,9 @@ func branchHint(ctx context.Context, session string, toolInput json.RawMessage, 
 	if top == "" {
 		return ""
 	}
-	p, _, ok := c.Locate(session, "")
+	p, _, ok := c.Locate(ctx, session, "")
 	if !ok {
-		if p, _, ok = c.Locate("", top); !ok {
+		if p, _, ok = c.Locate(ctx, "", top); !ok {
 			return ""
 		}
 	}

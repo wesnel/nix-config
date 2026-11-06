@@ -95,7 +95,7 @@ func (a mcpArgs) opt(argv []string, flag, name string) []string {
 }
 
 func prTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
-	return prcli.Run(argv[0], argv[1:], strings.NewReader(""), stdout, stderr)
+	return prcli.Run(ctx, argv[0], argv[1:], strings.NewReader(""), stdout, stderr)
 }
 
 // replyTool is prTool for agent_pr_reply, which runs only in a
@@ -298,7 +298,7 @@ func githubProfile(ctx context.Context, argv []string, stdout, stderr io.Writer)
 			Pronouns *string `json:"pronouns"`
 		} `json:"user"`
 	}
-	err := gh.GraphQL(context.Background(), `query($login: String!) { user(login: $login) { name pronouns } }`, map[string]any{"login": argv[0]}, &data)
+	err := gh.GraphQL(ctx, `query($login: String!) { user(login: $login) { name pronouns } }`, map[string]any{"login": argv[0]}, &data)
 	if err == nil && data.User == nil {
 		err = fmt.Errorf("GitHub has no user %s", argv[0])
 	}
@@ -478,7 +478,7 @@ var mcpProtocols = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 // mcpMain serves MCP on stdin and stdout until stdin ends. The commands
 // the tools run write to os.Stdout and read os.Stdin in places, as on a
 // terminal, so those point at stderr and nothing while it serves.
-func mcpMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func mcpMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) != 0 {
 		fmt.Fprintln(stderr, "agent-ops mcp takes no arguments")
 		return 2
@@ -490,7 +490,7 @@ func mcpMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer null.Close()
 	os.Stdin, os.Stdout = null, os.Stderr
-	if err := serveMCP(context.Background(), stdin, stdout); err != nil {
+	if err := serveMCP(ctx, stdin, stdout); err != nil {
 		fmt.Fprintln(stderr, "agent-ops mcp:", err)
 		return 1
 	}
@@ -609,18 +609,25 @@ func callTool(ctx context.Context, name string, raw map[string]any, threadID str
 		// The worktree whose ownership was just checked, links resolved.
 		args["worktree"] = worktree
 	}
+	// The call runs in the worktree, and what it runs takes it for the
+	// Codex session's own, as the commands Codex runs do: in the Env of
+	// its context, and in this process too, since the loop and
+	// agent-review still read some of both from the process.
+	e := env.From(ctx)
 	if worktree != "" {
 		if err := os.Chdir(worktree); err != nil {
 			return refused(err)
 		}
+		e = e.In(worktree)
 	}
-	// What the call runs takes it for the Codex session's own, as the
-	// commands Codex runs do.
 	if threadID != "" {
 		os.Setenv("CODEX_THREAD_ID", threadID)
+		e = e.Set("CODEX_THREAD_ID=" + threadID)
 	} else {
 		os.Unsetenv("CODEX_THREAD_ID")
+		e = e.Without("CODEX_THREAD_ID")
 	}
+	ctx = env.With(ctx, e)
 	var stdout, stderr bytes.Buffer
 	code := t.run(ctx, t.argv(args), &stdout, &stderr)
 	return map[string]any{"isError": code != 0 && code != 3 && code != 4, "content": []any{

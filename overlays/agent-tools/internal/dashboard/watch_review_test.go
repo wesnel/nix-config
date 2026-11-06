@@ -18,7 +18,7 @@ import (
 // changing prints LineRecord at the next look, and one of another pull
 // request nothing.
 func TestWatchReviews(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	// Not parallel: it restarts the watch, as script says.
 	c, _, p := watchFixture(t)
 	s := newScript(t, c, p)
 	gh := export.GitHub{At: "2026-10-17T10:00:00Z", Mine: []export.PR{{Repo: "o/r", Number: 7, Title: "Add the loop", CI: "none"}}}
@@ -35,12 +35,12 @@ func TestWatchReviews(t *testing.T) {
 	// were kept before.
 	writeRecord := func(legacy bool, owner, repo string, pr int, head, title string) func() {
 		return func() {
-			path, err := record.RangeFile(env.Process(), base, head)
+			path, err := record.RangeFile(env.From(s.ctx), base, head)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if legacy {
-				path = filepath.Join(record.Dir(env.Process()), owner, repo, filepath.Base(path))
+				path = filepath.Join(record.Dir(env.From(s.ctx)), owner, repo, filepath.Base(path))
 			}
 			if err := record.Update(path, func(r *record.Range) error {
 				*r = record.Range{Repo: owner + "/" + repo, Base: base, Head: head, PR: pr, Title: title, Updated: now}
@@ -86,7 +86,7 @@ func TestWatchReviews(t *testing.T) {
 
 // A GitHub read that fails waits the five minutes too, and prints nothing.
 func TestWatchReviewsFailing(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Parallel()
 	c, _, p := watchFixture(t)
 	s := newScript(t, c, p)
 	reads := 0

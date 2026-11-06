@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -39,14 +40,16 @@ type MirrorPending struct {
 	InputHash string `json:"inputHash"`
 }
 
-func MirrorDir() string { return filepath.Join(Dir(), "mirrors") }
+// MirrorDir is where the mirrors are kept, under Dir of the process
+// environment.
+func MirrorDir() string { return filepath.Join(Dir(env.Process()), "mirrors") }
 
 func mirrorFile(session string) string {
 	return filepath.Join(MirrorDir(), PageHash([]byte(session))+".json")
 }
 
 func currentSession(session string) error {
-	h, id := plans.EnvSession()
+	h, id := plans.EnvSession(env.Process())
 	if id == "" || session != h+":"+id {
 		return errors.New("mirror requires the current harness session")
 	}
@@ -461,7 +464,7 @@ func ClaimAggregate(session string) (string, error) {
 	if !strings.HasPrefix(session, "claude:") {
 		return "", errors.New("aggregate Artifact owner requires Claude")
 	}
-	targets, err := LoadTargets()
+	targets, err := LoadTargets(env.Process())
 	if err != nil {
 		return "", err
 	}
@@ -541,7 +544,7 @@ func aggregateOwned(session string) error {
 	if json.Unmarshal(b, &owner) != nil || owner.Session != session {
 		return errors.New("aggregate belongs to another session")
 	}
-	targets, err := LoadTargets()
+	targets, err := LoadTargets(env.Process())
 	if err != nil {
 		return err
 	}
@@ -599,7 +602,7 @@ func PrepareAggregate(session, revision string, html []byte) (Mirror, error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		targets, err := LoadTargets()
+		targets, err := LoadTargets(env.Process())
 		if err != nil {
 			return err
 		}

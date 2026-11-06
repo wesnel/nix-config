@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -132,7 +133,7 @@ func TestOpenPushed(t *testing.T) {
 		f, _ := pushedOperatorBranch(t)
 		// open records the pull request in a plan, so the plans it reads
 		// must be the tests' own, not the home directory's.
-		if c, err := plans.Load(); err != nil || !strings.HasPrefix(c.Dir, filepath.Dir(plansConfig)+string(filepath.Separator)) {
+		if c, err := plans.Load(env.Process()); err != nil || !strings.HasPrefix(c.Dir, filepath.Dir(plansConfig)+string(filepath.Separator)) {
 			t.Fatalf("plans at %q (%v), outside the tests' %s", c.Dir, err, filepath.Dir(plansConfig))
 		}
 		result, err := Open(t.Context(), "feat", "", "Add feat", "Why it is needed.", false)

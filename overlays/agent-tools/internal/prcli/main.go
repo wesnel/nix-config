@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/loop"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -211,11 +212,12 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, Usage)
 		return 0
 	}
-	return Run(args[0], args[1:], stdin, stdout, stderr)
+	return Run(env.With(context.Background(), env.Process()), args[0], args[1:], stdin, stdout, stderr)
 }
 
-// Run dispatches one PR command and returns its exit status.
-func Run(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// Run dispatches one PR command, in the Env of ctx, and returns its exit
+// status.
+func Run(ctx context.Context, command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	var (
 		dryRun   = flags.Bool("dry-run", false, "")
@@ -245,8 +247,6 @@ func Run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 		return code
 	}
 	rest := flags.Args()
-	// The loop runs in this process's environment.
-	ctx := context.Background()
 	if command == "list" {
 		if len(rest) != 0 {
 			return cli.Report("agent-pr", nil, errors.New("list takes --repo OWNER/NAME and no positional arguments"), 0, stdout, stderr)
@@ -257,10 +257,10 @@ func Run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	if *repo != "" {
 		return cli.Report("agent-pr", nil, errors.New("--repo is supported by list; run other commands in the repository's checkout"), 0, stdout, stderr)
 	}
-	if err := git.CheckLocation(); err != nil {
+	if err := git.In(ctx).CheckLocation(); err != nil {
 		return cli.Report("agent-pr", nil, err, 0, stdout, stderr)
 	}
-	if err := git.CheckConfig(""); err != nil {
+	if err := git.In(ctx).CheckConfig(""); err != nil {
 		return cli.Report("agent-pr", nil, err, 0, stdout, stderr)
 	}
 	need := func(n int) error { return needArgs(command, rest, n) }

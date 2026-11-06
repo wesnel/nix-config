@@ -1,6 +1,8 @@
 package plans
 
-import "time"
+import (
+	"time"
+)
 
 // DistributionPart is a Distribution entry, whose keyword follows its log.
 type DistributionPart struct {
