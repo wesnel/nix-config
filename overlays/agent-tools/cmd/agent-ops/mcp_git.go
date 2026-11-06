@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
 	"github.com/wesnel/agent-tools/internal/review"
 )
@@ -104,13 +105,15 @@ const gitStageTimeout = 2 * time.Minute
 // private index and object directory, and gitstage installs the result,
 // taking only those paths' entries and verified blobs from it. The child
 // runs only after gitStageProbe, in the same sandbox, shows the sandbox
-// holds.
+// holds. Its Codex, and the variables the sandbox and child get, come from
+// ctx's Env, which holds the call's own.
 func gitStage(ctx context.Context, worktree string, paths []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	codex := os.Getenv(gitStageCodexEnv)
+	e := env.From(ctx)
+	codex := e.Get(gitStageCodexEnv)
 	if !filepath.IsAbs(codex) {
 		return fail(fmt.Errorf("git_stage is off on this machine (wgn.home.codex.gitStage), so %s names no Codex to confine its Git child; stage with git add, which asks the operator", gitStageCodexEnv))
 	}
@@ -152,14 +155,14 @@ func gitStage(ctx context.Context, worktree string, paths []string, stdout, stde
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitStageTimeout)
 	defer cancel()
-	env := append(os.Environ(), "PATH="+review.RealDirs(os.Getenv("PATH")))
+	vars := append(e.Environ(), "PATH="+review.RealDirs(e.Get("PATH")))
 	// The child runs only where the sandbox holds: the probe, in the same
 	// sandbox, must write its workspace and be refused the repository.
 	probeArgs := slices.Concat(sandbox, []string{self, "git-stage-probe", private, layout.Worktree, layout.GitDir,
 		layout.CommonDir, filepath.Join(layout.CommonDir, "objects"), filepath.Join(layout.CommonDir, "refs")})
 	//nolint:gosec // the launcher is an absolute path from the server's own configuration, which sandboxed commands cannot set; its arguments are fixed.
 	probe := exec.CommandContext(ctx, codex, probeArgs...)
-	probe.Dir, probe.Env = private, env
+	probe.Dir, probe.Env = private, vars
 	var probeErr bytes.Buffer
 	probe.Stderr = &probeErr
 	if out, err := probe.Output(); err != nil || string(out) != "confined\n" {
@@ -170,7 +173,7 @@ func gitStage(ctx context.Context, worktree string, paths []string, stdout, stde
 		filepath.Join(private, "index"), filepath.Join(private, "objects")}, paths)
 	//nolint:gosec // the launcher is an absolute path from the server's own configuration, which sandboxed commands cannot set; its arguments are fixed but the literal paths, which follow -- and the child checks.
 	cmd := exec.CommandContext(ctx, codex, argv...)
-	cmd.Dir, cmd.Env = private, env
+	cmd.Dir, cmd.Env = private, vars
 	var childErr bytes.Buffer
 	cmd.Stderr = &childErr
 	if err := cmd.Run(); err != nil {

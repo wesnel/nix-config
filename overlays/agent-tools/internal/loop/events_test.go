@@ -8,28 +8,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/repos"
 )
 
 // loopPlan makes a plan, in a plans directory of the test's own, that
 // names worktrees and branches and the Claude Code session the test runs
-// agent-pr in: the worktrees are main checkouts, which pick no plan. Its
-// config goes where repos.Path reads it: AGENT_TOOLS_CONFIG, or the config
-// home a helper such as operatorProfile baked, which overrides it.
-func loopPlan(t *testing.T, worktrees, branches []string) plans.Plan {
+// agent-pr in: the worktrees are main checkouts, which pick no plan. It
+// returns the plan and the variables, for agent-pr's Env, that name its
+// config and that session. A config home baked in that Env overrides
+// AGENT_TOOLS_CONFIG; testOpenRecords puts the config there.
+func loopPlan(t *testing.T, worktrees, branches []string) (plans.Plan, []string) {
 	t.Helper()
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "s-loop")
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	c := plans.Config{Dir: filepath.Join(root, "agents"), Host: "box"}
-	t.Setenv("AGENT_TOOLS_CONFIG", filepath.Join(root, "config.json"))
+	config := filepath.Join(root, "config.json")
 	data, _ := json.Marshal(map[string]any{"plans": c})
-	config := repos.Path(env.Process())
-	if err := os.MkdirAll(filepath.Dir(config), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(config, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +39,7 @@ func loopPlan(t *testing.T, worktrees, branches []string) plans.Plan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return p, []string{"CLAUDE_CODE_SESSION_ID=s-loop", "AGENT_TOOLS_CONFIG=" + config}
 }
 
 // loopEvents are the kind and summary of each event in p's log but the
@@ -76,10 +70,12 @@ func expectEvents(t *testing.T, p plans.Plan, want ...string) {
 // whether or not the session has hooks: the replies, resolutions and CI
 // outcomes.
 func TestLoopEvents(t *testing.T) {
+	t.Parallel()
 	t.Run("reply and resolve", func(t *testing.T) {
+		t.Parallel()
 		f := fakeRepo(t)
-		ctx := f.in("bots")
-		p := loopPlan(t, []string{git.Dir}, nil)
+		p, vars := loopPlan(t, []string{f.dir}, nil)
+		ctx := withEnv(f.in("bots"), vars...)
 		if _, err := Reply(ctx, "bot1", "done"); err != nil {
 			t.Fatal(err)
 		}
@@ -97,12 +93,12 @@ func TestLoopEvents(t *testing.T) {
 	// a thread already resolved, answered by nothing, is not.
 	t.Run("a reply file settles findings", func(t *testing.T) {
 		f := fakeRepo(t)
-		p := loopPlan(t, []string{git.Dir}, nil)
+		p, vars := loopPlan(t, []string{f.dir}, nil)
 		plan, err := ParseReplies(replyFile)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReplyAll(f.in("bots"), plan, 3); err != nil {
+		if _, err := ReplyAll(withEnv(f.in("bots"), vars...), plan, 3); err != nil {
 			t.Fatal(err)
 		}
 		events, err := p.Events()
@@ -127,17 +123,24 @@ func TestLoopEvents(t *testing.T) {
 	// it. A Codex session is found by its thread, as a Claude Code one is by
 	// its session.
 	for _, harness := range []string{"claude", "codex"} {
-		t.Run("open/"+harness, func(t *testing.T) { testOpenRecords(t, harness, false) })
+		t.Run("open/"+harness, func(t *testing.T) {
+			t.Parallel()
+			testOpenRecords(t, harness, false)
+		})
 	}
 	// A pull request GitHub opened is recorded though a local git write
 	// after it fails, since it exists whatever open then reports.
-	t.Run("open/local failure", func(t *testing.T) { testOpenRecords(t, "claude", true) })
+	t.Run("open/local failure", func(t *testing.T) {
+		t.Parallel()
+		testOpenRecords(t, "claude", true)
+	})
 
 	t.Run("CI", func(t *testing.T) {
+		t.Parallel()
 		f := ciRepo(t)
 		f.checks["a1"] = passing
-		p := loopPlan(t, []string{git.Dir}, nil)
-		if _, _, err := WaitCI(t.Context(), []string{"1"}, "", time.Hour, time.Minute, 3*time.Minute); err != nil {
+		p, vars := loopPlan(t, []string{f.dir}, nil)
+		if _, _, err := WaitCI(withEnv(f.ctx, vars...), []string{"1"}, "", time.Hour, time.Minute, 3*time.Minute); err != nil {
 			t.Fatal(err)
 		}
 		expectEvents(t, p, "ci-waited: passed: #1")
@@ -148,17 +151,23 @@ func TestLoopEvents(t *testing.T) {
 // checks its plan records it. With lockTracking, the local tracking ref is
 // locked, so open fails after GitHub opened the pull request.
 func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
-	_, dir := pushedOperatorBranch(t)
-	p := loopPlan(t, []string{dir}, nil)
+	f, dir := pushedOperatorBranch(t)
+	p, vars := loopPlan(t, []string{dir}, nil)
+	f.set(vars...)
+	c := plans.Config{Dir: filepath.Dir(p.File()), Host: "box"}
+	// The operator's profile bakes in a config home, where repos.Path reads
+	// the config in place of AGENT_TOOLS_CONFIG.
+	data, _ := json.Marshal(map[string]any{"plans": c})
+	if err := os.WriteFile(repos.Path(f.e), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if harness == "codex" {
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("CODEX_THREAD_ID", "t-loop")
+		f.set("CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=t-loop")
 		if err := p.SetProperty("", "SESSIONS", []string{"codex:t-loop"}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	url := "https://github.com/o/r/pull/7"
-	c := plans.Config{Dir: filepath.Dir(p.File()), Host: "box"}
 	made, err := c.New(t.Context(), plans.NewOptions{Title: "Review it", Slug: "review"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +188,7 @@ func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := Open(t.Context(), "feat", "", "Add feat", "Why it is needed.", false); (err != nil) != lockTracking {
+	if _, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false); (err != nil) != lockTracking {
 		t.Fatalf("open: %v, want an error only with the tracking ref locked", err)
 	}
 	text, _ := os.ReadFile(p.File())

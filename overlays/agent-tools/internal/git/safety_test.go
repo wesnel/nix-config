@@ -85,7 +85,7 @@ func TestHardening(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[invalid\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckConfigStrict(dir); err == nil {
+		if err := In(t.Context()).CheckConfigStrict(dir); err == nil {
 			t.Fatal("malformed repository config was accepted")
 		}
 	})

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
 )
 
@@ -128,6 +129,46 @@ func TestGitStageNative(t *testing.T) {
 	}
 	if err := confined("/bin/ls", filepath.Join(main, ".git", "objects")); err == nil {
 		t.Error("a sandboxed command read the shared objects")
+	}
+}
+
+// git_stage takes its Codex, and its sandbox and child their variables,
+// from the call's Env, where the MCP server puts the call's own, and never
+// from this process. Codex is this test binary, whose TestMain stands in
+// for its sandbox where AGENT_GIT_TEST_SANDBOX is set.
+func TestGitStageCallEnv(t *testing.T) {
+	t.Parallel()
+	root := realTempDir(t)
+	main, task := filepath.Join(root, "main"), filepath.Join(root, "task")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %s: %v", strings.Join(args, " "), out, err)
+		}
+		return string(out)
+	}
+	git(root, "init", "-q", "-b", "main", main)
+	if err := os.WriteFile(filepath.Join(main, "code.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(main, "add", "--", "code.txt")
+	git(main, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	git(main, "worktree", "add", "-q", "-b", "task", task)
+	if err := os.WriteFile(filepath.Join(task, "code.txt"), []byte("from the call\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := env.With(t.Context(), env.Process().Set(gitStageCodexEnv+"="+self, "AGENT_GIT_TEST_SANDBOX=1"))
+	var out, stderr bytes.Buffer
+	if code := gitStage(ctx, task, []string{"code.txt"}, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if got := git(task, "show", ":code.txt"); got != "from the call\n" {
+		t.Fatalf("staged %q", got)
 	}
 }
 

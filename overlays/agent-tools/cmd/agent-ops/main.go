@@ -106,7 +106,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	} else if flags.NArg() != 0 {
 		err = errors.New("setup-command takes no arguments; see agent-ops --help")
 	} else {
-		result, err = loop.SetupCommand()
+		result, err = loop.SetupCommand(ctx)
 	}
 	return cli.Report("agent-ops", result, err, code, stdout, stderr)
 }
@@ -117,14 +117,13 @@ func setupCommand(ctx context.Context, rest []string, stderr io.Writer) (any, er
 		return nil, errors.New("setup takes at most one path; see agent-ops --help"), 0
 	}
 	if len(rest) == 1 {
-		// The repository is identified from where the command runs.
-		// loop.SetupCommand reads it from this process's directory,
-		// so the process moves there too.
+		// The repository is identified from where the command runs:
+		// the directory of ctx's Env.
 		dir := rest[0]
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(env.From(ctx).Dir(), dir)
 		}
-		if err = os.Chdir(dir); err != nil {
+		if _, err = os.Stat(dir); err != nil { //nolint:gosec // setup's own path argument, only checked to exist, as os.Chdir was
 			return nil, err, 0
 		}
 		ctx = env.With(ctx, env.From(ctx).In(dir))
@@ -137,7 +136,7 @@ func setupCommand(ctx context.Context, rest []string, stderr io.Writer) (any, er
 		return nil, err, 0
 	}
 	var setup *loop.Setup
-	if setup, err = loop.SetupCommand(); err != nil {
+	if setup, err = loop.SetupCommand(ctx); err != nil {
 		return nil, err, 0
 	}
 	runs := []loop.SetupRun{}

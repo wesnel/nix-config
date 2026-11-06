@@ -34,7 +34,7 @@ func MergePreview(ctx context.Context, target string) (*MergePlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	branch, err := prBranch(repo, prs, target)
+	branch, err := prBranch(ctx, repo, prs, target)
 	if err != nil {
 		return nil, err
 	}

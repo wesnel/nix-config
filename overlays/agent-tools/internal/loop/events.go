@@ -14,29 +14,30 @@ import (
 
 // sessionPlan is the plan of the session running agent-pr, and its part:
 // the one plans.Config.Locate finds for the harness's session or this
-// worktree. ok is false where there is none, or the plans cannot be read,
-// which is reported on stderr for what, the fact going unrecorded.
-func sessionPlan(what string) (c plans.Config, p plans.Plan, part string, ok bool) {
-	c, err := plans.Load(env.Process())
+// worktree, as ctx's Env names them. ok is false where there is none, or
+// the plans cannot be read, which is reported on stderr for what, the fact
+// going unrecorded.
+func sessionPlan(ctx context.Context, what string) (c plans.Config, p plans.Plan, part string, ok bool) {
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-pr: %s is not logged: %v\n", what, err)
 		return c, p, "", false
 	}
-	top, _ := git.Run("rev-parse", "--show-toplevel")
-	harness, id := plans.EnvSession(env.Process())
+	top, _ := git.In(ctx).Run("rev-parse", "--show-toplevel")
+	harness, id := plans.EnvSession(env.From(ctx))
 	session := ""
 	if id != "" {
 		session = harness + ":" + id
 	}
-	p, part, ok = c.Locate(context.Background(), session, top)
+	p, part, ok = c.Locate(context.WithoutCancel(ctx), session, top)
 	return c, p, part, ok
 }
 
 // logEvent logs e, an action of agent-pr's that has happened, in the
 // session's plan (sessionPlan). A failure is reported on stderr and never
 // fails the action.
-func logEvent(e plans.Event) {
-	_, p, part, ok := sessionPlan(e.Kind)
+func logEvent(ctx context.Context, e plans.Event) {
+	_, p, part, ok := sessionPlan(ctx, e.Kind)
 	if !ok {
 		return
 	}
@@ -50,8 +51,8 @@ func logEvent(e plans.Event) {
 // name it too, and as the push that opened it. open records it here rather
 // than leaving it to a shell hook, which Codex's MCP tool call never
 // reaches. A failure is reported on stderr and never fails the open.
-func recordOpened(branch, url string) {
-	c, p, part, ok := sessionPlan("the pull request")
+func recordOpened(ctx context.Context, branch, url string) {
+	c, p, part, ok := sessionPlan(ctx, "the pull request")
 	if !ok {
 		return
 	}
@@ -61,7 +62,7 @@ func recordOpened(branch, url string) {
 		fmt.Fprintf(os.Stderr, "agent-pr: %s is not recorded in %s: %v\n", url, p.File(), err)
 	}
 	if added {
-		if _, err := c.LinkEvidence(context.Background(), p.File(), now); err != nil {
+		if _, err := c.LinkEvidence(context.WithoutCancel(ctx), p.File(), now); err != nil {
 			fmt.Fprintf(os.Stderr, "agent-pr: plans naming %s are not linked to %s: %v\n", url, p.File(), err)
 		}
 	}

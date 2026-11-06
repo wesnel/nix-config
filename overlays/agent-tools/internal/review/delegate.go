@@ -429,7 +429,7 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 
 	// Without --reviewer, prefer one general review by the other family.
 	explicit := len(opts.reviewers) > 0
-	scanned := routeChange(r, nil, stderr)
+	scanned := routeChange(ctx, r, nil, stderr)
 	chosen := slices.Clone([]string(opts.reviewers))
 	if !explicit {
 		chosen = []string{generalReviewer(r.env)}
@@ -607,7 +607,7 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 		return in, nil
 	}
 	if ty.focus == "" {
-		in.redCheck, in.adequacy = tests.text, tests.prompt(in.printed)+sharedPrompt(in.r)
+		in.redCheck, in.adequacy = tests.text, tests.prompt(in.printed)+sharedPrompt(ctx, in.r)
 		docs, more, err := instructionDocs(in.r.git(), in.r.top, in.r.base, in.r.tip)
 		if err != nil {
 			return in, err
@@ -804,7 +804,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		}
 		remove()
 		if err == nil {
-			completeReview(out, reply, t, r, tests, in, log)
+			completeReview(ctx, out, reply, t, r, tests, in, log)
 			run.out = out
 			return run
 		}
@@ -821,7 +821,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 	return run
 }
 
-func completeReview(out *Output, reply *CodexReply, t string, r *span, tests *adequacy, in inputs, log io.Writer) {
+func completeReview(ctx context.Context, out *Output, reply *CodexReply, t string, r *span, tests *adequacy, in inputs, log io.Writer) {
 	ty := reviewerTypes[t]
 	out.Reviewer, out.Focus = t, ty.focus
 	if reply.Model != "" {
@@ -829,7 +829,7 @@ func completeReview(out *Output, reply *CodexReply, t string, r *span, tests *ad
 	}
 	if ty.focus == "" && !ty.guide {
 		tests.add(out)
-		out.Routes = routeChange(r, out, log)
+		out.Routes = routeChange(ctx, r, out, log)
 	}
 	if in.upgrades != nil {
 		in.upgrades.add(r, out)

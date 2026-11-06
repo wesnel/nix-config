@@ -108,7 +108,7 @@ func checkOutside(t *testing.T, repo, hub, newOther string, results []map[string
 	if why, ok := pushed["other"]; ok {
 		t.Errorf("another session's branch is among the pushed: %q", why)
 	}
-	if got, _ := git.Run("-C", hub, "rev-parse", "-q", "--verify", "refs/heads/other"); got != "" {
+	if got, _ := git.In(t.Context()).Run("-C", hub, "rev-parse", "-q", "--verify", "refs/heads/other"); got != "" {
 		t.Errorf("the remote has another session's branch at %s", got)
 	}
 	want := fmt.Sprintf(`{"other":{"old":%q,"new":%q}}`, gitIn(t, repo, "rev-parse", "main"), newOther)

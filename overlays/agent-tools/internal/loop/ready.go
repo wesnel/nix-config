@@ -31,7 +31,7 @@ func Ready(ctx context.Context, target string) (any, error) {
 	if len(drafts) == 0 {
 		return result, nil
 	}
-	confirmed, err := confirmReady(drafts)
+	confirmed, err := confirmReady(ctx, drafts)
 	if err != nil {
 		return nil, err
 	}
@@ -58,8 +58,8 @@ func Ready(ctx context.Context, target string) (any, error) {
 	return result, nil
 }
 
-func confirmReady(drafts []MergePlanPR) (bool, error) {
-	tty, err := openTTY()
+func confirmReady(ctx context.Context, drafts []MergePlanPR) (bool, error) {
+	tty, err := openTTY(ctx)
 	if err != nil {
 		return false, refuse("agent-pr ready needs /dev/tty (%v); run it from the operator's terminal", err)
 	}

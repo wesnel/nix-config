@@ -8,6 +8,7 @@
 package taskworktree
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,12 +34,16 @@ type Result struct {
 	Recovered bool `json:"recovered"`
 }
 
-// repo is a directory in the repository git acts on. Every command names
-// it with -C, so the environment's GIT_DIR and the like do not apply.
-type repo string
+// repo is a directory in the repository git acts on, and where git runs.
+// Every command names dir with -C, so the environment's GIT_DIR and the
+// like do not apply.
+type repo struct {
+	g   git.Where
+	dir string
+}
 
 func (r repo) run(args ...string) (string, error) {
-	return git.Run(append([]string{"-C", string(r)}, args...)...)
+	return r.g.Run(append([]string{"-C", r.dir}, args...)...)
 }
 
 // checkout runs a `git worktree add`. git-lfs, which the operator's global
@@ -46,7 +51,7 @@ func (r repo) run(args ...string) (string, error) {
 // download objects outside the sandbox, from a remote or an lfs.url the
 // checked-out tree's .lfsconfig names.
 func (r repo) checkout(args ...string) (string, error) {
-	return git.RunLong([]string{"GIT_LFS_SKIP_SMUDGE=1"}, append([]string{"-C", string(r), "worktree", "add"}, args...)...)
+	return r.g.RunLong([]string{"GIT_LFS_SKIP_SMUDGE=1"}, append([]string{"-C", r.dir, "worktree", "add"}, args...)...)
 }
 
 // branch is a name git takes for a branch as given: no option, no `@{-N}`
@@ -85,10 +90,11 @@ func Root(config string) (string, error) {
 
 // Create makes branch from base and its worktree under root, in the
 // repository containing dir, or recovers branch where it already points
-// at base with no worktree. root is absolute.
-func Create(dir, root, branchName, baseName string) (Result, error) {
-	r := repo(dir)
-	if err := git.CheckConfig(dir); err != nil {
+// at base with no worktree, with git run where ctx says (git.In). root is
+// absolute.
+func Create(ctx context.Context, dir, root, branchName, baseName string) (Result, error) {
+	r := repo{g: git.In(ctx), dir: dir}
+	if err := r.g.CheckConfig(dir); err != nil {
 		return Result{}, err
 	}
 	b, err := r.parseBranch(branchName)

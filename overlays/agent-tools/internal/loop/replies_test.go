@@ -1,8 +1,6 @@
 package loop
 
 import (
-	"errors"
-	"io"
 	"strings"
 	"testing"
 )
@@ -65,7 +63,9 @@ func TestParseReplies(t *testing.T) {
 }
 
 func TestReplyAll(t *testing.T) {
+	t.Parallel()
 	t.Run("replies and resolves", func(t *testing.T) {
+		t.Parallel()
 		f := fakeRepo(t)
 		plan, err := ParseReplies(replyFile)
 		if err != nil {
@@ -97,10 +97,9 @@ func TestReplyAll(t *testing.T) {
 	// what to hand the operator.
 	t.Run("outside a bots-mode loop, with no terminal", func(t *testing.T) {
 		f := fakeRepo(t)
-		old := openTTY
-		openTTY = func() (io.ReadWriteCloser, error) { return nil, errors.New("device not configured") }
-		t.Cleanup(func() { openTTY = old })
-		_, err := ReplyAll(f.ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 1)
+		ctx := f.ctx
+		noTTY(&ctx)
+		_, err := ReplyAll(ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 1)
 		if !refused(err) || !strings.Contains(err.Error(), "agent-pr reply --from FILE --round") || len(f.replies) != 0 {
 			t.Errorf("replied outside a loop: %v, %v", err, f.replies)
 		}
@@ -111,8 +110,9 @@ func TestReplyAll(t *testing.T) {
 	// posted.
 	t.Run("outside a bots-mode loop, on the operator's terminal", func(t *testing.T) {
 		f := fakeRepo(t)
-		tty := useTTY(t, "y\nn\n")
-		results, err := ReplyAll(f.ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "Fixed in \"Check it\".", Resolve: true},
+		ctx := f.ctx
+		tty := useTTY(&ctx, "y\nn\n")
+		results, err := ReplyAll(ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "Fixed in \"Check it\".", Resolve: true},
 			{Thread: "bot2", Outcome: "defer", Body: "Later."}}, 2)
 		if err != nil {
 			t.Fatal(err)
@@ -144,6 +144,7 @@ func TestReplyAll(t *testing.T) {
 	})
 
 	t.Run("checks every thread first", func(t *testing.T) {
+		t.Parallel()
 		f := fakeRepo(t)
 		ctx := f.in("bots")
 		plan := []PlannedReply{{Thread: "bot1", Body: "a"}, {Thread: "theirs", Body: "b"}, {Thread: "bot2", Body: "c"}, {Thread: "closed", Body: "d"}}
@@ -161,6 +162,7 @@ func TestReplyAll(t *testing.T) {
 	})
 
 	t.Run("a reply file naming a person's thread", func(t *testing.T) {
+		t.Parallel()
 		f := fakeRepo(t)
 		if _, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Body: "a"}, {Thread: "human1", Body: "b"}}, 1); !refused(err) {
 			t.Errorf("a reply file reached a person: %v", err)
@@ -171,6 +173,7 @@ func TestReplyAll(t *testing.T) {
 	})
 
 	t.Run("reports where it stopped", func(t *testing.T) {
+		t.Parallel()
 		f := fakeRepo(t)
 		f.failReply = "bot2"
 		_, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Body: "a", Resolve: true}, {Thread: "bot2", Body: "b"}, {Thread: "answered1", Body: "c"}}, 1)

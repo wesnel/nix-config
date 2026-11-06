@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -481,8 +482,8 @@ func (a *adequacy) prompt(printed bool) string {
 // sharedPrompt names the files r changes that hold tests beside their code
 // (shared-file), whose tests the reviewer judges where red-check's results
 // do not cover them.
-func sharedPrompt(r *span) string {
-	files, err := routes.SharedFiles(r.top, r.base, r.tip)
+func sharedPrompt(ctx context.Context, r *span) string {
+	files, err := routes.SharedFiles(ctx, r.top, r.base, r.tip)
 	if err != nil || len(files) == 0 {
 		return ""
 	}
