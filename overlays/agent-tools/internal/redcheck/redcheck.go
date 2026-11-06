@@ -538,7 +538,7 @@ func runSuite(ctx context.Context, top, common, parent, commit string, suite Sui
 
 	// The parent with the suite's tests: what they see without the change.
 	// Restoring a file the commit deletes deletes it.
-	if err := tests.apply(wt.path, commit); err != nil {
+	if err := tests.apply(w, wt.path, commit); err != nil {
 		return err
 	}
 	if suite.Build != "" {

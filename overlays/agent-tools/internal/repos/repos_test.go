@@ -1,8 +1,10 @@
 package repos
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +28,8 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestNamedChecks(t *testing.T) {
-	_, settings := clone(t)
+	t.Parallel()
+	ctx, _, settings := clone(t)
 	for _, tc := range []struct{ name, checks, want string }{
 		{"accepted", `[{"name":"lint","command":"make lint"}]`, ""},
 		{"empty", `[]`, ""},
@@ -39,7 +42,7 @@ func TestNamedChecks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			put(t, settings, `{"checks":`+tc.checks+`}`)
-			s, err := Lookup()
+			s, err := Lookup(ctx)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("want refusal containing %q, got %v", tc.want, err)
@@ -59,20 +62,17 @@ func TestNamedChecks(t *testing.T) {
 	}
 }
 
-// clone makes a repository with one commit and points the package's git at
-// it, and returns it with the path of its settings, which do not exist
-// until the test writes them. git reads no global or system config:
-// TestMain's gitenv.Isolate sees to that. The tests that call it run
-// alone, since git.Dir is the git package's, process-wide.
-func clone(t *testing.T) (dir, settings string) {
+// clone makes a repository with one commit, and returns a context with git
+// aimed at it, the repository, and the path of its settings, which do not
+// exist until the test writes them. git reads no global or system config:
+// TestMain's gitenv.Isolate sees to that.
+func clone(t *testing.T) (ctx context.Context, dir, settings string) {
 	t.Helper()
 	dir, _ = filepath.EvalSymlinks(t.TempDir())
 	gitIn(t, dir, "init", "-q", "-b", "main")
 	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
 	gitIn(t, dir, "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
-	git.Dir = dir
-	t.Cleanup(func() { git.Dir = "" })
-	return dir, filepath.Join(dir, ".git", "info", "agents.json")
+	return git.At(t.Context(), dir), dir, filepath.Join(dir, ".git", "info", "agents.json")
 }
 
 // put writes the settings file as the operator does, mode 0644: v as it
@@ -123,12 +123,37 @@ func TestPath(t *testing.T) {
 	}
 }
 
+// A caller that has not aimed git at a directory gets the settings file of the
+// clone its Env's directory is in, unless the repository's own config puts
+// its worktree elsewhere: the clone, and so whose settings apply, is then
+// ambiguous, and it is refused. This test only reads.
+func TestSettingsFileUnaimed(t *testing.T) {
+	t.Parallel()
+	_, dir, settings := clone(t)
+	ctx := env.With(t.Context(), env.Process().In(dir))
+	if got, err := SettingsFile(ctx); err != nil || got != settings {
+		t.Errorf("SettingsFile of a plain clone = %q, %v; want %q", got, err, settings)
+	}
+	_, other, _ := clone(t)
+	cfg, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(cfg, "[core]\n\tworktree = %s\n", other)
+	cfg.Close()
+	got, err := SettingsFile(ctx)
+	if _, ok := err.(refusal.Refusal); !ok {
+		t.Errorf("SettingsFile with a config naming %s = %q, %v; want a refusal", other, got, err)
+	}
+}
+
 // TestThreatNotes: threat notes are the operator's, inline or in a file
 // outside the repository; a file the repository holds, in any of its
 // worktrees or its git directory, would let a change write its own, and is
 // refused when the settings are looked up for it.
 func TestThreatNotes(t *testing.T) {
-	dir, settings := clone(t)
+	t.Parallel()
+	ctx, dir, settings := clone(t)
 	other := filepath.Join(t.TempDir(), "wt")
 	gitIn(t, dir, "worktree", "add", "-q", "-b", "side", other)
 	outside := filepath.Join(t.TempDir(), "notes.md")
@@ -144,7 +169,7 @@ func TestThreatNotes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			put(t, settings, map[string]any{"threatNotes": c.notes})
-			s, err := Lookup()
+			s, err := Lookup(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +184,7 @@ func TestThreatNotes(t *testing.T) {
 		t.Run("refused "+name, func(t *testing.T) {
 			put(t, settings, map[string]any{"threatNotes": path})
 			var r refusal.Refusal
-			if s, err := Lookup(); !errors.As(err, &r) || !refusal.SaysInstead(err.Error()) {
+			if s, err := Lookup(ctx); !errors.As(err, &r) || !refusal.SaysInstead(err.Error()) {
 				t.Errorf("%s: %+v, %v", path, s, err)
 			}
 		})
@@ -169,7 +194,7 @@ func TestThreatNotes(t *testing.T) {
 	t.Run("unreadable", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "gone.md")
 		put(t, settings, map[string]any{"threatNotes": missing})
-		s, err := Lookup()
+		s, err := Lookup(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,16 +255,18 @@ func TestLookup(t *testing.T) {
 	}
 
 	t.Run("without the file", func(t *testing.T) {
-		clone(t)
-		if s, err := Lookup(); err != nil || len(s.Suites) != 0 || s.Setup != "" || len(s.Routes) != 0 {
+		t.Parallel()
+		ctx, _, _ := clone(t)
+		if s, err := Lookup(ctx); err != nil || len(s.Suites) != 0 || s.Setup != "" || len(s.Routes) != 0 {
 			t.Errorf("without the file: %+v, %v", s, err)
 		}
 	})
 
 	t.Run("the clone's", func(t *testing.T) {
-		_, settings := clone(t)
+		t.Parallel()
+		ctx, _, settings := clone(t)
 		put(t, settings, full)
-		if s, err := Lookup(); err != nil || !configured(s) || s.File() != settings {
+		if s, err := Lookup(ctx); err != nil || !configured(s) || s.File() != settings {
 			t.Errorf("the clone's settings: %+v, %v", s, err)
 		}
 	})
@@ -247,14 +274,14 @@ func TestLookup(t *testing.T) {
 	// Every worktree of a clone reads the one file in its common git
 	// directory, from the top or from below it.
 	t.Run("from a linked worktree", func(t *testing.T) {
-		dir, settings := clone(t)
+		t.Parallel()
+		_, dir, settings := clone(t)
 		put(t, settings, full)
 		wt := filepath.Join(t.TempDir(), "wt")
 		gitIn(t, dir, "worktree", "add", "-q", "-b", "side", wt)
 		os.MkdirAll(filepath.Join(wt, "sub"), 0o755)
 		for _, d := range []string{wt, filepath.Join(wt, "sub")} {
-			git.Dir = d
-			if s, err := Lookup(); err != nil || !configured(s) {
+			if s, err := Lookup(git.At(t.Context(), d)); err != nil || !configured(s) {
 				t.Errorf("from %s: %+v, %v", d, s, err)
 			}
 		}
@@ -262,10 +289,11 @@ func TestLookup(t *testing.T) {
 
 	// A file in the worktree is the repository's, and is never read.
 	t.Run("not from the worktree", func(t *testing.T) {
-		dir, _ := clone(t)
+		t.Parallel()
+		ctx, dir, _ := clone(t)
 		put(t, filepath.Join(dir, "info", "agents.json"), full)
 		put(t, filepath.Join(dir, ".agents.json"), full)
-		if s, err := Lookup(); err != nil || len(s.Suites) != 0 {
+		if s, err := Lookup(ctx); err != nil || len(s.Suites) != 0 {
 			t.Errorf("a worktree's file was read: %+v, %v", s, err)
 		}
 	})
@@ -274,15 +302,15 @@ func TestLookup(t *testing.T) {
 	// settings are never read: the lookup reads the one it runs in, or
 	// refuses.
 	t.Run("not from the environment's repository", func(t *testing.T) {
-		dir, _ := clone(t)
-		other, otherSettings := clone(t)
+		t.Parallel()
+		_, dir, _ := clone(t)
+		_, other, otherSettings := clone(t)
 		put(t, otherSettings, full)
-		git.Dir = ""
-		t.Chdir(dir)
 		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR"} {
 			t.Run(name, func(t *testing.T) {
-				t.Setenv(name, filepath.Join(other, ".git"))
-				if s, err := Lookup(); err == nil && len(s.Suites) != 0 {
+				t.Parallel()
+				ctx := env.With(t.Context(), env.Process().In(dir).Set(name+"="+filepath.Join(other, ".git")))
+				if s, err := Lookup(ctx); err == nil && len(s.Suites) != 0 {
 					t.Errorf("with %s naming another repository, its settings: %+v", name, s)
 				}
 			})
@@ -292,15 +320,16 @@ func TestLookup(t *testing.T) {
 	// The operator's route rules come with the settings, and one that
 	// cannot route anything is refused with the file as a whole.
 	t.Run("routes", func(t *testing.T) {
-		_, settings := clone(t)
+		t.Parallel()
+		ctx, _, settings := clone(t)
 		put(t, settings, `{"routes": [{"route": "security", "paths": ["internal/auth/**"], "why": "authentication"}]}`)
-		s, err := Lookup()
+		s, err := Lookup(ctx)
 		if err != nil || len(s.Routes) != 1 || s.Routes[0].Paths[0] != "internal/auth/**" || s.Routes[0].Why != "authentication" {
 			t.Errorf("routes: %+v, %v", s, err)
 		}
 		put(t, settings, `{"routes": [{"route": "style", "paths": ["x"], "why": "x"}]}`)
 		var r refusal.Refusal
-		if s, err := Lookup(); !errors.As(err, &r) || !strings.Contains(err.Error(), settings) || !refusal.SaysInstead(err.Error()) {
+		if s, err := Lookup(ctx); !errors.As(err, &r) || !strings.Contains(err.Error(), settings) || !refusal.SaysInstead(err.Error()) {
 			t.Errorf("an unknown route: %+v, %v", s, err)
 		}
 	})
@@ -336,11 +365,12 @@ func TestLookup(t *testing.T) {
 		}},
 	} {
 		t.Run("refused: "+c.name, func(t *testing.T) {
-			_, settings := clone(t)
+			t.Parallel()
+			ctx, _, settings := clone(t)
 			os.MkdirAll(filepath.Dir(settings), 0o755)
 			c.make(t, settings)
 			var r refusal.Refusal
-			if s, err := Lookup(); !errors.As(err, &r) || !strings.Contains(err.Error(), settings) || !refusal.SaysInstead(err.Error()) {
+			if s, err := Lookup(ctx); !errors.As(err, &r) || !strings.Contains(err.Error(), settings) || !refusal.SaysInstead(err.Error()) {
 				t.Errorf("%s: %+v, %v", c.name, s, err)
 			}
 		})
@@ -369,10 +399,11 @@ func TestLookup(t *testing.T) {
 			[]string{"env"}},
 	} {
 		t.Run("refused: "+c.name, func(t *testing.T) {
-			_, settings := clone(t)
+			t.Parallel()
+			ctx, _, settings := clone(t)
 			put(t, settings, c.settings)
 			var r refusal.Refusal
-			s, err := Lookup()
+			s, err := Lookup(ctx)
 			if !errors.As(err, &r) || !strings.Contains(err.Error(), settings) || !refusal.SaysInstead(err.Error()) {
 				t.Fatalf("%s: %+v, %v", c.name, s, err)
 			}
@@ -386,15 +417,16 @@ func TestLookup(t *testing.T) {
 
 	// A pull request's clone is bare, and its settings are its own.
 	t.Run("a bare clone", func(t *testing.T) {
-		dir, _ := clone(t)
+		t.Parallel()
+		_, dir, _ := clone(t)
 		bare := filepath.Join(t.TempDir(), "clone")
 		gitIn(t, dir, "clone", "-q", "--bare", dir, bare)
-		git.Dir = bare
-		if s, err := Lookup(); err != nil || len(s.Suites) != 0 {
+		ctx := git.At(t.Context(), bare)
+		if s, err := Lookup(ctx); err != nil || len(s.Suites) != 0 {
 			t.Errorf("a bare clone without the file: %+v, %v", s, err)
 		}
 		put(t, filepath.Join(bare, "info", "agents.json"), full)
-		if s, err := Lookup(); err != nil || !configured(s) {
+		if s, err := Lookup(ctx); err != nil || !configured(s) {
 			t.Errorf("a bare clone's settings: %+v, %v", s, err)
 		}
 	})

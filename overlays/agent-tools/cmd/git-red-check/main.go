@@ -108,7 +108,7 @@ func main() {
 	if err := git.CheckConfig(""); err != nil {
 		os.Exit(cli.Report("git-red-check", nil, err, 0, os.Stdout, os.Stderr))
 	}
-	settings, err := repos.Lookup()
+	settings, err := repos.Lookup(context.Background())
 	if err != nil {
 		os.Exit(cli.Report("git-red-check", nil, err, 0, os.Stdout, os.Stderr))
 	}

@@ -193,7 +193,7 @@ func TestUntestedID(t *testing.T) {
 	run(t, f.repo, "git", "add", "code.txt", "code_test.txt")
 	run(t, f.repo, "git", "commit", "-q", "-m", "Test the code")
 	commit := run(t, f.repo, "git", "rev-parse", "HEAD")
-	r := &span{top: f.repo, base: f.base, tip: commit}
+	r := &span{top: f.repo, base: f.base, tip: commit, env: f.env}
 
 	txt := redcheck.Suite{Name: "txt", Test: "true", TestFiles: []string{"*_test.txt"}}
 	all := redcheck.Suite{Name: "all", Test: "true", TestFiles: []string{"*_test.*"}}
@@ -226,7 +226,7 @@ func TestTestAdequacy(t *testing.T) {
 			write(t, filepath.Join(f.repo, "session.rs"), production+module)
 			run(t, f.repo, "git", "add", "session.rs")
 			run(t, f.repo, "git", "commit", "-q", "-m", "Change inline tests")
-			_, patch, err := testDiff(&span{top: f.repo}, redcheck.Suite{Name: "rust", InlineTestFiles: []string{"*.rs"}}, "HEAD")
+			_, patch, err := testDiff(&span{top: f.repo, env: f.env}, redcheck.Suite{Name: "rust", InlineTestFiles: []string{"*.rs"}}, "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}

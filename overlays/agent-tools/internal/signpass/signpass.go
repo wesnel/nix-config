@@ -594,8 +594,7 @@ func Run(ctx context.Context, base string, resume, push, setUpstream bool) (any,
 		return nil, err
 	}
 	if p.Plan != nil {
-		p.Plan.record(ctx, &p.Plan.Steps[p.Plan.Next-1], result, moved)
-		return runPlan(ctx, p.Plan)
+		return runPlan(p.Plan.record(ctx, &p.Plan.Steps[p.Plan.Next-1], result, moved), p.Plan)
 	}
 	if push || setUpstream {
 		branches := make([]string, 0, len(moved))
@@ -628,7 +627,7 @@ func Resume(ctx context.Context, branch string, push, setUpstream bool) (any, er
 		return retryPush(ctx, branch, setUpstream)
 	}
 	if p.Dir != "" {
-		git.Dir = p.Dir
+		ctx = git.At(ctx, p.Dir)
 	}
 	return Run(ctx, "", true, push, setUpstream)
 }
@@ -1663,7 +1662,7 @@ func pushTargets(ctx context.Context, branches []string, setUpstream bool, retry
 				"`git branch --set-upstream-to=%s %s`; then %s", b, strings.TrimPrefix(merge, "refs/heads/"), quote(b), quote("REMOTE/"+b), quote(b), retry)
 		case remote != "" && merge != "":
 			if merge != "refs/heads/"+b {
-				return nil, nil, wrongPushBranch(b, remote, merge, retry)
+				return nil, nil, wrongPushBranch(ctx, b, remote, merge, retry)
 			}
 			t.lease, _ = git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/remotes/"+remote+"/"+b)
 		case !setUpstream:
@@ -2087,9 +2086,9 @@ func (u *urlPush) acceptSnapshot(observed map[string]string) error {
 	return nil
 }
 
-func wrongPushBranch(b, remote, merge, retry string) error {
+func wrongPushBranch(ctx context.Context, b, remote, merge, retry string) error {
 	fix := fmt.Sprintf("`git branch --unset-upstream %s` and use --set-upstream", quote(b))
-	if git.OK("rev-parse", "--verify", "-q", "refs/remotes/"+remote+"/"+b) {
+	if git.In(ctx).OK("rev-parse", "--verify", "-q", "refs/remotes/"+remote+"/"+b) {
 		fix = fmt.Sprintf("`git branch --set-upstream-to=%s %s`", quote(remote+"/"+b), quote(b))
 	}
 	return refuse("%s tracks %s/%s, a different branch, and --push only pushes a branch to its own "+

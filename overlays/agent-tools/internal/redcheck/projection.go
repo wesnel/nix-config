@@ -165,13 +165,13 @@ func rustProduction(source []byte) ([]byte, error) {
 	return source[:tokens[len(tokens)-1].end], nil
 }
 
-func (s *testSelection) apply(worktree, commit string) error {
+func (s *testSelection) apply(w git.Where, worktree, commit string) error {
 	if len(s.whole) > 0 {
 		paths := make([]string, len(s.whole))
 		for i, path := range s.whole {
 			paths[i] = ":(literal)" + path
 		}
-		if _, err := git.RunLong(nil, append([]string{"-C", worktree, "restore", "--source", commit, "--staged", "--worktree", "--"}, paths...)...); err != nil {
+		if _, err := w.RunLong(nil, append([]string{"-C", worktree, "restore", "--source", commit, "--staged", "--worktree", "--"}, paths...)...); err != nil {
 			return err
 		}
 	}

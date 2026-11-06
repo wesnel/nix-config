@@ -130,6 +130,7 @@ func Next(ctx context.Context, branches []string) ([]NextStep, error) {
 
 // next is branch's step, or the refusal that blocks it.
 func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
+	ctx = git.WithDir(ctx)
 	tip, err := git.Run("rev-parse", "--verify", "-q", "refs/heads/"+branch)
 	if err != nil {
 		return nil, refuse("no local branch %s; name a branch that `git branch --list` shows", branch)
@@ -177,7 +178,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 	if empty {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
-	top, err := git.Toplevel()
+	top, err := git.In(ctx).Toplevel()
 	if err != nil {
 		return nil, err
 	}

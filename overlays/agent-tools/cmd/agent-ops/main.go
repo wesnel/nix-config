@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
@@ -117,15 +118,22 @@ func setupCommand(ctx context.Context, rest []string, stderr io.Writer) (any, er
 	}
 	if len(rest) == 1 {
 		// The repository is identified from where the command runs.
-		if err = os.Chdir(rest[0]); err != nil {
+		// loop.SetupCommand reads it from this process's directory,
+		// so the process moves there too.
+		dir := rest[0]
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(env.From(ctx).Dir(), dir)
+		}
+		if err = os.Chdir(dir); err != nil {
 			return nil, err, 0
 		}
-		if err = git.CheckConfig(""); err != nil {
+		ctx = env.With(ctx, env.From(ctx).In(dir))
+		if err = git.In(ctx).CheckConfig(""); err != nil {
 			return nil, err, 0
 		}
 	}
 	var dir string
-	if dir, err = git.Toplevel(); err != nil {
+	if dir, err = git.In(ctx).Toplevel(); err != nil {
 		return nil, err, 0
 	}
 	var setup *loop.Setup
