@@ -16,7 +16,7 @@ import (
 func TestCheckEvidence(t *testing.T) {
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"}]}`)
-	r, err := resolve(f.repo, f.base+".."+f.tip)
+	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestCheckEvidence(t *testing.T) {
 func TestCheckSettingsReadFailure(t *testing.T) {
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"true"}]}`)
-	r, err := resolve(f.repo, f.base+".."+f.tip)
+	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestCheckHandoffIntegration(t *testing.T) {
 				if err := json.Unmarshal([]byte(`{"Checks":[{"name":"lint","command":"echo tested; exit 7"}]}`), &opts); err != nil {
 					t.Fatal(err)
 				}
-				result, err := redcheck.Do(t.Context(), f.base+".."+f.tip, opts)
+				result, err := redcheck.Do(f.ctx(t), f.base+".."+f.tip, opts)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -115,7 +115,7 @@ func TestCheckHandoffIntegration(t *testing.T) {
 				args = append(args, "--red-check", file)
 				state = "session"
 			}
-			code, out, stderr := runDelegate(t, append(args, f.base+".."+f.tip)...)
+			code, out, stderr := f.runDelegate(t, append(args, f.base+".."+f.tip)...)
 			if code != 0 {
 				t.Fatalf("review exit %d: %s", code, stderr)
 			}
@@ -134,12 +134,12 @@ func TestCheckHandoffIntegration(t *testing.T) {
 				if !strings.Contains(string(prompt), "lint: exit 7") || !strings.Contains(string(prompt), "tested") {
 					t.Fatal("actual reviewer missed check evidence")
 				}
-				t.Setenv("FAKE_CODEX", "critique")
-				t.Setenv("FAKE_CHECKED", `["N1","N2","E1"]`)
+				f.setenv("FAKE_CODEX", "critique")
+				f.setenv("FAKE_CHECKED", `["N1","N2","E1"]`)
 				f.claudeSays(t, "diagrammer", diagramsReply(codeDiagram(f.tip, 3)))
 				diagramArgs := append([]string{}, args...)
 				diagramArgs[1] = "diagram"
-				if code, _, stderr := runDelegate(t, append(diagramArgs, f.base+".."+f.tip)...); code != 0 {
+				if code, _, stderr := f.runDelegate(t, append(diagramArgs, f.base+".."+f.tip)...); code != 0 {
 					t.Fatalf("diagram: %d %s", code, stderr)
 				}
 				critic := string(must(os.ReadFile(filepath.Join(f.log, "prompt"))))
@@ -147,10 +147,10 @@ func TestCheckHandoffIntegration(t *testing.T) {
 				if !strings.Contains(critic, "lint: exit 7") || !strings.Contains(drawer[len(drawer)-1], "lint: exit 7") {
 					t.Fatal("actual drawing or critique missed check evidence")
 				}
-				if code, _, stderr := delegateCmd(t, "availability", "--disable", "codex"); code != 0 {
+				if code, _, stderr := f.delegateCmd(t, "availability", "--disable", "codex"); code != 0 {
 					t.Fatalf("disable: %d %s", code, stderr)
 				}
-				code, _, stderr = runDelegate(t, append(args, f.base+".."+f.tip)...)
+				code, _, stderr = f.runDelegate(t, append(args, f.base+".."+f.tip)...)
 				if code != 4 || !strings.Contains(stderr, "--red-check "+shellWord(filepath.Join(f.repo, "evidence.json"))) {
 					t.Fatalf("fallback lost evidence: exit %d, %s", code, stderr)
 				}
@@ -161,7 +161,7 @@ func TestCheckHandoffIntegration(t *testing.T) {
 
 func TestCheckRoundOutput(t *testing.T) {
 	f := setUp(t, true)
-	r, err := resolve(f.repo, f.base+".."+f.tip)
+	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestCheckRoundOutput(t *testing.T) {
 func TestCheckPrompts(t *testing.T) {
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"},{"name":"build","command":"true"}]}`)
-	r, err := resolve(f.repo, f.base+".."+f.tip)
+	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
 		t.Fatal(err)
 	}

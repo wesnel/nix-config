@@ -50,17 +50,17 @@ var docReference = regexp.MustCompile(`(?:\.{1,2}/)*[A-Za-z0-9_-][A-Za-z0-9_./-]
 // apply to its changed paths, then the prose files those name, one hop,
 // that exist at base. It returns at most instructionCap of those named,
 // and how many more there were. A doc the change adds is not listed: the change is held to
-// the rules it started from.
-func instructionDocs(top, base, tip string) ([]instructionDoc, int, error) {
-	tree, err := gitPaths(top, "ls-tree", "-r", "-z", "--name-only", base)
+// the rules it started from. g runs git.
+func instructionDocs(g git.Where, top, base, tip string) ([]instructionDoc, int, error) {
+	tree, err := gitPaths(g, top, "ls-tree", "-r", "-z", "--name-only", base)
 	if err != nil {
 		return nil, 0, err
 	}
-	changed, err := gitPaths(top, "diff", "-z", "--name-only", "--no-renames", base, tip)
+	changed, err := gitPaths(g, top, "diff", "-z", "--name-only", "--no-renames", base, tip)
 	if err != nil {
 		return nil, 0, err
 	}
-	l := &instructionList{top: top, base: base, tree: tree, inTree: map[string]bool{}, seen: map[string]bool{}}
+	l := &instructionList{g: g, top: top, base: base, tree: tree, inTree: map[string]bool{}, seen: map[string]bool{}}
 	for _, p := range tree {
 		l.inTree[p] = true
 	}
@@ -81,6 +81,7 @@ func instructionDocs(top, base, tip string) ([]instructionDoc, int, error) {
 // instructionList collects instruction docs at base, each once, in the
 // order they are found.
 type instructionList struct {
+	g            git.Where
 	top, base    string
 	tree         []string
 	inTree, seen map[string]bool
@@ -98,7 +99,7 @@ func (l *instructionList) add(p, why string) {
 
 // blob is p's content at base.
 func (l *instructionList) blob(p string) ([]byte, error) {
-	return git.Bytes(nil, "-C", l.top, "cat-file", "blob", l.base+":"+p)
+	return l.g.Bytes(nil, "-C", l.top, "cat-file", "blob", l.base+":"+p)
 }
 
 // conventions adds the docs found by name: those of the root and of each
@@ -190,9 +191,9 @@ func instructionSection(base string, docs []instructionDoc, more int) string {
 	return b.String()
 }
 
-// gitPaths runs git in top and splits its NUL-separated output.
-func gitPaths(top string, args ...string) ([]string, error) {
-	out, err := git.Bytes(nil, append([]string{"-C", top}, args...)...)
+// gitPaths runs git in top with g and splits its NUL-separated output.
+func gitPaths(g git.Where, top string, args ...string) ([]string, error) {
+	out, err := g.Bytes(nil, append([]string{"-C", top}, args...)...)
 	if err != nil {
 		return nil, err
 	}

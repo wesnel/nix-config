@@ -124,7 +124,7 @@ func checkAdequacyCommits(r *span, file string, result redcheck.Result) error {
 		bySuite[s.Name] = s
 	}
 	// Oldest first, and without merges, as red-check checks them.
-	out, err := git.Run("-C", r.top, "rev-list", "--reverse", "--no-merges", r.base+".."+r.tip)
+	out, err := r.git().Run("-C", r.top, "rev-list", "--reverse", "--no-merges", r.base+".."+r.tip)
 	if err != nil {
 		return err
 	}
@@ -280,7 +280,7 @@ func testDiff(r *span, suite redcheck.Suite, commit string) ([]string, []byte, e
 		if slices.Contains(files, path) {
 			return nil, nil, fmt.Errorf("%s is selected as both a test file and an inline test file", path)
 		}
-		change, err := inlineTestChange(r.top, commit, path)
+		change, err := inlineTestChange(r.git(), r.top, commit, path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -294,11 +294,11 @@ func testDiff(r *span, suite redcheck.Suite, commit string) ([]string, []byte, e
 }
 
 // inlineTestChange is the change commit makes to the tests the source file
-// at path holds, as JSON, or nil where it leaves them alone.
-func inlineTestChange(top, commit, path string) ([]byte, error) {
+// at path holds, as JSON, or nil where it leaves them alone, read with g.
+func inlineTestChange(g git.Where, top, commit, path string) ([]byte, error) {
 	var tests []string
 	for _, revision := range []string{commit + "^", commit} {
-		source, err := git.Bytes(nil, "-C", top, "cat-file", "blob", revision+":"+path)
+		source, err := g.Bytes(nil, "-C", top, "cat-file", "blob", revision+":"+path)
 		if err != nil {
 			return nil, err
 		}
@@ -326,7 +326,7 @@ func fileTestDiff(r *span, globs []string, commit string) ([]string, []byte, err
 	}
 	diff := func(extra ...string) ([]byte, error) {
 		args := append([]string{"-C", r.top, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"}, extra...)
-		return git.Bytes(nil, append(append(args, commit+"^", commit, "--"), pathspecs...)...)
+		return r.git().Bytes(nil, append(append(args, commit+"^", commit, "--"), pathspecs...)...)
 	}
 	names, err := diff("--name-only", "-z")
 	if err != nil {
@@ -356,7 +356,7 @@ func untested(r *span, suite redcheck.Suite, commit string) (*Finding, error) {
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
-	subject, _ := git.Run("-C", r.top, "log", "-1", "--format=%s", commit)
+	subject, _ := r.git().Run("-C", r.top, "log", "-1", "--format=%s", commit)
 	id := mechanicalPrefix + testKey(append([]byte("suite "+suite.Name+"\n"), patch...))
 	f := &Finding{ID: id, Kind: "untested", Reviewer: "red-check",
 		Claim: fmt.Sprintf("The tests %s %q changes pass without the rest of that commit, so they do not test it.",
@@ -387,7 +387,7 @@ func shortList(commits []string) string {
 // exists at TIP and is not empty there, or leaves its Path "".
 func (f *Finding) place(r *span, commit string, files []string) {
 	for _, file := range files {
-		data, err := git.Bytes(nil, "-C", r.top, "cat-file", "blob", r.tip+":"+file)
+		data, err := r.git().Bytes(nil, "-C", r.top, "cat-file", "blob", r.tip+":"+file)
 		if err != nil {
 			continue
 		}
@@ -421,7 +421,7 @@ func testKey(diff []byte) string {
 // firstChanged is the first line commit adds or changes in file, as the
 // commit has it, or 0.
 func firstChanged(r *span, commit, file string) int {
-	out, err := git.Bytes(nil, "-C", r.top, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+	out, err := r.git().Bytes(nil, "-C", r.top, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
 		"-U0", commit+"^", commit, "--", ":(literal)"+file)
 	if err != nil {
 		return 0

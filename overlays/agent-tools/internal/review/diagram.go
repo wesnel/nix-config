@@ -181,8 +181,8 @@ func runDiagrams(ctx context.Context, s *source, r *span, base inputs, model str
 	log io.Writer) *typeRun {
 	run := &typeRun{name: "diagram", tipChecks: base.tipChecks != ""}
 	// The diagrammer draws on Claude; the critic is Codex.
-	if run.why = runnable(base.availability, reviewerTypes["claude"]); run.why == "" {
-		run.why = runnable(base.availability, reviewerTypes["codex"])
+	if run.why = runnable(ctx, base.availability, reviewerTypes["claude"]); run.why == "" {
+		run.why = runnable(ctx, base.availability, reviewerTypes["codex"])
 	}
 	if run.why != "" {
 		return run
@@ -192,7 +192,7 @@ func runDiagrams(ctx context.Context, s *source, r *span, base inputs, model str
 		r.base + " " + r.tip + "` shows the change."
 	out := &Output{Reviewer: "diagram", Range: r.given, Tip: r.tip, Findings: []*Finding{}, Dropped: []Dropped{},
 		Unverified: []string{}, Diagrams: []DiagramResult{}}
-	blob := func(path string) ([]byte, error) { return diagram.GitRepo(r.top).Blob(r.tip, path) }
+	blob := func(path string) ([]byte, error) { return diagram.GitRepo(r.top).Blob(ctx, r.tip, path) }
 
 	drawing := Claude{Agent: "diagrammer", Timeout: timeout, Log: log, availability: base.availability}
 
@@ -371,7 +371,7 @@ func (out *Output) keepDiagram(d *diagram.Diagram, verdict, why string, findings
 
 func redrawDiagram(ctx context.Context, s *source, in inputs, run *typeRun, out *Output, drawing Claude, critic Codex, d *diagram.Diagram, findings []*Finding) error {
 	r := in.r
-	blob := func(path string) ([]byte, error) { return diagram.GitRepo(r.top).Blob(r.tip, path) }
+	blob := func(path string) ([]byte, error) { return diagram.GitRepo(r.top).Blob(ctx, r.tip, path) }
 	var unavailable providerUnavailable
 	var unconfined Unconfined
 	text, _ := json.MarshalIndent(findings, "", "  ")
