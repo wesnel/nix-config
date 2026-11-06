@@ -43,8 +43,8 @@ func TestMain(m *testing.M) {
 		os.Exit(2)
 	}
 	if api := os.Getenv(serveMCPEnv); api != "" {
-		gh.SetAPI(api)
-		os.Exit(mcpMain(env.With(context.Background(), env.Process()), nil, os.Stdin, os.Stdout, os.Stderr))
+		ctx := gh.WithAPI(env.With(context.Background(), env.Process()), api)
+		os.Exit(mcpMain(ctx, nil, os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }

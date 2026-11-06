@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 )
 
@@ -29,14 +31,13 @@ func inventoryResponse(rows []any, more bool, cursor any) map[string]any {
 }
 
 // GitHub is external; the real HTTP client reads only this test's server.
-func inventoryServer(t *testing.T, handler http.HandlerFunc) {
+// It returns the context to call it under, outside any checkout and loop.
+func inventoryServer(t *testing.T, handler http.HandlerFunc) context.Context {
 	t.Helper()
-	t.Setenv("GH_TOKEN", "test-token")
-	t.Setenv(ModeEnv, "")
-	t.Chdir(t.TempDir())
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	t.Cleanup(gh.SetAPI(server.URL))
+	e := env.Process().Set("GH_TOKEN=test-token", ModeEnv+"=").In(t.TempDir())
+	return gh.WithAPI(env.With(t.Context(), e), server.URL)
 }
 
 func inventoryCursor(t *testing.T, r *http.Request) *string {
@@ -60,9 +61,11 @@ func inventoryCursor(t *testing.T, r *http.Request) *string {
 }
 
 func TestInventory(t *testing.T) {
+	t.Parallel()
 	t.Run("large closed history does not consume open inventory pages", func(t *testing.T) {
+		t.Parallel()
 		requests := 0
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			requests++
 			if r.Method == http.MethodGet {
 				rows := []any{}
@@ -77,17 +80,18 @@ func TestInventory(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(inventoryResponse([]any{inventoryPull(100001)}, false, nil))
 		})
-		got, err := Inventory(t.Context(), "o/r")
+		got, err := Inventory(ctx, "o/r")
 		if err != nil || got == nil || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 100001 || requests != 1 {
 			t.Fatalf("inventory %+v, error %v, requests %d; want one open-connection page", got, err, requests)
 		}
 	})
 
 	t.Run("opaque cursor survives closure before it", func(t *testing.T) {
+		t.Parallel()
 		const cursor = "opaque:after/created-position+?="
 		closed := false
 		requests := 0
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			requests++
 			after := inventoryCursor(t, r)
 			if after == nil {
@@ -103,7 +107,7 @@ func TestInventory(t *testing.T) {
 			row["headRepository"] = map[string]any{"fullDatabaseId": "3", "nameWithOwner": "another/r"}
 			json.NewEncoder(w).Encode(inventoryResponse([]any{row}, false, "last"))
 		})
-		got, err := Inventory(t.Context(), "o/r")
+		got, err := Inventory(ctx, "o/r")
 		if err != nil || got == nil || len(got.PullRequests) != 2 || requests != 2 {
 			t.Fatalf("inventory %+v, error %v, requests %d", got, err, requests)
 		}
@@ -117,9 +121,10 @@ func TestInventory(t *testing.T) {
 	})
 
 	t.Run("invalid repository never requests GitHub", func(t *testing.T) {
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid repository reached GitHub") })
+		t.Parallel()
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("invalid repository reached GitHub") })
 		for _, repo := range []string{"", "o", "o/r/extra", "../r", "o/r?state=closed", "https://github.com/o/r", "o/r\n"} {
-			got, err := Inventory(t.Context(), repo)
+			got, err := Inventory(ctx, repo)
 			if err == nil || got != nil {
 				t.Errorf("Inventory(%q) = %+v, %v", repo, got, err)
 			}
@@ -127,11 +132,12 @@ func TestInventory(t *testing.T) {
 	})
 
 	t.Run("empty repository is a JSON list", func(t *testing.T) {
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Parallel()
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			inventoryCursor(t, r)
 			json.NewEncoder(w).Encode(inventoryResponse([]any{}, false, nil))
 		})
-		got, err := Inventory(t.Context(), "o/r")
+		got, err := Inventory(ctx, "o/r")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,13 +148,14 @@ func TestInventory(t *testing.T) {
 	})
 
 	t.Run("deleted author and fork remain in inventory", func(t *testing.T) {
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Parallel()
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			inventoryCursor(t, r)
 			row := inventoryPull(1)
 			row["author"], row["headRepository"] = nil, nil
 			json.NewEncoder(w).Encode(inventoryResponse([]any{row}, false, nil))
 		})
-		got, err := Inventory(t.Context(), "o/r")
+		got, err := Inventory(ctx, "o/r")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,13 +165,15 @@ func TestInventory(t *testing.T) {
 	})
 
 	t.Run("later error discards earlier pages", func(t *testing.T) {
+		t.Parallel()
 		for _, failure := range []string{"http error", "malformed JSON", "GraphQL error", "null repository", "wrong repository", "missing connection",
 			"null nodes", "missing nodes", "null node", "oversized page", "missing pageInfo", "missing hasNextPage", "missing cursor", "null cursor", "empty continuation", "repeated cursor",
 			"duplicate number", "incomplete PR", "closed PR", "missing draft", "missing author", "empty author", "missing head repository",
 			"missing base", "wrong base", "invalid SHA", "invalid repository", "invalid ID", "overflow ID", "numeric ID"} {
 			t.Run(failure, func(t *testing.T) {
+				t.Parallel()
 				requests := 0
-				inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+				ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 					requests++
 					if inventoryCursor(t, r) == nil {
 						json.NewEncoder(w).Encode(inventoryResponse([]any{inventoryPull(1)}, true, "first-cursor"))
@@ -246,7 +255,7 @@ func TestInventory(t *testing.T) {
 					}
 					json.NewEncoder(w).Encode(response)
 				})
-				got, err := Inventory(t.Context(), "o/r")
+				got, err := Inventory(ctx, "o/r")
 				if err == nil || got != nil || requests != 2 {
 					t.Fatalf("got %+v, %v after %d requests", got, err, requests)
 				}
@@ -255,13 +264,14 @@ func TestInventory(t *testing.T) {
 	})
 
 	t.Run("pagination limit refuses partial inventory", func(t *testing.T) {
+		t.Parallel()
 		requests := 0
-		inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
+		ctx := inventoryServer(t, func(w http.ResponseWriter, r *http.Request) {
 			inventoryCursor(t, r)
 			requests++
 			json.NewEncoder(w).Encode(inventoryResponse([]any{inventoryPull(requests)}, true, fmt.Sprint("cursor-", requests)))
 		})
-		got, err := Inventory(t.Context(), "o/r")
+		got, err := Inventory(ctx, "o/r")
 		if got != nil || err == nil || !strings.Contains(err.Error(), "exceeded") || requests != 1000 {
 			t.Fatalf("limit: inventory nil=%t, error=%v, requests=%d", got == nil, err, requests)
 		}
