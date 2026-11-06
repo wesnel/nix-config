@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/operatorkey"
@@ -129,7 +130,7 @@ func TestOpenAuthorityFailure(t *testing.T) {
 	for _, name := range []string{"missing profile", "malformed include", "blocked include", "blocked public key"} {
 		t.Run(name, func(t *testing.T) {
 			f, dir := pushedOperatorBranch(t)
-			home := hostpaths.BakedConfigHome()
+			home := hostpaths.BakedConfigHome(env.Process())
 			config := filepath.Join(home, "git", "config")
 			switch name {
 			case "missing profile":
@@ -184,7 +185,7 @@ func TestOpenAuthorityFailure(t *testing.T) {
 
 func TestOperatorVerifierCanceled(t *testing.T) {
 	_, dir := pushedOperatorBranch(t)
-	configHome := hostpaths.BakedConfigHome()
+	configHome := hostpaths.BakedConfigHome(env.Process())
 	config := filepath.Join(configHome, "git", "config")
 	program, err := exec.LookPath("ssh-keygen")
 	if err != nil {
@@ -692,7 +693,8 @@ func TestOpenOperatorSignature(t *testing.T) {
 				}
 				gitIn(t, dir, "config", "gpg.ssh.program", fake)
 			case "unbaked":
-				hostpaths.Bake(t, "", "")
+				t.Setenv(hostpaths.TestConfigHomeEnv, "")
+				t.Setenv(hostpaths.TestStateHomeEnv, "")
 				t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 			}
 			if name != "object identity" {

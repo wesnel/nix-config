@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -105,7 +106,7 @@ func exportDocs(stdout, stderr io.Writer) int {
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	state := hostpaths.StateHome()
+	state := hostpaths.StateHome(env.Process())
 	dir := filepath.Join(state, "agent-plans", "out")
 	now := time.Now()
 	e, err := export.Collect(context.Background(), c, filepath.Join(state, "plan-dash", "github.json"), now)

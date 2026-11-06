@@ -104,7 +104,7 @@ func TestSessionEdits(t *testing.T) {
 				// The grant directory refuses a state home through a
 				// symlink, as $TMPDIR may be.
 				state, _ := filepath.EvalSymlinks(t.TempDir())
-				hostpaths.Bake(t, "", state)
+				t.Setenv(hostpaths.TestStateHomeEnv, state)
 			}
 			root, _ := filepath.EvalSymlinks(t.TempDir())
 			main, linked, scratch := filepath.Join(root, "main"), filepath.Join(root, "linked"), filepath.Join(root, "scratch")

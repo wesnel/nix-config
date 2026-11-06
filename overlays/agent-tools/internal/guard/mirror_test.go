@@ -10,12 +10,11 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
-	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
 func TestMirrorBoundary(t *testing.T) {
 	root := fakeHome(t)
-	hostpaths.Bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	t.Run("reviewed native reads", func(t *testing.T) {
 		for _, name := range []string{"find_pages", "read_page"} {
 			if reason := CheckBaseline("mcp__codex_apps__chatgpt_space__"+name, json.RawMessage(`{}`)); reason != "" {
@@ -64,7 +63,7 @@ func TestMirrorBoundary(t *testing.T) {
 
 func TestArtifactMirrorScope(t *testing.T) {
 	root := fakeHome(t)
-	hostpaths.Bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	config := filepath.Join(root, "config", "agent-tools", "config.json")
 	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
 		t.Fatal(err)
@@ -179,7 +178,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 
 func TestMirrorNative(t *testing.T) {
 	root := fakeHome(t)
-	hostpaths.Bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
+	bake(t, filepath.Join(root, "config"), filepath.Join(root, "state"))
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "session")
 	m, err := agentplans.PrepareMirror("codex:session", "plan", "Current plan", "<p>plan</p>", []byte("<p>plan</p>"))

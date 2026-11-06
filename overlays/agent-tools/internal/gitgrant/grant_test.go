@@ -33,7 +33,7 @@ func stateDir(t *testing.T) string {
 func TestConsume(t *testing.T) {
 	t.Run("refuses a symlinked grant", func(t *testing.T) {
 		state := stateDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		args := []byte(`{"path":"file"}`)
 		r := Record{Tool: "stage", Session: "session", Call: "call", Arguments: args}
 		token, err := Issue(r)
@@ -59,7 +59,7 @@ func TestConsume(t *testing.T) {
 	})
 	t.Run("issuing a grant removes expired grants", func(t *testing.T) {
 		state := stateDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		r := Record{Tool: "stage", Session: "session", Call: "call", Arguments: []byte(`{}`)}
 		old, err := Issue(r)
 		if err != nil {
@@ -83,7 +83,7 @@ func TestConsume(t *testing.T) {
 	})
 	t.Run("refuses an expired grant", func(t *testing.T) {
 		state := stateDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		args := []byte(`{"path":"file"}`)
 		r := Record{Tool: "stage", Session: "session", Call: "call", Arguments: args}
 		token, err := Issue(r)
@@ -105,7 +105,7 @@ func TestConsume(t *testing.T) {
 	})
 	t.Run("refuses a symlinked authority parent", func(t *testing.T) {
 		state := stateDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		if err := os.Symlink(t.TempDir(), filepath.Join(state, "agent-tools")); err != nil {
 			t.Fatal(err)
 		}
@@ -115,14 +115,14 @@ func TestConsume(t *testing.T) {
 		}
 	})
 	t.Run("oversized authorization is refused", func(t *testing.T) {
-		hostpaths.Bake(t, "", stateDir(t))
+		t.Setenv(hostpaths.TestStateHomeEnv, stateDir(t))
 		args := []byte(`{"path":"` + strings.Repeat("x", 65536) + `"}`)
 		if _, err := Issue(Record{Tool: "stage", Session: "session", Call: "call", Arguments: args}); err == nil {
 			t.Fatal("oversized authorization was accepted")
 		}
 	})
 	t.Run("only one concurrent caller can consume a grant", func(t *testing.T) {
-		hostpaths.Bake(t, "", stateDir(t))
+		t.Setenv(hostpaths.TestStateHomeEnv, stateDir(t))
 		args := []byte(`{"paths":["one"],"worktree":"/work"}`)
 		token, err := Issue(Record{Tool: "stage", Session: "session", Call: "call", Arguments: args})
 		if err != nil {

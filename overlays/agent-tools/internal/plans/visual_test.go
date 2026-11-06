@@ -34,7 +34,8 @@ func reviewedRepo(t *testing.T, diagrams ...record.Diagram) (string, string) {
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "tip")
 	base := strings.TrimSpace(gitIn(t, repo, "rev-parse", "HEAD~1"))
 	head := strings.TrimSpace(gitIn(t, repo, "rev-parse", "HEAD"))
-	hostpaths.Bake(t, t.TempDir(), t.TempDir())
+	t.Setenv(hostpaths.TestConfigHomeEnv, t.TempDir())
+	t.Setenv(hostpaths.TestStateHomeEnv, t.TempDir())
 	path, err := record.RangeFile(base, head)
 	if err != nil {
 		t.Fatal(err)

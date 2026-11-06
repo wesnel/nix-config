@@ -284,7 +284,7 @@ func (c *mcpClient) tool(t *testing.T, name string, args map[string]any) toolRes
 func stageFixture(t *testing.T) *mcpFixture {
 	t.Helper()
 	state := realTempDir(t)
-	hostpaths.Bake(t, "", state)
+	t.Setenv(hostpaths.TestStateHomeEnv, state)
 	f := newMCPFixture(t)
 	codex := filepath.Join(realTempDir(t), "codex")
 	if err := os.Symlink(os.Args[0], codex); err != nil {
@@ -446,7 +446,7 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("git stage refuses without a configured sandbox launcher", func(t *testing.T) {
 		state := realTempDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		f := newMCPFixture(t)
 		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state, "AGENT_GIT_TEST_SANDBOX=1", gitStageCodexEnv+"=codex")
 		worktree, _ := stageTaskWorktree(t, f)
@@ -472,7 +472,7 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("git stage refuses a grant after ownership changes", func(t *testing.T) {
 		state := realTempDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		f := newMCPFixture(t)
 		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state)
 		worktree, plan := stageTaskWorktree(t, f)
@@ -496,7 +496,7 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("git stage rejects changed paths", func(t *testing.T) {
 		state := realTempDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		f := newMCPFixture(t)
 		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state)
 		data, err := json.Marshal(map[string]any{"worktree": f.repo, "paths": []string{"allowed"}})
@@ -519,7 +519,7 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("git stage consumes authorization before an ownership refusal", func(t *testing.T) {
 		state := realTempDir(t)
-		hostpaths.Bake(t, "", state)
+		t.Setenv(hostpaths.TestStateHomeEnv, state)
 		f := newMCPFixture(t)
 		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state)
 		// A worktree a plan gives another agent is refused wherever it is,

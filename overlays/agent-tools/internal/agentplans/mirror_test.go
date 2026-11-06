@@ -15,7 +15,8 @@ func TestMain(m *testing.M) { gitenv.Isolate(); os.Exit(m.Run()) }
 func mirrorHome(t *testing.T, harness, id string) {
 	t.Helper()
 	dir := t.TempDir()
-	hostpaths.Bake(t, filepath.Join(dir, "config"), filepath.Join(dir, "state"))
+	t.Setenv(hostpaths.TestConfigHomeEnv, filepath.Join(dir, "config"))
+	t.Setenv(hostpaths.TestStateHomeEnv, filepath.Join(dir, "state"))
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
 	if harness == "codex" {

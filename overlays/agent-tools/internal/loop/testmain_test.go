@@ -32,13 +32,15 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// bake bakes configHome and state in, as hostpaths.Bake does, and puts the
+// bake bakes configHome and state in for the rest of the test, through the
+// process environment, which the loop reads hostpaths from, and puts the
 // tests' plans config in configHome. A baked config home makes repos.Path
 // ignore AGENT_TOOLS_CONFIG, and without a config there plans.Load falls
 // back to the home directory's plans, which agent-pr would then record in.
 func bake(t *testing.T, configHome, state string) {
 	t.Helper()
-	hostpaths.Bake(t, configHome, state)
+	t.Setenv(hostpaths.TestConfigHomeEnv, configHome)
+	t.Setenv(hostpaths.TestStateHomeEnv, state)
 	data, err := os.ReadFile(plansConfig)
 	if err != nil {
 		t.Fatal(err)

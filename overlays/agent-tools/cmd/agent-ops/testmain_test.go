@@ -9,7 +9,6 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/gitenv"
-	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
 // TestMain runs the tests; or, started by a TestMCP case with serveMCPEnv
@@ -23,7 +22,6 @@ func TestMain(m *testing.M) {
 		os.Exit(run(os.Args[1], os.Args[2:], strings.NewReader(""), os.Stdout, os.Stderr))
 	}
 	gitenv.Isolate()
-	hostpaths.BakeFromEnv()
 	// Run as codex sandbox, it stands in for Codex's sandbox, which cannot
 	// nest in the one tests may run in: it runs the command after --
 	// unconfined. It answers the probe as a sandbox that holds would, unless

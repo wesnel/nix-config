@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
@@ -60,7 +61,7 @@ func readRecord(path string) (Record, error) {
 }
 
 func authorityDir(create bool) (string, error) {
-	state := hostpaths.BakedStateHome()
+	state := hostpaths.BakedStateHome(env.Process())
 	if !filepath.IsAbs(state) {
 		return "", errors.New("protected state directory is not configured")
 	}
