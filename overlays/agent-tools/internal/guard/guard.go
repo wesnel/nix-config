@@ -212,7 +212,7 @@ func judgeEdits(ctx context.Context, in input) (string, string) {
 	var conf *plans.Config
 	var confErr error
 	if len(edits)+len(runs) > 0 {
-		conf, confErr = loadPlans()
+		conf, confErr = loadPlans(ctx)
 	}
 	if reason := checkOwner(ctx, in, edits, conf, confErr); reason != "" {
 		return reason, ""

@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,7 +12,18 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
+
+// bake bakes configHome and stateHome in for the rest of the test: in the
+// Env of ctx, which it returns, and in the process environment, where
+// agentplans' mirror code still reads them.
+func bake(t *testing.T, ctx context.Context, configHome, stateHome string) context.Context {
+	t.Helper()
+	t.Setenv(hostpaths.TestConfigHomeEnv, configHome)
+	t.Setenv(hostpaths.TestStateHomeEnv, stateHome)
+	return withVars(ctx, hostpaths.TestBaked(configHome, stateHome)...)
+}
 
 func TestMirrorBoundary(t *testing.T) {
 	ctx, root := fakeHome(t)

@@ -17,14 +17,16 @@ const spaceState = "The publisher's state binds pages, blocks and session owners
 
 // spaceStateFile reports whether path is the Space publisher's state, as
 // written, through its links or, where names fold, in any case, or a
-// link to it, there yet or not.
-func spaceStateFile(path string) bool {
-	state := agentplans.SpaceStateFile(env.Process())
-	mirrors := fold(physical(filepath.Join(agentplans.Dir(env.Process()), "mirrors")))
+// link to it, there yet or not, or a mirror's file. The state is where the
+// Env of ctx puts it.
+func spaceStateFile(ctx context.Context, path string) bool {
+	e := env.From(ctx)
+	state := agentplans.SpaceStateFile(e)
+	mirrors := fold(physical(filepath.Join(agentplans.Dir(e), "mirrors")))
 	resolved := fold(physical(path))
 	return fold(filepath.Clean(path)) == fold(filepath.Clean(state)) || fold(physical(path)) == fold(physical(state)) ||
 		Reaches(path, state, false) || resolved == mirrors || strings.HasPrefix(resolved, mirrors+string(filepath.Separator)) ||
-		Reaches(path, filepath.Join(agentplans.Dir(env.Process()), "mirrors"), true)
+		Reaches(path, filepath.Join(agentplans.Dir(e), "mirrors"), true)
 }
 
 // checkSpaceStateShell is spaceState for a command that writes the state:
@@ -34,13 +36,14 @@ func checkSpaceStateShell(ctx context.Context, name string, args, redirected []s
 	if name == "plan-dash" && len(args) > 0 && args[0] == "record" {
 		return "Mirror receipts come only from the native PostToolUse hook. Run plan-dash snapshot to prepare a mirror; put an uncertain publication in your report for the operator."
 	}
-	if shellWrites(ctx, name, args, redirected, dir, spaceStateFile) {
+	isState := func(path string) bool { return spaceStateFile(ctx, path) }
+	if shellWrites(ctx, name, args, redirected, dir, isState) {
 		return spaceState
 	}
-	state := agentplans.SpaceStateFile(env.Process())
+	state := agentplans.SpaceStateFile(env.From(ctx))
 	for _, value := range changedFiles(ctx, name, args, redirected) {
 		path := expandPath(ctx, value, dir)
-		if spaceStateFile(path) || Reaches(state, path, true) || Reaches(filepath.Join(agentplans.Dir(env.Process()), "mirrors"), path, true) {
+		if isState(path) || Reaches(state, path, true) || Reaches(filepath.Join(agentplans.Dir(env.From(ctx)), "mirrors"), path, true) {
 			return spaceState
 		}
 	}

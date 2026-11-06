@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -34,16 +35,13 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 // and the main worktree, with part P1 in the linked one. For the test,
 // the only scratch root is the directory "scratch" beside main, so the
 // repository is not scratch.
-func planned(t *testing.T) (main, linked string, p plans.Plan) {
+func planned(t *testing.T) (ctx context.Context, main, linked string, p plans.Plan) {
 	t.Helper()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	main, linked = filepath.Join(root, "main"), filepath.Join(root, "linked")
 	scratch := filepath.Join(root, "scratch")
 	os.Mkdir(main, 0o755)
 	os.Mkdir(scratch, 0o755)
-	old := scratchRoots
-	scratchRoots = func(env.Env) []string { return []string{scratch} }
-	t.Cleanup(func() { scratchRoots = old })
 	gitIn(t, main, "init", "-q", "-b", "main")
 	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
 	gitIn(t, main, "worktree", "add", "-q", "-b", "part", linked)
@@ -51,7 +49,9 @@ func planned(t *testing.T) (main, linked string, p plans.Plan) {
 	config := filepath.Join(root, "config.json")
 	data, _ := json.Marshal(map[string]any{"plans": c})
 	os.WriteFile(config, data, 0o644)
-	t.Setenv("AGENT_TOOLS_CONFIG", config)
+	// The scratch directory is the scratch root the guard's TestMain reads
+	// from the Env's TMPDIR.
+	ctx = withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config, "TMPDIR="+scratch)
 	made, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
 		Worktrees: []string{main}, Sessions: []string{"claude:s1"}}, time.Now())
 	if err != nil {
@@ -67,7 +67,7 @@ func planned(t *testing.T) (main, linked string, p plans.Plan) {
 	if p, err = c.Open(made.Plan); err != nil {
 		t.Fatal(err)
 	}
-	return main, linked, p
+	return ctx, main, linked, p
 }
 
 // claudeEvent is Claude Code's PostToolUse for a Bash call that printed
@@ -79,10 +79,10 @@ func claudeEvent(session, cwd, command, stdout string) string {
 	return string(event)
 }
 
-func postHook(t *testing.T, event string) string {
+func postHook(t *testing.T, ctx context.Context, event string) string {
 	t.Helper()
 	var out bytes.Buffer
-	if code := mainIn(guardCtx(t), []string{"--post"}, strings.NewReader(event), &out, io.Discard); code != 0 {
+	if code := mainIn(ctx, []string{"--post"}, strings.NewReader(event), &out, io.Discard); code != 0 {
 		t.Errorf("%s: exit %d", event, code)
 	}
 	return out.String()
@@ -103,8 +103,9 @@ func planProperty(t *testing.T, file, name string) string {
 // the plan to it, with that as the reason. agent-pr open links on a pull
 // request itself (loop's TestLoopEvents).
 func testPostLinksPlans(t *testing.T) {
-	main, _, p := planned(t)
-	c, err := plans.Load(env.Process())
+	t.Parallel()
+	ctx, main, _, p := planned(t)
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func testPostLinksPlans(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitOut(t, main, "switch", "-q", "-c", "topic")
-	postHook(t, claudeEvent("s1", main, "git switch -c topic", "Switched to a new branch 'topic'\n"))
+	postHook(t, ctx, claudeEvent("s1", main, "git switch -c topic", "Switched to a new branch 'topic'\n"))
 	text, _ := os.ReadFile(p.File())
 	if want := "][Other topic]]: Both work on branch topic.\n"; !strings.Contains(string(text), want) {
 		t.Errorf("the plan lacks %q:\n%s", want, text)
@@ -126,11 +127,11 @@ func testPostLinksPlans(t *testing.T) {
 // nothing logs nothing, nor logs again a commit already logged. The
 // repository has no remote: plain git is enough to find the commits.
 func testPostRecordsQuietCommits(t *testing.T) {
-	main, linked, p := planned(t)
+	ctx, main, linked, p := planned(t)
 	// s2 is a session no plan names, so the worktree alone finds the part.
 	post := func(command, stdout string) {
 		t.Helper()
-		postHook(t, claudeEvent("s2", main, command, stdout))
+		postHook(t, ctx, claudeEvent("s2", main, command, stdout))
 	}
 	loud := gitOut(t, linked, "commit", "--allow-empty", "-m", "Loud through -C")
 	post("git -C "+linked+" -c commit.gpgsign=false commit --allow-empty -m 'Loud through -C'", loud)
@@ -184,13 +185,14 @@ func testPostRecordsQuietCommits(t *testing.T) {
 // and pushes in its log, new worktrees, branches and pull requests in its
 // properties.
 func testPostRecordsFacts(t *testing.T) {
-	main, linked, p := planned(t)
+	t.Parallel()
+	ctx, main, linked, p := planned(t)
 	gitOut(t, main, "remote", "add", "origin", "git@github.com:o/r.git")
 	partFile := strings.TrimSuffix(p.File(), ".org") + ".P1.org"
 	os.WriteFile(filepath.Join(main, "a"), []byte("a\n"), 0o644)
 	gitIn(t, main, "add", "a")
 	commit := "git -c commit.gpgsign=false commit -m 'Add the loop'"
-	out := postHook(t, claudeEvent("s1", main, commit, gitOut(t, main, "commit", "-m", "Add the loop")))
+	out := postHook(t, ctx, claudeEvent("s1", main, commit, gitOut(t, main, "commit", "-m", "Add the loop")))
 	var asked struct {
 		Specific struct {
 			Event   string `json:"hookEventName"`
@@ -213,32 +215,32 @@ func testPostRecordsFacts(t *testing.T) {
 	codex, _ := json.Marshal(map[string]any{"session_id": "s9", "cwd": main, "hook_event_name": "PostToolUse",
 		"tool_name": "Bash", "turn_id": "t", "tool_input": map[string]string{"command": "git commit --allow-empty -m 'Test it'"},
 		"tool_response": "Exit code: 0\nWall time: 0.1 seconds\nOutput:\n" + gitOut(t, main, "commit", "--allow-empty", "-m", "Test it")})
-	if out := postHook(t, string(codex)); !strings.Contains(out, "`signing-pass` skill") ||
+	if out := postHook(t, ctx, string(codex)); !strings.Contains(out, "`signing-pass` skill") ||
 		!strings.Contains(out, "No plan named this session or worktree") || strings.Contains(out, p.File()) {
 		t.Errorf("another session's first commit: %s", out)
 	}
 
 	// In the part's worktree, reached by cd, a commit is the part's.
-	out = postHook(t, claudeEvent("s1", main, "cd ../linked && git commit --allow-empty -m 'Add the flag'",
+	out = postHook(t, ctx, claudeEvent("s1", main, "cd ../linked && git commit --allow-empty -m 'Add the flag'",
 		gitOut(t, linked, "commit", "--allow-empty", "-m", "Add the flag")))
 	if !strings.Contains(out, "which step") || strings.Contains(out, "signing-pass") {
 		t.Errorf("the session's second commit: %s", out)
 	}
 
 	gitOut(t, main, "worktree", "add", "-q", "-b", "feature", "../feature")
-	postHook(t, claudeEvent("s1", main, "git worktree add -b feature ../feature", ""))
+	postHook(t, ctx, claudeEvent("s1", main, "git worktree add -b feature ../feature", ""))
 	gitOut(t, main, "switch", "-q", "-c", "topic")
-	postHook(t, claudeEvent("s1", main, "git switch -c topic", "Switched to a new branch 'topic'\n"))
+	postHook(t, ctx, claudeEvent("s1", main, "git switch -c topic", "Switched to a new branch 'topic'\n"))
 	gitOut(t, main, "switch", "-q", "main")
 	gitOut(t, main, "branch", "other", "topic")
-	postHook(t, claudeEvent("s1", main, "git -C "+main+" branch other topic", ""))
+	postHook(t, ctx, claudeEvent("s1", main, "git -C "+main+" branch other topic", ""))
 
 	opened := `{"pr": 12, "url": "https://github.com/o/r/pull/12", "draft": true, "branch": "topic", "base": "main"}`
 	// agent-pr open and push log their own pushes, and open its pull
 	// request, so the hook records neither.
-	postHook(t, claudeEvent("s1", main, "agent-pr open --title T --body-file - topic", opened))
-	postHook(t, claudeEvent("s1", main, "agent-pr push", `{"pushed": {"topic": "2222", "other": "1111"}, "round": 2}`))
-	postHook(t, claudeEvent("s1", main, "git sign-pass --push", `{"signed": 2, "pushed": {"topic": "3333", "other": "4444"}}`))
+	postHook(t, ctx, claudeEvent("s1", main, "agent-pr open --title T --body-file - topic", opened))
+	postHook(t, ctx, claudeEvent("s1", main, "agent-pr push", `{"pushed": {"topic": "2222", "other": "1111"}, "round": 2}`))
+	postHook(t, ctx, claudeEvent("s1", main, "git sign-pass --push", `{"signed": 2, "pushed": {"topic": "3333", "other": "4444"}}`))
 
 	// Nothing that did not happen is recorded.
 	for _, event := range []string{
@@ -249,7 +251,7 @@ func testPostRecordsFacts(t *testing.T) {
 		claudeEvent("s1", main, "agent-pr push --dry-run", `{"wouldUpdate": {"a": "1111"}}`),
 		`not json`,
 	} {
-		if out := postHook(t, event); out != "" {
+		if out := postHook(t, ctx, event); out != "" {
 			t.Errorf("%s: printed %s", event, out)
 		}
 	}
@@ -301,7 +303,7 @@ func testPostRecordsFacts(t *testing.T) {
 // work: the worktrees and branches made in it stay out of the plan of the
 // session that made them.
 func testPostSkipsScratchRepos(t *testing.T) {
-	main, _, p := planned(t)
+	ctx, main, _, p := planned(t)
 	probe := filepath.Join(filepath.Dir(main), "scratch", "probe")
 	os.Mkdir(probe, 0o755)
 	gitOut(t, probe, "init", "-q", "-b", "main")
@@ -317,7 +319,7 @@ func testPostSkipsScratchRepos(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			gitOut(t, probe, c.args...)
-			postHook(t, claudeEvent("s1", probe, c.command, c.stdout))
+			postHook(t, ctx, claudeEvent("s1", probe, c.command, c.stdout))
 			gitOut(t, probe, "switch", "-q", "main")
 			for name, want := range map[string]string{"WORKTREES": main, "BRANCHES": "main..loop"} {
 				if got := planProperty(t, p.File(), name); got != want {
@@ -329,12 +331,12 @@ func testPostSkipsScratchRepos(t *testing.T) {
 	// Nor is a commit there filed anywhere: not in the session's plan, nor
 	// in a plan made for it. The same commit outside scratch is logged.
 	t.Run("commit", func(t *testing.T) {
-		c, err := plans.Load(env.Process())
+		c, err := plans.Load(env.From(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
 		before, _, _ := c.Plans()
-		if out := postHook(t, claudeEvent("s1", probe, "git commit --allow-empty -m 'Probe'",
+		if out := postHook(t, ctx, claudeEvent("s1", probe, "git commit --allow-empty -m 'Probe'",
 			gitOut(t, probe, "commit", "--allow-empty", "-m", "Probe"))); out != "" {
 			t.Errorf("printed %s", out)
 		}
@@ -342,7 +344,7 @@ func testPostSkipsScratchRepos(t *testing.T) {
 		if len(after) != len(before) {
 			t.Errorf("%d plans after the commit, %d before", len(after), len(before))
 		}
-		if out := postHook(t, claudeEvent("s1", main, "git commit --allow-empty -m 'Kept'",
+		if out := postHook(t, ctx, claudeEvent("s1", main, "git commit --allow-empty -m 'Kept'",
 			gitOut(t, main, "commit", "--allow-empty", "-m", "Kept"))); !strings.Contains(out, "is logged in") {
 			t.Errorf("a commit outside scratch: %s", out)
 		}
@@ -362,10 +364,10 @@ func testPostSkipsScratchRepos(t *testing.T) {
 // A worktree of a repository outside scratch is the plan's wherever it
 // lies, a scratch root included, and so is its new branch.
 func testPostFilesWorktreeInScratch(t *testing.T) {
-	main, _, p := planned(t)
+	ctx, main, _, p := planned(t)
 	worktree := filepath.Join(filepath.Dir(main), "scratch", "feature")
 	gitOut(t, main, "worktree", "add", "-q", "-b", "feature", worktree)
-	postHook(t, claudeEvent("s1", main, "git worktree add -b feature "+worktree, ""))
+	postHook(t, ctx, claudeEvent("s1", main, "git worktree add -b feature "+worktree, ""))
 	for name, want := range map[string]string{"WORKTREES": main + " " + worktree, "BRANCHES": "main..loop main..feature"} {
 		if got := planProperty(t, p.File(), name); got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)

@@ -243,7 +243,7 @@ func settingsFile(ctx context.Context, path string) bool {
 	e, home := env.From(ctx), homeDir(ctx)
 	targets := claudeSettingTargets(home, at)
 	targets = append(targets, filepath.Join(home, ".codex", "config.toml"), filepath.Join(home, ".codex", "hooks.json"),
-		repos.Path(env.Process()))
+		repos.Path(e))
 	for _, t := range targets {
 		if Reaches(path, t, false) {
 			return true

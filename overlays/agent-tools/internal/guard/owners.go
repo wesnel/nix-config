@@ -26,7 +26,7 @@ func AuthorizeGitStage(session, agent, worktree string) error {
 	ctx := withStallRecord(env.With(context.Background(), env.Process()))
 	edits, _, reason := editPaths(ctx, in)
 	if reason == "" {
-		conf, confErr := loadPlans()
+		conf, confErr := loadPlans(ctx)
 		reason = checkOwner(ctx, in, edits, conf, confErr)
 	}
 	if reason != "" {
@@ -35,9 +35,10 @@ func AuthorizeGitStage(session, agent, worktree string) error {
 	return nil
 }
 
-// loadPlans is this host's plans, or nil and why they cannot be loaded.
-func loadPlans() (*plans.Config, error) {
-	c, err := plans.Load(env.Process())
+// loadPlans is this host's plans, as ctx's Env names them, or nil and why
+// they cannot be loaded.
+func loadPlans(ctx context.Context) (*plans.Config, error) {
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return nil, err
 	}
