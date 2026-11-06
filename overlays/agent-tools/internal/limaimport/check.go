@@ -70,7 +70,7 @@ func (b *Bundle) Close() error { return os.RemoveAll(b.dir) }
 // matches.
 func Check(ctx context.Context, git, outbox string, name Name, parent string) (_ *Bundle, err error) {
 	file := filepath.Join(outbox, name.File())
-	f, err := openBundle(file, outbox, name)
+	f, err := openBundle(ctx, file, outbox, name)
 	if err != nil {
 		return nil, err
 	}
@@ -112,8 +112,8 @@ func Check(ctx context.Context, git, outbox string, name Name, parent string) (_
 // openBundle opens file, the bundle name in outbox, through checkedfile
 // with outbox as the root, and refuses it unless it is that name itself,
 // not a link, a file of the user's, of at most maxBundle bytes.
-func openBundle(file, outbox string, name Name) (*os.File, error) {
-	f, real, err := checkedfile.OpenIn(file, []string{outbox})
+func openBundle(ctx context.Context, file, outbox string, name Name) (*os.File, error) {
+	f, real, err := checkedfile.OpenIn(ctx, file, []string{outbox})
 	if err != nil {
 		return nil, err
 	}

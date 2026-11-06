@@ -109,7 +109,7 @@ func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		reason, hint, updatedInput = judgeCall(ctx, in, who)
 		return reason
 	})
-	if in.TurnID != "" && who == baseline && (reason == opsCall || nativeMCPApproval(in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
+	if in.TurnID != "" && who == baseline && (reason == opsCall || nativeMCPApproval(ctx, in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
 		// Proxy calls use native approvals; built-in task operations are allowed.
 		reason = ""
 	}
@@ -296,7 +296,7 @@ func check(ctx context.Context, tool string, toolInput json.RawMessage, who role
 		return ""
 	}
 	if service, name, mcp := mcpTool(tool); mcp {
-		return checkMCP(service, name, who)
+		return checkMCP(ctx, service, name, who)
 	}
 	checkout := dir // the hook's directory, wherever a command then runs
 	if line, ok, err := shellCommand(tool, toolInput, dir); ok {

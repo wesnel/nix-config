@@ -14,6 +14,7 @@ import (
 )
 
 func TestCheckEvidence(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
@@ -75,6 +76,7 @@ func TestCheckEvidence(t *testing.T) {
 }
 
 func TestCheckSettingsReadFailure(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"true"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
@@ -92,6 +94,7 @@ func TestCheckSettingsReadFailure(t *testing.T) {
 }
 
 func TestCheckHandoffIntegration(t *testing.T) {
+	t.Parallel()
 	for _, withChecks := range []bool{false, true} {
 		t.Run(map[bool]string{false: "absent", true: "session"}[withChecks], func(t *testing.T) {
 			f := setUpAdequacy(t, redcheck.FailsAsAsserted)
@@ -160,6 +163,7 @@ func TestCheckHandoffIntegration(t *testing.T) {
 }
 
 func TestCheckRoundOutput(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
@@ -174,7 +178,7 @@ func TestCheckRoundOutput(t *testing.T) {
 			var rd record.Round
 			json.Unmarshal([]byte(`{"ID":"R1","RedCheck":"absent","TipChecks":"`+state+`"}`), &rd)
 			rec.Rounds = []record.Round{rd}
-			data, _ := json.Marshal(showRange("record.org", rec))
+			data, _ := json.Marshal(showRange("record.org", rec, nil))
 			if !strings.Contains(string(data), `"tipChecks":"`+state+`"`) {
 				t.Fatalf("public round lost evidence: %s", data)
 			}
@@ -182,13 +186,14 @@ func TestCheckRoundOutput(t *testing.T) {
 	}
 	rec := &record.Range{}
 	appendRuns(rec, []*typeRun{{name: "codex"}}, time.Now(), nil, nil)
-	data, _ := json.Marshal(showRange("record.org", rec))
+	data, _ := json.Marshal(showRange("record.org", rec, nil))
 	if !strings.Contains(string(data), `"tipChecks":"absent"`) {
 		t.Fatalf("new round lacks explicit absence: %s", data)
 	}
 }
 
 func TestCheckPrompts(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"},{"name":"build","command":"true"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)

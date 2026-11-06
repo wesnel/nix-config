@@ -51,6 +51,7 @@ func listedDocs(docs []instructionDoc) []string {
 }
 
 func TestInstructionDocs(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		base, tip map[string]string
@@ -148,6 +149,7 @@ func TestInstructionDocs(t *testing.T) {
 	}
 
 	t.Run("the general review's prompt lists them, a focused review's does not", func(t *testing.T) {
+		t.Parallel()
 		f := setUp(t, false)
 		os.WriteFile(filepath.Join(f.repo, "AGENTS.md"), []byte("Read docs/style.md.\n"), 0o644)
 		os.MkdirAll(filepath.Join(f.repo, "docs"), 0o755)
@@ -180,6 +182,7 @@ func TestInstructionDocs(t *testing.T) {
 	})
 
 	t.Run("a repository with none says so", func(t *testing.T) {
+		t.Parallel()
 		f := setUp(t, false)
 		var stdout, stderr bytes.Buffer
 		if code := Main(f.ctx(t), []string{"--print-prompt", "--plan", f.plan, f.base + "..HEAD"}, nil, &stdout, &stderr); code != 0 {
