@@ -52,29 +52,32 @@ func bangUpdate(key, value string) bool {
 // alternates file, to list the config.
 var ConfigTimeout = 10 * time.Second
 
-// CheckConfig refuses to run git in dir (the process's directory when empty)
-// if the repository's own or the worktree's config names a program, or if
-// git cannot list that config within ConfigTimeout.
-func CheckConfig(dir string) error {
-	return checkConfig(dir, false)
-}
+// CheckConfig is Where.CheckConfig in this process's environment.
+func CheckConfig(dir string) error { return process().CheckConfig(dir) }
+
+// CheckConfigStrict is Where.CheckConfigStrict in this process's
+// environment.
+func CheckConfigStrict(dir string) error { return process().CheckConfigStrict(dir) }
+
+// CheckConfig refuses to run git in dir (where w runs when empty) if the
+// repository's own or the worktree's config names a program, or if git
+// cannot list that config within ConfigTimeout.
+func (w Where) CheckConfig(dir string) error { return w.checkConfig(dir, false) }
 
 // CheckConfigStrict also refuses when git cannot list the configuration.
-func CheckConfigStrict(dir string) error {
-	return checkConfig(dir, true)
-}
+func (w Where) CheckConfigStrict(dir string) error { return w.checkConfig(dir, true) }
 
-func checkConfig(dir string, strict bool) error {
+func (w Where) checkConfig(dir string, strict bool) error {
 	args := []string{"config", "--list", "--show-scope", "-z"}
 	where := dir
 	if dir != "" {
 		args = append([]string{"-C", dir}, args...)
-	} else if where = Dir; where == "" {
+	} else if where = w.dir; where == "" {
 		where = "the current directory"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConfigTimeout)
 	defer cancel()
-	raw, err := BytesContext(ctx, nil, args...)
+	raw, err := w.bytesContext(ctx, nil, nil, args...)
 	if ctx.Err() != nil {
 		return refusal.New("git took over %v to list the config of the repository at %s, so it is refused unchecked: "+
 			"something there, such as a FIFO in its .git, keeps git waiting; stop, and hand the operator this message",

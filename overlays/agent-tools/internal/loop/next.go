@@ -134,7 +134,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 	if err != nil {
 		return nil, refuse("no local branch %s; name a branch that `git branch --list` shows", branch)
 	}
-	base, err := signpass.DefaultBase(branch)
+	base, err := signpass.DefaultBase(ctx, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +143,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		return nil, err
 	}
 	empty := n == "0"
-	start, _, err := signpass.RangeStart(base, tip)
+	start, _, err := signpass.RangeStart(ctx, base, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		return nextOpen(repo, view, branch)
 	}
 
-	dest, err := nextDestination(branch, onGitHub, tip)
+	dest, err := nextDestination(ctx, branch, onGitHub, tip)
 	if err != nil {
 		return nil, err
 	}
@@ -193,9 +193,9 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 	}
 }
 
-func nextDestination(branch, onGitHub, tip string) (signpass.Destination, error) {
+func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpass.Destination, error) {
 	retry := "run `agent-pr publication-status` again"
-	dest, err := signpass.DestinationOf(branch, retry)
+	dest, err := signpass.DestinationOf(ctx, branch, retry)
 	if err != nil {
 		return dest, err
 	}

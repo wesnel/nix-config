@@ -1,6 +1,7 @@
 package signpass
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,8 +19,8 @@ import (
 // pushed.
 func TestOutsideRefs(t *testing.T) {
 	t.Run("single branch", func(t *testing.T) {
-		repo, hub, newOther := outsideRepo(t)
-		result, err := Run("", false, false, true)
+		ctx, repo, hub, newOther := outsideRepo(t)
+		result, err := Run(ctx, "", false, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -27,8 +28,8 @@ func TestOutsideRefs(t *testing.T) {
 		checkOutside(t, repo, hub, newOther, []map[string]any{summary}, summary["pushed"].(map[string]string), "lower", "upper")
 	})
 	t.Run("stacked plan", func(t *testing.T) {
-		repo, hub, newOther := outsideRepo(t)
-		result, err := Plan("", []string{"upper"}, false, true)
+		ctx, repo, hub, newOther := outsideRepo(t)
+		result, err := Plan(ctx, "", []string{"upper"}, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -40,10 +41,11 @@ func TestOutsideRefs(t *testing.T) {
 
 // outsideRepo is a repository whose stack lower, upper is unsigned, with a
 // branch other at main that the signer moves to an unsigned commit at its
-// first signature, newOther. It leaves upper checked out.
-func outsideRepo(t *testing.T) (repo, hub, newOther string) {
+// first signature, newOther. It leaves upper checked out, and returns the
+// context the pass runs in there.
+func outsideRepo(t *testing.T) (ctx context.Context, repo, hub, newOther string) {
 	t.Helper()
-	dir, repo, hub := unmovedRepo(t)
+	ctx, dir, repo, hub := unmovedRepo(t)
 	gitIn(t, repo, "branch", "other", "main")
 	gitIn(t, repo, "switch", "-qc", "lower", "main")
 	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "L1")
@@ -65,7 +67,7 @@ func outsideRepo(t *testing.T) (repo, hub, newOther string) {
 			t.Errorf("the signer never moved the other branch: %v", err)
 		}
 	})
-	return repo, hub, newOther
+	return ctx, repo, hub, newOther
 }
 
 // checkOutside fails unless the results of the pass's steps list each of the
