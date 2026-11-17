@@ -864,8 +864,9 @@ in {
               }
             ];
           }
-          # Records commits, pushes, worktrees, branches and PRs in the plan
-          # and asks which step a commit completes; after a push to GitHub,
+          # Records commits, pushes, worktrees and branches in the plan
+          # (agent-pr open records its PR itself) and asks which step a
+          # commit completes; after a push to GitHub,
           # names the `agent-pr wait ci` to start; hands over the
           # pull-requests skill when a PR is opened or edited, and the
           # commit rules on the session's first commit.

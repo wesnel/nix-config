@@ -51,7 +51,8 @@ reply and posting it once the operator answers y.
 
 Each push, reply, resolve and wait ci's result is logged in the plan of the
 session that runs it: the plan naming the harness's session or this
-worktree; reply --from also logs each thread it answers as finding-settled,
+worktree; open also adds the pull request it opened to the plan's
+PULL_REQUESTS, linking the plans that name it too; reply --from also logs each thread it answers as finding-settled,
 with --review ROUND.THREAD and the file's outcome. A failure to log is
 printed on stderr and fails nothing.
 
