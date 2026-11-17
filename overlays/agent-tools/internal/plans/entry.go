@@ -501,6 +501,7 @@ func (o EditOptions) edit(lines []string, id, file string, body []string) ([]str
 // text says. The plan-work skill's Goal defines them.
 var goalLines = []struct{ label, holds string }{
 	{"Builds on:", "what already does the job, or part of it, and how this change extends it, or that nothing was found and where the search looked"},
+	{"Qualities:", "each non-functional quality the change moves, with its budget and the command that measures it, or that none moves and why"},
 	{"Likely next changes:", "one or two concrete changes expected after this one"},
 }
 
@@ -538,6 +539,12 @@ func checkSectionGoal(name string, body []string) error {
 // Verification, of the plan's file or the part's, and logs it as planned.
 // It refuses a Goal without the lines goalLines names.
 func (p Plan) SetSection(part, name, text string, now time.Time) (Event, error) {
+	return p.setSection(part, name, text, true, now)
+}
+
+// setSection is SetSection, checking a Goal's lines only where check says:
+// a Goal carry takes from an older plan may predate a line now required.
+func (p Plan) setSection(part, name, text string, check bool, now time.Time) (Event, error) {
 	if err := p.checkOwn(); err != nil {
 		return Event{}, err
 	}
@@ -549,7 +556,7 @@ func (p Plan) SetSection(part, name, text string, now time.Time) (Event, error) 
 	if err != nil {
 		return Event{}, err
 	}
-	if err := checkSectionGoal(name, body); err != nil {
+	if err := checkSectionGoal(name, body); check && err != nil {
 		return Event{}, err
 	}
 	file, err := p.partFile(part)
