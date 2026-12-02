@@ -44,7 +44,7 @@
     # wire format, in which it reads the guest's requests; and, for its
     # tests alone, the privatedial client and x/net's DNS messages. A change
     # of go.mod's requirements changes this hash.
-    vendorHash = "sha256-eLdHNdoFmPy/ORO/vLAII0acRc12yqSb7gRUPV7HUmk=";
+    vendorHash = "sha256-FRyL3hGHjAoEbkIXKWzuZ8+cdkRVZCh5USSa4EhflQg=";
     env.CGO_ENABLED = "0";
     ldflags =
       [
