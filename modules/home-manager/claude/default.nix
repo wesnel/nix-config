@@ -85,7 +85,7 @@ with lib; let
     env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString gateway.contextWindow;
   } (recursiveUpdate gatewaySettings otelSettings);
 
-  headlessSkills = filterAttrs (name: _: elem name (attrNames (import ../llm/principles.nix) ++ ["write-tests"])) config.wgn.home.llm.skills;
+  headlessSkills = filterAttrs (name: _: elem name (attrNames (import ../llm/principles.nix) ++ ["tests-that-can-fail"])) config.wgn.home.llm.skills;
   # These skills need only their text, without frontmatter or support files.
   skillBody = name: let
     skill = headlessSkills.${name};
