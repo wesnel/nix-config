@@ -42,7 +42,7 @@ func carryFixture(t *testing.T) (Config, Plan) {
 	}
 	_, err := p.Decide("Q2", DecideOptions{Answer: "yes"}, day)
 	must(err)
-	_, err = p.SetSection("", "Goal", "Add the run loop.\nBuilds on: the run command.\nLikely next changes: its flag.", day)
+	_, err = p.SetSection("", "Goal", "Add the run loop.\nBuilds on: the run command.\nQualities: none moved.\nLikely next changes: its flag.", day)
 	must(err)
 	must(p.SetProperty("", "PULL_REQUESTS", []string{"https://github.com/o/r/pull/7"}, day))
 	must(p.SetProperty("", "SKILLS", []string{"design"}, day))
@@ -203,7 +203,7 @@ func TestCarry(t *testing.T) {
 			props["SKILLS"] != "design" || props["STATUS"] != "planning" {
 			t.Errorf("new plan's properties %v", props)
 		}
-		if goal, _ := n.Goal(""); goal != "Add the run loop.\nBuilds on: the run command.\nLikely next changes: its flag.\n" {
+		if goal, _ := n.Goal(""); goal != "Add the run loop.\nBuilds on: the run command.\nQualities: none moved.\nLikely next changes: its flag.\n" {
 			t.Errorf("new plan's goal %q", goal)
 		}
 		if data, _ := os.ReadFile(n.file("")); !strings.Contains(string(data), "#+title: Add the loop\n") {
@@ -225,6 +225,44 @@ func TestCarry(t *testing.T) {
 		}
 		if _, err := p.Log(Event{Kind: "handed-back", Item: p.Name}, later); err != nil {
 			t.Errorf("hand-back after the carry: %v", err)
+		}
+	})
+
+	// A Goal written before a line became required is taken as it is; a
+	// goal passed to carry is checked as agent-plan section checks it.
+	t.Run("takes a goal without a Qualities line as it is", func(t *testing.T) {
+		c, p := carryFixture(t)
+		data, err := os.ReadFile(p.file(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := strings.Replace(string(data), "Qualities: none moved.\n", "", 1)
+		if old == string(data) {
+			t.Fatal("the fixture's Goal has no Qualities line to drop")
+		}
+		if err := os.WriteFile(p.file(""), []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Carry(p.File(), CarryOptions{}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := c.Open(got.Plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if goal, _ := n.Goal(""); goal != "Add the run loop.\nBuilds on: the run command.\nLikely next changes: its flag.\n" {
+			t.Errorf("new plan's goal %q", goal)
+		}
+		if props, _ := planHeading(p.file("")); props["CARRIED_TO"] != n.Name {
+			t.Errorf("old plan's CARRIED_TO %q, want %s", props["CARRIED_TO"], n.Name)
+		}
+	})
+	t.Run("refused/a goal passed without a Qualities line", func(t *testing.T) {
+		c, p := carryFixture(t)
+		_, err := c.Carry(p.File(), CarryOptions{Goal: "Add the flag.\nBuilds on: the loop.\nLikely next changes: none."}, later)
+		if err == nil || !strings.Contains(err.Error(), "no `Qualities:` line") {
+			t.Fatalf("carry with a goal lacking Qualities: %v", err)
 		}
 	})
 

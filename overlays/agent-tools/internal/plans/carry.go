@@ -321,13 +321,16 @@ func (p Plan) inherit(old Plan, o CarryOptions, now time.Time) error {
 	return nil
 }
 
-// inheritGoal gives the plan, while it has no goal, goal, or else old's.
+// inheritGoal gives the plan, while it has no goal, goal, checked as
+// SetSection checks it, or else old's as it is: a Goal written before a
+// line became required still carries.
 func (p Plan) inheritGoal(old Plan, goal string, now time.Time) error {
 	have, err := p.goalText("")
 	if err != nil || have != "" {
 		return err
 	}
-	if goal == "" {
+	passed := goal != ""
+	if !passed {
 		if goal, err = old.goalText(""); err != nil {
 			return err
 		}
@@ -335,7 +338,7 @@ func (p Plan) inheritGoal(old Plan, goal string, now time.Time) error {
 	if goal = strings.TrimSpace(goal); goal == "" {
 		return nil
 	}
-	_, err = p.SetSection("", "Goal", goal, now)
+	_, err = p.setSection("", "Goal", goal, passed, now)
 	return err
 }
 
