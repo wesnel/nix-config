@@ -23,9 +23,9 @@ const usage = `agent-ops: harness infrastructure.
   guard --reviewer            PreToolUse hook a reviewer agent's definition adds beside
                               --baseline (reads stdin): also keeps the agent to reading
   guard --post                PostToolUse hook for Claude Code and Codex (reads stdin):
-                              records the shell call's commits, pushes (but push's,
-                              which push logs), new worktrees,
-                              branches and PRs in the plan of its session or worktree,
+                              records the shell call's commits, pushes (but agent-pr
+                              open's and push's, which they log), new worktrees and
+                              branches in the plan of its session or worktree,
                               each commit with the session, asking which step it
                               completes (a commit no plan takes makes a plan
                               naming both); after a push to GitHub, names the
