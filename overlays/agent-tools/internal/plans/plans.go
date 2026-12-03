@@ -755,9 +755,11 @@ func (c Config) plans(host string) (out []Plan, failed []string, err error) {
 
 // soleFile reports whether info is a regular file with no other name: a
 // hard link would let a file outside the plans directory pass for a plan.
+// An open file with no name at all is one replaced or removed since it was
+// opened, as every edit's rename replaces the plan file it reads.
 func soleFile(info fs.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return info.Mode().IsRegular() && (!ok || st.Nlink == 1)
+	return info.Mode().IsRegular() && (!ok || st.Nlink <= 1)
 }
 
 // readPlan reads one of a plan's files, checking the file it opened, not

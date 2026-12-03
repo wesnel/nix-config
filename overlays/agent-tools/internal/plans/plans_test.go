@@ -450,6 +450,25 @@ func TestReadPlan(t *testing.T) {
 			t.Fatalf("reading %s blocked", name)
 		}
 	}
+
+	// A command reads a plan without the lock, as Ask does before taking
+	// it, so another's edit may rename a new file over the one it has just
+	// opened: that one is the plan as it was, now with no name at all.
+	t.Run("a file replaced after it was opened", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "x.org")
+		os.WriteFile(file, []byte("* Plan\nOld.\n"), 0o644)
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := replaceFile(file, "* Plan\nNew.\n", func() bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := readOpened(f); err != nil || string(data) != "* Plan\nOld.\n" {
+			t.Errorf("the replaced file: %q, %v", data, err)
+		}
+	})
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
