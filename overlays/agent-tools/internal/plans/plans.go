@@ -769,12 +769,17 @@ func readPlan(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return readOpened(f)
+}
+
+// readOpened is readPlan's read of the file it opened, f, checked first.
+func readOpened(f *os.File) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !soleFile(info) {
-		return nil, fmt.Errorf("%s is not a plan's own regular file", path)
+		return nil, fmt.Errorf("%s is not a plan's own regular file", f.Name())
 	}
 	return io.ReadAll(f)
 }
