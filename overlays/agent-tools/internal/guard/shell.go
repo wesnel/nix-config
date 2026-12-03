@@ -996,9 +996,13 @@ type cwds struct {
 // since its redirections open where it starts; it gives a call after a |
 // the files the call before it reads or was fed as its stdin; the scripts
 // the line
-// runs inline (bash -c, eval) are walked in turn, to maxDepth. first marks
-// the first directory visit is given a call in, so that it can tell the
-// calls apart. It returns the first reason visit gives, or "".
+// runs inline (bash -c, eval) are walked in turn, to maxDepth. Each call's
+// words are those expansions gives, with the variables leadingAssignments
+// and loopVariables find in the line itself, never in a script it runs
+// inline, in place: a call is handed on once for each word
+// of a loop it names. first marks the first directory visit is given a
+// call in, so that it can tell the calls apart. It returns the first
+// reason visit gives, or "".
 func walkShell(text, dir string, depth int, visit func(c call, cwd string, first bool) string) string {
 	if depth > maxDepth {
 		return ""
@@ -1033,6 +1037,14 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 		}}
 	}
 	v := in("")
+	// A script the line runs inline has its text as split gives it, which
+	// the outer shell may already have expanded ($D in bash -c "D=x; ...
+	// $D"), so only the line's own variables are followed.
+	known, loops := assignedValues{}, map[string]loopVariable{}
+	if depth == 0 {
+		known = leadingAssignments(text)
+		loops = loopVariables(text, known)
+	}
 	texts, _, ends, _ := backgroundSegments(text)
 	for i, segment := range texts {
 		words, expands := split(segment)
@@ -1040,9 +1052,9 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 			continue
 		}
 		end = ends[i]
-		c := call{words: words, expands: expands}
-		w.begin(c)
-		if reason := unwrap(c, v); reason != "" {
+		variants := expansions(words, expands, known, loops, i)
+		w.begin(call{words: variants[0], expands: expands})
+		if reason := unwrapEach(variants, expands, v); reason != "" {
 			return reason
 		}
 		piped, fed = nil, end == "|"
