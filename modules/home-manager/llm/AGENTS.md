@@ -113,8 +113,8 @@ fixture, is written nowhere: put `<REDACTED>` in its place.
 
 ## Commands the operator runs
 
-Hand over everything left for the operator to run (a key touch, root, an
-interactive login, a cleanup such as files or worktrees to remove) as a
+Hand over everything left for the operator to run (a key touch, host root,
+an interactive login, a cleanup such as files or worktrees to remove) as a
 command, never as steps described in prose: one line that runs as pasted
 in any shell, plain commands
 joined with `&&`, paths and arguments spelled out, in the syntax fish,
@@ -123,6 +123,16 @@ the operator's terminal is fish, so a loop, `set` or `$var` written for
 either one fails in the other. Begin it with `!` in Claude Code and Codex,
 which run such a line in the session; leave it plain in agent-shell, and
 when its output shows a secret.
+
+## Linux debugging guest
+
+The `debug` MCP endpoint's managed guest is authorized for agent debugging,
+including passwordless guest root, package installation and tracing
+settings. Use its managed tools and the `diagnose-failure` skill's probe
+recipes. This authorization applies only to that isolated guest; host
+root and other VMs retain their own permissions. Keep credentials out of
+the debugging guest and reproduce there before drawing conclusions about
+a failure on another operating system.
 
 ## Documentation and comments
 
