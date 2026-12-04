@@ -646,6 +646,91 @@
           touch $out
         '';
 
+      # agent-spawn's Lisp, evaluated by a real Emacs: agent-spawn runs as
+      # an agent runs it, but its emacsclient is a stand-in that evaluates
+      # the form it was sent in `emacs -Q --batch`, since a build reaches no
+      # server, and the harness is a stand-in that records its arguments,
+      # directory and AGENT_SPAWN_DEPTH. Once with ghostel on the load-path
+      # and once without, for the term fallback, each must record the
+      # prompt as one argument after `--`, byte for byte, in the directory
+      # agent-spawn named, at depth 1.
+      checks.agent-spawn-form = let
+        emacs = {
+          ghostel = pkgs.emacs-nox.pkgs.withPackages (epkgs: [epkgs.ghostel]);
+          term = pkgs.emacs-nox;
+        };
+        harness = pkgs.writeShellScript "harness" ''
+          printf '%s\0' "$@" > "$RECORD/argv"
+          pwd -P > "$RECORD/cwd"
+          printf '%s' "$AGENT_SPAWN_DEPTH" > "$RECORD/depth"
+        '';
+        # Evaluates the form, writes the buffer's major mode, waits up to
+        # ten seconds for the harness's record, and prints the result with
+        # pp, as the server prints it for -e. The mode is read first:
+        # ghostel kills the buffer once the harness exits. agent-spawn
+        # gives emacsclient no environment, so each backend's Emacs is
+        # baked in, and the record is beside the repository it runs in.
+        emacsclient = backend:
+          pkgs.writeShellScript "emacsclient-${backend}" ''
+            for form; do :; done
+            init=$(pwd -P)/../init-${backend}
+            RECORD=$(pwd -P)/../record-${backend} HOME=$init FORM=$form exec ${emacs.${backend}}/bin/emacs -Q --batch --init-directory="$init" --eval '
+              (let ((result (eval (car (read-from-string (getenv "FORM"))) t))
+                    (tries 100))
+                (with-temp-file (concat (getenv "RECORD") "/mode")
+                  (insert (symbol-name (buffer-local-value (quote major-mode) (get-buffer result)))))
+                (while (and (> tries 0) (not (file-exists-p (concat (getenv "RECORD") "/depth"))))
+                  (accept-process-output nil 0.1)
+                  (setq tries (1- tries)))
+                (pp result))'
+          '';
+      in
+        pkgs.runCommand "agent-spawn-form" {
+          nativeBuildInputs = [pkgs.git pkgs.jq agentTools];
+        } ''
+          export HOME=$TMPDIR/home AGENT_TOOLS_CONFIG=$TMPDIR/config.json
+          mkdir -p "$HOME"
+          repo=$(mkdir -p "$TMPDIR/repo" && cd "$TMPDIR/repo" && pwd -P)
+          git -C "$repo" init -q -b main
+          git -C "$repo" -c user.name=T -c user.email=t@e commit -q --allow-empty -m First
+          # Quotes, a backslash, Lisp's own escape syntax, a newline, a
+          # leading dash and characters outside ASCII.
+          printf '%s\n%s' '- say "hi" \ (car x) \N{U+41} \x41' 'café ✓ done' > "$TMPDIR/prompt"
+          printf '%s\0%s\0' -- "$(cat "$TMPDIR/prompt")" > "$TMPDIR/want"
+          for backend in ghostel term; do
+            RECORD=$TMPDIR/record-$backend
+            mkdir -p "$RECORD"
+            case $backend in
+              ghostel) client=${emacsclient "ghostel"} ;;
+              term) client=${emacsclient "term"} ;;
+            esac
+            jq -n --arg e "$client" --arg h ${harness} --arg s "$TMPDIR/server" \
+              '{agentSpawn: {socket: $s, emacsclient: $e, claude: $h, codex: $h}}' > "$AGENT_TOOLS_CONFIG"
+            result=$(cd "$repo" && agent-spawn --harness claude --dir "$repo" --prompt-file "$TMPDIR/prompt") || {
+              echo "agent-spawn-form: $backend: agent-spawn failed" >&2
+              exit 1
+            }
+            cmp "$TMPDIR/want" "$RECORD/argv" || {
+              echo "agent-spawn-form: $backend: the harness got other arguments:" >&2
+              od -c "$RECORD/argv" >&2
+              exit 1
+            }
+            [ "$(cat "$RECORD/cwd")" = "$repo" ] && [ "$(cat "$RECORD/depth")" = 1 ] || {
+              echo "agent-spawn-form: $backend: ran in $(cat "$RECORD/cwd") at depth $(cat "$RECORD/depth")" >&2
+              exit 1
+            }
+            [ "$(cat "$RECORD/mode")" = "$backend-mode" ] || {
+              echo "agent-spawn-form: $backend: the buffer is in $(cat "$RECORD/mode")" >&2
+              exit 1
+            }
+            jq -e '.buffer | startswith("*agent-spawn: claude repo*")' <<<"$result" >/dev/null || {
+              echo "agent-spawn-form: $backend: reported $result" >&2
+              exit 1
+            }
+          done
+          touch $out
+        '';
+
       # Every playbook template, as agent-plan's built-in templates, starts a
       # plan: `agent-plan new --template` accepts it, its first step is ready,
       # the plan has no structure drift, and each `:AFTER:` names a step of
