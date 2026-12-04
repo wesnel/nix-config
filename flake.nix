@@ -1113,7 +1113,7 @@
         package = self.darwinConfigurations.ngrok.pkgs.pdfm-mcp;
       in
         pkgs.runCommand "parallels-mcp" {
-          nativeBuildInputs = [pkgs.python3 pkgs.bash];
+          nativeBuildInputs = [pkgs.bash];
           binary = pkgs.lib.getExe package;
           inventory = ./overlays/agent-tools/internal/guard/mcp.json;
           serve = builtins.head hm.launchd.agents.mcp-proxy.config.ProgramArguments;
@@ -1122,8 +1122,11 @@
           devboxEndpoints = builtins.toJSON self.homeConfigurations.devbox.config.wgn.home.mcp-proxy.endpoints;
           agentConfig = hm.xdg.configFile."agent-tools/config.json".source;
         } ''
-          python ${./overlays/pdfm-mcp/check.py} "$binary" "$inventory" ${./overlays/agent-tools/internal/guard/testdata/tools/parallels.json}
-          python ${./modules/home-manager/mcp-proxy/parallels-tests.py}
+          ${pkgs.lib.getExe' nixChecks "pdfm-mcp-check"} -binary "$binary" -inventory "$inventory" \
+            -recorded ${./overlays/agent-tools/internal/guard/testdata/tools/parallels.json}
+          ${pkgs.lib.getExe' nixChecks "parallels-tests"} -serve "$serve" -inventory "$inventory" -binary "$binary" \
+            -devbox-endpoints "$devboxEndpoints" -agent-config "$agentConfig" \
+            -codex-activation "$codexActivation" -claude-activation "$claudeActivation"
           touch $out
         '';
 
