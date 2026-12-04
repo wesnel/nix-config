@@ -1,6 +1,8 @@
 final: prev: {
   agent-tools = final.callPackage ./agent-tools {};
 
+  nix-checks = final.callPackage ./nix-checks {};
+
   pele = final.callPackage ./pele {};
 
   pdfm-mcp = final.callPackage ./pdfm-mcp {};
