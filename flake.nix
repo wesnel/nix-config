@@ -1096,7 +1096,7 @@
           restart = pkgs.lib.getExe authorize.restart;
           inherit (authorize) plist;
         } ''
-          bash ${./modules/home-manager/mcp-proxy/restart-tests.sh}
+          ${pkgs.lib.getExe' nixChecks "mcp-proxy-restart-tests"} -restart "$restart" -plist "$plist"
           touch $out
         '';
 
