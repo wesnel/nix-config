@@ -888,8 +888,8 @@
             otelUrl = ngrok.wgn.home.otel-collector.url;
             passAsFile = ["activation" "opsActivation" "statusLineActivation" "otelActivation"];
           } ''
-            python3 ${./modules/home-manager/codex/rules-tests.py} "$activationPath"
-            python3 ${./modules/home-manager/codex/ops-tests.py} "$opsActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
             python3 ${./modules/home-manager/codex/statusline-tests.py} "$statusLineActivationPath"
             python3 ${./modules/home-manager/codex/otel-tests.py} "$otelActivationPath" "$otelUrl"
             touch $out
