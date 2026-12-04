@@ -1047,18 +1047,21 @@
 
       # The ngrok Mac's managed Lima VM: its rendered template and
       # configuration keep the invariants its isolation rests on
-      # (lima-dev-tests.py), and the pinned Lima validates the template.
+      # (lima-dev-tests, which reads the value the template is rendered
+      # from), and the pinned Lima validates the rendered template.
       checks.${darwinOnly "lima-dev-template"} = let
         hm = self.darwinConfigurations.ngrok.config.home-manager.users.wgn;
         limaDev = hm.wgn.home.mcp-proxy.limaDev;
       in
         pkgs.runCommand "lima-dev-template" {
-          nativeBuildInputs = [(pkgs.python3.withPackages (p: [p.pyyaml]))];
           inherit (limaDev) template guardConfig;
+          templateJSON = builtins.toJSON limaDev.template.value;
+          passAsFile = ["templateJSON"];
           config = limaDev.configFile;
           limactl = pkgs.lib.getExe' self.darwinConfigurations.ngrok.pkgs.lima "limactl";
         } ''
-          python ${./modules/home-manager/mcp-proxy/lima-dev-tests.py}
+          ${pkgs.lib.getExe' nixChecks "lima-dev-tests"} -template "$template" -template-json "$templateJSONPath" \
+            -config "$config" -guard-config "$guardConfig" -limactl "$limactl"
           touch $out
         '';
 
@@ -1075,14 +1078,13 @@
       in
         assert pkgs.lib.assertMsg (isolationChecks == [false]) "A debugging guest sharing the development Lima home must fail evaluation";
           pkgs.runCommand "lima-debug-template" {
-            nativeBuildInputs = [pkgs.python3 pkgs.bash];
             template = guest.template;
             templateJSON = builtins.toJSON guest.template.value;
             configJSON = guest.configFile.text;
             passAsFile = ["templateJSON" "configJSON"];
             limactl = pkgs.lib.getExe' self.darwinConfigurations.ngrok.pkgs.lima "limactl";
           } ''
-            python ${./modules/home-manager/mcp-proxy/lima-debug-tests.py} "$templateJSONPath" "$configJSONPath"
+            ${pkgs.lib.getExe' nixChecks "lima-debug-tests"} -template-json "$templateJSONPath" -config "$configJSONPath"
             HOME="$TMPDIR" "$limactl" validate "$template"
             touch $out
           '';
