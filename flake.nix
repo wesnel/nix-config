@@ -604,6 +604,8 @@
       };
       # agent-tools as the overlay builds it, with no host's settings.
       agentTools = pkgs.callPackage ./overlays/agent-tools {};
+      # The programs the checks below run, as the overlay builds them.
+      nixChecks = pkgs.callPackage ./overlays/nix-checks {};
       # The name of a check of aarch64-darwin alone, and null, which Nix
       # leaves out as an attribute's name, on every other system: a check
       # that reads a darwin configuration builds that configuration's
@@ -614,6 +616,9 @@
         else null;
     in {
       formatter = pkgs.alejandra;
+
+      # For the checks run by hand: `nix shell .#nix-checks --command CHECK`.
+      packages.nix-checks = nixChecks;
 
       # agent-tools built, which runs its tests. The devbox deploys it built
       # with its own settings (homeConfigurations.devbox's
