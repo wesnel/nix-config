@@ -227,6 +227,26 @@ func judgeEdits(ctx context.Context, in input) (string, string) {
 	return "", ""
 }
 
+// agentSpawnTool is agent_ops' agent_spawn, which starts a session in a
+// directory of its caller's repository (internal/agentspawn). It takes its
+// worktree argument as the caller's directory, so that must be the
+// directory the session itself runs in, which the hook is told.
+const agentSpawnTool = "mcp__" + OpsServer + "__agent_spawn"
+
+// checkAgentSpawn returns why an agent_spawn call whose session runs in
+// dir may not run, or "".
+func checkAgentSpawn(toolInput json.RawMessage, dir string) string {
+	var args struct {
+		Worktree string `json:"worktree"`
+	}
+	if json.Unmarshal(toolInput, &args) != nil || args.Worktree == "" || dir == "" ||
+		physical(args.Worktree) != physical(dir) {
+		return fmt.Sprintf("agent_spawn's worktree must be the directory this session runs in, %s, since agent-spawn "+
+			"takes it for the caller's. Pass `worktree` as that directory and the new session's directory as `dir`.", dir)
+	}
+	return ""
+}
+
 // gitStageTool is agent_ops' git_stage, which stages files in a worktree
 // only with a grant this hook issues (gitgrant).
 const gitStageTool = "mcp__" + OpsServer + "__git_stage"
@@ -294,6 +314,11 @@ func check(ctx context.Context, tool string, toolInput json.RawMessage, who role
 			return mirrorDenied
 		}
 		return ""
+	}
+	if tool == agentSpawnTool {
+		if reason := checkAgentSpawn(toolInput, dir); reason != "" {
+			return reason
+		}
 	}
 	if service, name, mcp := mcpTool(tool); mcp {
 		return checkMCP(ctx, service, name, who)

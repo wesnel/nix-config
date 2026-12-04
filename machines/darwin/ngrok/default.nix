@@ -7,7 +7,7 @@
   extraHomeManagerModules = [
     emacs-config.homeManagerModules.default
 
-    (_: {
+    ({osConfig, ...}: {
       wgn.home = {
         aerospace.enable = true;
 
@@ -41,6 +41,13 @@
         llm.sandbox.allowedSockets = ["/private/var/folders/n0/jv6nh0qs1hv95x8x39rjpxz80000gn/T/ngrok/agent.sock"];
 
         llm.agentPlans.enable = true;
+
+        # Agents here start sessions in a buffer of the Emacs daemon
+        # modules/darwin/emacs runs, through its own emacsclient.
+        llm.agentSpawn = {
+          enable = true;
+          emacsclient = "${osConfig.services.emacs.package}/bin/emacsclient";
+        };
 
         man.enable = true;
 

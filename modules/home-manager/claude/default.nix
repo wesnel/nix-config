@@ -627,8 +627,15 @@ with lib; let
     #   argument that names a credential (wgn.home.llm.guard.credentialPaths,
     #   which denyRead holds too), and agent-pr refuses to post text holding a
     #   secret's shape.
+    # - agent-spawn, where wgn.home.llm.agentSpawn enables it: unlike
+    #   emacsclient, it sends the server only its own fixed Lisp, on the
+    #   socket and with the programs agent-tools' config names, never ones
+    #   from its arguments. It takes claude or codex, a directory in the
+    #   caller's own repository, and a prompt file it reads as text leaving
+    #   the sandbox (internal/checkedfile).
     excludedCommands =
       ["gh-read *" "agent-review *" "git task-worktree *" "git-task-worktree *" "trash-scratch *"]
+      ++ optional config.wgn.home.llm.agentSpawn.enable "agent-spawn *"
       ++ map (sub "agent-pr") prLoopGitHub
       ++ map (sub "agent-plan") agentPlanWrites
       ++ map (sub "plan-dash") llm.planMirrorCommands;
@@ -833,9 +840,9 @@ in {
 
         # Excluded commands go through the permission flow. These run
         # without a prompt or auto mode's classifier: the excluded commands
-        # that only read, every agent-plan write, and a task worktree's
-        # creation. A rule allows a call only when every command in it
-        # matches.
+        # that only read, every agent-plan write, a task worktree's
+        # creation, and, where enabled, agent-spawn. A rule allows a call
+        # only when every command in it matches.
         permissions.allow =
           map (s: "Bash(${sub "agent-pr" s})") prLoopReads
           # Every agent-review subcommand is one an agent may run; an
@@ -843,6 +850,7 @@ in {
           # allows it.
           ++ ["Bash(agent-review *)" "Bash(trash-scratch *)"]
           ++ ["Bash(git task-worktree *)" "Bash(git-task-worktree *)"]
+          ++ optional config.wgn.home.llm.agentSpawn.enable "Bash(agent-spawn *)"
           ++ map (w: "Bash(${sub "agent-plan" w})") agentPlanWrites
           ++ map (s: "Bash(${sub "plan-dash" s})") llm.planMirrorCommands
           ++ mcpRules.allow;

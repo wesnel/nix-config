@@ -52,6 +52,17 @@ with lib; let
     agentPlans = {
       inherit (cfg.agentPlans) enable claudePage spacePage;
     };
+    # Read by agent-spawn (internal/agentspawn), which takes the socket and
+    # the programs from here alone, never from a caller.
+    agentSpawn =
+      if cfg.agentSpawn.enable
+      then {
+        socket = config.home.sessionVariables.EMACS_SOCKET_NAME;
+        inherit (cfg.agentSpawn) emacsclient;
+        claude = "${config.home.homeDirectory}/.local/bin/claude";
+        codex = "${config.home.homeDirectory}/.local/bin/codex";
+      }
+      else null;
     # Server names match mcp.json; local servers need startup diagnostics
     # instead of OAuth authorization when disconnected.
     mcpProxy =
@@ -271,6 +282,26 @@ in {
         GitHub from one of them may name the harness's tools and state
         directories; from any other repository, it is checked in full.
       '';
+    };
+
+    agentSpawn = {
+      enable = mkEnableOption ''
+        agent-spawn, with which a Claude Code or Codex session starts another
+        in a terminal buffer of this host's Emacs server: Claude Code runs
+        the command outside its sandbox, Codex calls agent-ops' agent_spawn
+        tool, both without asking, and the agent-spawn skill is installed.
+        Enable it only where an Emacs daemon runs whose socket
+        EMACS_SOCKET_NAME names, as emacs-config's module sets it'';
+
+      emacsclient = mkOption {
+        type = types.strMatching "/.*";
+
+        description = ''
+          Absolute path of the emacsclient agent-spawn runs, the daemon's own
+          Emacs's: from the caller's PATH, a sandboxed agent could have put
+          another program in its place.
+        '';
+      };
     };
 
     # Read by plan-dash from agentPlans in agent-tools/config.json, which is
@@ -870,6 +901,9 @@ in {
         // optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           trash = ./skills/trash/SKILL.md;
         }
+        // optionalAttrs cfg.agentSpawn.enable {
+          agent-spawn = ./skills/agent-spawn/SKILL.md;
+        }
         // {
           # emacs-skills' name, so the habit and trigger keep working, for
           # checks a sandboxed command can run: no daemon is reachable.
@@ -1014,6 +1048,10 @@ in {
         {
           assertion = ngrokAi -> hasNgrokAiKey;
           message = "wgn.home.llm.gateway is ngrok-ai, but secrets/personal.yaml holds no ngrok-ai-key, which sops-nix would fail every secret for.";
+        }
+        {
+          assertion = cfg.agentSpawn.enable -> hasPrefix "/" (config.home.sessionVariables.EMACS_SOCKET_NAME or "");
+          message = "wgn.home.llm.agentSpawn is enabled, but home.sessionVariables.EMACS_SOCKET_NAME names no absolute socket for agent-spawn to reach; enable emacs-config's module, which sets it.";
         }
       ]
       # A writable root in, or holding, a credential path or a path the
