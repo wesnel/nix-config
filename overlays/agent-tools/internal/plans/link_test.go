@@ -13,7 +13,7 @@ import (
 func linkPlans(t *testing.T, c Config, title string) (Plan, Plan, string) {
 	t.Helper()
 	p := newPlan(t, c, "x")
-	made, err := c.New(NewOptions{Title: title, Slug: "other"}, day)
+	made, err := c.New(t.Context(), NewOptions{Title: title, Slug: "other"}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestLink(t *testing.T) {
 			c := testConfig(t)
 			p, other, _ := linkPlans(t, c, "Other")
 			addItems(t, other.file(""), "** Distribution", "P1")
-			if _, err := c.New(NewOptions{Title: "Part", Parent: other.file(""), Part: "P1"}, day); err != nil {
+			if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: other.file(""), Part: "P1"}, day); err != nil {
 				t.Fatal(err)
 			}
 			old := filepath.Join(c.Dir, "2026-10-14-old.box")
@@ -149,6 +149,7 @@ func TestLink(t *testing.T) {
 // A Related link resolves to a file-level ID of any Org file in the plans'
 // repository, a plan's or a note's; status lists one that resolves to none.
 func TestDanglingLinks(t *testing.T) {
+	t.Parallel()
 	c := testConfig(t)
 	p, other, id := linkPlans(t, c, "Other")
 	if _, err := c.Link(p.file(""), other.file(""), "Same area.", day); err != nil {
@@ -172,6 +173,7 @@ func TestDanglingLinks(t *testing.T) {
 
 // Related holds a list, not headings.
 func TestRelatedStructure(t *testing.T) {
+	t.Parallel()
 	got := structureOf(planOrg("** Related\n- [[id:x][X]]: why\n*** A heading\n"))
 	if len(got) != 1 || got[0].problem != "a heading under Related, which holds text" {
 		t.Errorf("drift %+v", got)

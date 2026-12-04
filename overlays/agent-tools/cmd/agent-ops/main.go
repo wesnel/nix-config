@@ -2,13 +2,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/loop"
@@ -63,13 +66,15 @@ func main() {
 		fmt.Fprint(os.Stdout, usage)
 		return
 	}
-	os.Exit(run(args[0], args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(env.With(context.Background(), env.Process()), args[0], args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// run runs command with args, in the Env of ctx, and returns its exit
+// status.
+func run(ctx context.Context, command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch command {
 	case "mcp":
-		return mcpMain(args, stdin, stdout, stderr)
+		return mcpMain(ctx, args, stdin, stdout, stderr)
 	case "guard":
 		return guard.Main(args, stdin, stdout, stderr)
 	case "git-stage-child":
@@ -77,7 +82,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "git-stage-probe":
 		return gitStageProbe(args, stdout, stderr)
 	case "mcp-status":
-		return mcpStatus(args, stdout, stderr)
+		return mcpStatus(ctx, args, stdout, stderr)
 	case "setup", "setup-command":
 	default:
 		fmt.Fprint(stderr, usage)
@@ -87,50 +92,56 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	if code, ok := cli.Parse(flags, args, usage, stdout, stderr); !ok {
 		return code
 	}
-	if err := git.CheckLocation(); err != nil {
+	if err := git.In(ctx).CheckLocation(); err != nil {
 		return cli.Report("agent-ops", nil, err, 0, stdout, stderr)
 	}
-	if err := git.CheckConfig(""); err != nil {
+	if err := git.In(ctx).CheckConfig(""); err != nil {
 		return cli.Report("agent-ops", nil, err, 0, stdout, stderr)
 	}
 	var result any
 	var err error
 	code := 0
 	if command == "setup" {
-		result, err, code = setupCommand(flags.Args(), stderr)
+		result, err, code = setupCommand(ctx, flags.Args(), stderr)
 	} else if flags.NArg() != 0 {
 		err = errors.New("setup-command takes no arguments; see agent-ops --help")
 	} else {
-		result, err = loop.SetupCommand()
+		result, err = loop.SetupCommand(ctx)
 	}
 	return cli.Report("agent-ops", result, err, code, stdout, stderr)
 }
 
-func setupCommand(rest []string, stderr io.Writer) (any, error, int) {
+func setupCommand(ctx context.Context, rest []string, stderr io.Writer) (any, error, int) {
 	var err error
 	if len(rest) > 1 {
 		return nil, errors.New("setup takes at most one path; see agent-ops --help"), 0
 	}
 	if len(rest) == 1 {
-		// The repository is identified from where the command runs.
-		if err = os.Chdir(rest[0]); err != nil {
+		// The repository is identified from where the command runs:
+		// the directory of ctx's Env.
+		dir := rest[0]
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(env.From(ctx).Dir(), dir)
+		}
+		if _, err = os.Stat(dir); err != nil { //nolint:gosec // setup's own path argument, only checked to exist, as os.Chdir was
 			return nil, err, 0
 		}
-		if err = git.CheckConfig(""); err != nil {
+		ctx = env.With(ctx, env.From(ctx).In(dir))
+		if err = git.In(ctx).CheckConfig(""); err != nil {
 			return nil, err, 0
 		}
 	}
 	var dir string
-	if dir, err = git.Toplevel(); err != nil {
+	if dir, err = git.In(ctx).Toplevel(); err != nil {
 		return nil, err, 0
 	}
 	var setup *loop.Setup
-	if setup, err = loop.SetupCommand(); err != nil {
+	if setup, err = loop.SetupCommand(ctx); err != nil {
 		return nil, err, 0
 	}
 	runs := []loop.SetupRun{}
 	if setup.Command != "" {
-		runs = loop.RunSetup(setup.Command, []string{dir}, stderr)
+		runs = loop.RunSetup(ctx, setup.Command, []string{dir}, stderr)
 	}
 	result := map[string]any{"settings": setup.Settings, "command": setup.Command, "runs": runs}
 	code := setupFailures(runs, stderr)

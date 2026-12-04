@@ -5,10 +5,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/repos"
 	"github.com/wesnel/agent-tools/internal/taskworktree"
 )
@@ -50,13 +52,15 @@ func main() {
 		os.Exit(2)
 	}
 	var result taskworktree.Result
+	e := env.Process()
+	ctx := env.With(context.Background(), e)
 	dir, err := os.Getwd()
 	root := ""
 	if err == nil {
-		root, err = taskworktree.Root(repos.Path())
+		root, err = taskworktree.Root(repos.Path(e))
 	}
 	if err == nil {
-		result, err = taskworktree.Create(dir, root, args[0], args[1])
+		result, err = taskworktree.Create(ctx, dir, root, args[0], args[1])
 	}
 	os.Exit(cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr))
 }

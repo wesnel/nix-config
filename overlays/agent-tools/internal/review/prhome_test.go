@@ -9,8 +9,9 @@ import (
 )
 
 // operatorClone makes a clone of r as the operator's own, with origin on
-// GitHub as o/r unless origin names another, and runs the test from it.
-func operatorClone(t *testing.T, r *remote, origin string) string {
+// GitHub as o/r unless origin names another, and has f's Env run the review
+// from it.
+func operatorClone(t *testing.T, f *fakeGitHub, r *remote, origin string) string {
 	t.Helper()
 	parent, _ := filepath.EvalSymlinks(t.TempDir())
 	home := filepath.Join(parent, "home")
@@ -19,17 +20,18 @@ func operatorClone(t *testing.T, r *remote, origin string) string {
 		origin = "https://github.com/o/r.git"
 	}
 	gitT(t, home, "remote", "set-url", "origin", origin)
-	t.Chdir(home)
+	f.env = f.env.In(home)
 	return home
 }
 
 func TestCheckRecoveryAfterPRCleanup(t *testing.T) {
+	t.Parallel()
 	r := newRemote(t, nil)
-	setUpPR(t, r)
-	home := operatorClone(t, r, "")
+	f := setUpPR(t, r)
+	home := operatorClone(t, f, r, "")
 	write(t, filepath.Join(home, ".git", "info", "agents.json"), `{"checks":[{"name":"lint","command":"true"}]}`)
 	var log bytes.Buffer
-	sp, err := resolveSource(t.Context(), must(parseSource("o/r#7")), true, &log)
+	sp, err := resolveSource(f.ctx(t), must(parseSource(f.ctx(t), "o/r#7")), true, &log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,10 +50,12 @@ func TestCheckRecoveryAfterPRCleanup(t *testing.T) {
 // clone's agent settings apply; the clone's own checkout and branches are
 // left as they were, and the worktree goes when the review ends.
 func TestFetchIntoClone(t *testing.T) {
+	t.Parallel()
 	t.Run("reviews in a worktree of the clone", func(t *testing.T) {
+		t.Parallel()
 		r := newRemote(t, nil)
 		f := setUpPR(t, r)
-		home := operatorClone(t, r, "")
+		home := operatorClone(t, f, r, "")
 		write(t, filepath.Join(home, ".git", "info", "agents.json"), `{"suites": [{"name": "go", "test": "go test ./...", "testFiles": ["*_test.go"]}]}`)
 		os.Chmod(filepath.Join(home, ".git", "info", "agents.json"), 0o644)
 		marker := filepath.Join(t.TempDir(), "hook-ran")
@@ -65,7 +69,7 @@ func TestFetchIntoClone(t *testing.T) {
 		before := gitT(t, home, "rev-parse", "HEAD")
 
 		var log bytes.Buffer
-		sp, err := resolveSource(t.Context(), must(parseSource("o/r#7")), true, &log)
+		sp, err := resolveSource(f.ctx(t), must(parseSource(f.ctx(t), "o/r#7")), true, &log)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,8 +80,8 @@ func TestFetchIntoClone(t *testing.T) {
 			t.Errorf("refs/pr-review/7/head is %s, not %s", got, r.head)
 		}
 		gitT(t, home, "rev-parse", "--verify", "refs/pr-review/7/base")
-		if rel, err := filepath.Rel(Root(), sp.top); err != nil || strings.HasPrefix(rel, "..") {
-			t.Errorf("the review's worktree %s is not under the cache %s", sp.top, Root())
+		if rel, err := filepath.Rel(Root(f.env), sp.top); err != nil || strings.HasPrefix(rel, "..") {
+			t.Errorf("the review's worktree %s is not under the cache %s", sp.top, Root(f.env))
 		}
 		common, _ := filepath.EvalSymlinks(gitT(t, sp.top, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 		if common != filepath.Join(home, ".git") {
@@ -104,7 +108,7 @@ func TestFetchIntoClone(t *testing.T) {
 		}
 
 		// A reviewer's checkout is a worktree of the same clone.
-		wt, remove, err := worktree(t.Context(), must(parseSource("o/r#7")), sp)
+		wt, remove, err := worktree(f.ctx(t), must(parseSource(f.ctx(t), "o/r#7")), sp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,12 +137,13 @@ func TestFetchIntoClone(t *testing.T) {
 	// A head other than the one GitHub reports is refused, as for the
 	// cache's own clone, and no worktree is made for it.
 	t.Run("pins the head", func(t *testing.T) {
+		t.Parallel()
 		r := newRemote(t, nil)
 		f := setUpPR(t, r)
-		home := operatorClone(t, r, "")
+		home := operatorClone(t, f, r, "")
 		f.pr["headRefOid"] = r.base
 		var log bytes.Buffer
-		if _, err := resolveSource(t.Context(), must(parseSource("o/r#7")), true, &log); err == nil ||
+		if _, err := resolveSource(f.ctx(t), must(parseSource(f.ctx(t), "o/r#7")), true, &log); err == nil ||
 			!strings.Contains(err.Error(), r.base) {
 			t.Fatalf("a head that moved was accepted: %v", err)
 		}
@@ -159,19 +164,20 @@ func TestFetchIntoClone(t *testing.T) {
 		{"a clone whose config runs a program", "", []string{"filter.x.smudge", "cat"}, "filter.x.smudge"},
 	} {
 		t.Run("falls back: "+c.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRemote(t, nil)
-			setUpPR(t, r)
-			home := operatorClone(t, r, c.origin)
+			f := setUpPR(t, r)
+			home := operatorClone(t, f, r, c.origin)
 			if c.config != nil {
 				gitT(t, home, append([]string{"config"}, c.config...)...)
 			}
 			var log bytes.Buffer
-			sp, err := resolveSource(t.Context(), must(parseSource("o/r#7")), true, &log)
+			sp, err := resolveSource(f.ctx(t), must(parseSource(f.ctx(t), "o/r#7")), true, &log)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer sp.release()
-			if sp.top != filepath.Join(Root(), "o", "r", "7", "clone") {
+			if sp.top != filepath.Join(Root(f.env), "o", "r", "7", "clone") {
 				t.Errorf("reviewed in %s, not the cache's clone", sp.top)
 			}
 			if out := log.String(); !strings.Contains(out, c.says) || !strings.Contains(out, "no agent settings") {

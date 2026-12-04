@@ -2,11 +2,11 @@ package loop
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -109,15 +109,15 @@ type ReplyResult struct {
 // It runs in a bots-mode loop, or outside one on the operator's terminal,
 // where it shows each reply and posts it only once the operator answers y,
 // as Post does; an agent, which cannot open /dev/tty, is refused there.
-func ReplyAll(plan []PlannedReply, round int) ([]ReplyResult, error) {
+func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResult, error) {
 	if round < 1 {
 		return nil, refuse("pass the review round these replies answer as `--round N`, counting from 1")
 	}
 	var answers *bufio.Reader
 	var tty io.ReadWriteCloser
-	if os.Getenv(ModeEnv) != "bots" {
+	if mode(ctx) != "bots" {
 		var err error
-		if tty, err = openTTY(); err != nil {
+		if tty, err = openTTY(ctx); err != nil {
 			return nil, refuse("outside a bots-mode review loop, `agent-pr reply --from` posts only from the operator's "+
 				"terminal, confirming each reply there, and /dev/tty cannot be opened here (%v). Put the reply file in "+
 				"the report, with `agent-pr reply --from FILE --round N` for the operator to run in the worktree", err)
@@ -128,21 +128,21 @@ func ReplyAll(plan []PlannedReply, round int) ([]ReplyResult, error) {
 	if len(plan) == 0 {
 		return nil, refuse("the reply file names no threads; start each reply with a line `=== thread THREAD OUTCOME`")
 	}
-	policy, err := newThreadPolicy()
+	policy, err := newThreadPolicy(ctx)
 	if err != nil {
 		return nil, err
 	}
-	checks, err := policy.checkAll(plan)
+	checks, err := policy.checkAll(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkReplies(policy.repo.Slug, plan, checks); err != nil {
+	if err := checkReplies(ctx, policy.repo.Slug, plan, checks); err != nil {
 		return nil, err
 	}
-	return postPlannedReplies(plan, round, checks, tty, answers)
+	return postPlannedReplies(ctx, plan, round, checks, tty, answers)
 }
 
-func postPlannedReplies(plan []PlannedReply, round int, checks []*threadCheck, tty io.ReadWriteCloser, answers *bufio.Reader) ([]ReplyResult, error) {
+func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, checks []*threadCheck, tty io.ReadWriteCloser, answers *bufio.Reader) ([]ReplyResult, error) {
 	results := []ReplyResult{}
 	for i, r := range plan {
 		result := ReplyResult{Thread: r.Thread, PR: checks[i].pr}
@@ -162,15 +162,15 @@ func postPlannedReplies(plan []PlannedReply, round int, checks []*threadCheck, t
 				continue
 			}
 		}
-		url, err := postReply(checks[i].pr, r.Thread, r.Body)
+		url, err := postReply(ctx, checks[i].pr, r.Thread, r.Body)
 		result.URL = url
 		if err != nil {
 			return nil, partial(results, r.Thread, "replying", err)
 		}
-		logEvent(plans.Event{Kind: "finding-settled", Review: fmt.Sprintf("%d.%s", round, r.Thread), Outcome: r.Outcome,
+		logEvent(ctx, plans.Event{Kind: "finding-settled", Review: fmt.Sprintf("%d.%s", round, r.Thread), Outcome: r.Outcome,
 			Summary: fmt.Sprintf("thread %s on #%d", r.Thread, checks[i].pr)})
 		if r.Resolve {
-			if err := resolveThread(checks[i].pr, r.Thread); err != nil {
+			if err := resolveThread(ctx, checks[i].pr, r.Thread); err != nil {
 				return nil, partial(append(results, result), r.Thread, "resolving", err)
 			}
 			result.Resolved = true
@@ -193,12 +193,12 @@ func confirmReply(tty io.Writer, answers *bufio.Reader, r PlannedReply, pr int) 
 	return strings.TrimSpace(answer) == "y", nil
 }
 
-func (policy *threadPolicy) checkAll(plan []PlannedReply) ([]*threadCheck, error) {
+func (policy *threadPolicy) checkAll(ctx context.Context, plan []PlannedReply) ([]*threadCheck, error) {
 	checks := make([]*threadCheck, len(plan))
 	var problems []string
 	allRefused := true
 	for i, r := range plan {
-		check, err := policy.check(r.Thread)
+		check, err := policy.check(ctx, r.Thread)
 		if err != nil {
 			var refusal Refusal
 			allRefused = allRefused && errors.As(err, &refusal)

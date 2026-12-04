@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -187,7 +188,7 @@ func (c call) redirectedLast() call {
 // before a wrapper's chdir moves the command (`env -C X true > f` writes
 // f where the line is). A call with no chdir, or a line in a directory
 // the guard cannot tell, is c.
-func (c call) redirectedIn(line string) call {
+func (c call) redirectedIn(ctx context.Context, line string) call {
 	if c.chdir == "" || line == "" {
 		return c
 	}
@@ -198,7 +199,7 @@ func (c call) redirectedIn(line string) call {
 			i++
 			continue
 		}
-		if p := fencePath(target, line); target != "" && !strings.HasSuffix(op, "<<") && !strings.HasSuffix(op, "<<<") &&
+		if p := fencePath(ctx, target, line); target != "" && !strings.HasSuffix(op, "<<") && !strings.HasSuffix(op, "<<<") &&
 			filepath.IsAbs(p) {
 			at := i + n - 1
 			if n == 1 {
@@ -232,7 +233,7 @@ func (v visitor) within(chdir string) visitor {
 
 // unwrap takes the wrappers, keywords and assignments off a simple command
 // and hands the command they run, or the script, to v.
-func unwrap(c call, v visitor) string {
+func unwrap(ctx context.Context, c call, v visitor) string {
 	c = unwrapAssignments(c)
 	if len(c.words) == 0 || c.expands[0] {
 		return v.call(c)
@@ -248,9 +249,9 @@ func unwrap(c call, v visitor) string {
 			// watch runs its words, joined, with sh -c.
 			return v.script(strings.Join(args[min(i, len(args)):], " "))
 		}
-		return unwrap(wrapperRest(c, i), v)
+		return unwrap(ctx, wrapperRest(c, i), v)
 	}
-	return unwrapProgram(c, v)
+	return unwrapProgram(ctx, c, v)
 }
 
 func unwrapAssignments(c call) call {
@@ -280,21 +281,21 @@ func wrapperRest(c call, from int) call {
 		chdir: c.chdir, stdin: c.stdin}
 }
 
-func unwrapProgram(c call, v visitor) string {
+func unwrapProgram(ctx context.Context, c call, v visitor) string {
 	name := base(c.words[0])
 	args, expands := c.words[1:], c.expands[1:]
 	switch {
 	case name == "env":
-		return unwrapEnv(wrapperRest(c, 0), v)
+		return unwrapEnv(ctx, wrapperRest(c, 0), v)
 	case name == "git":
 		if reason := v.call(c); reason != "" {
 			return reason
 		}
-		return unwrapGit(c.env, args, expands, v)
+		return unwrapGit(ctx, c.env, args, expands, v)
 	case name == "direnv" && len(args) > 0 && args[0] == "exec":
-		return unwrap(wrapperRest(c, 2), v)
+		return unwrap(ctx, wrapperRest(c, 2), v)
 	case name == "nwrap":
-		return unwrapNwrap(c, v)
+		return unwrapNwrap(ctx, c, v)
 	case shells[name]:
 		if script, ok := shellScript(args, name == "fish"); ok {
 			return v.script(script)
@@ -309,18 +310,18 @@ func unwrapProgram(c call, v visitor) string {
 			}
 		}
 	case name == "nix":
-		return unwrapNix(c, v)
+		return unwrapNix(ctx, c, v)
 	case name == "find":
-		if reason := unwrapFind(c, v); reason != "" {
+		if reason := unwrapFind(ctx, c, v); reason != "" {
 			return reason
 		}
 	case name == "export" || name == "declare" || name == "typeset" || name == "local" || name == "readonly":
-		return unwrapExports(c, v)
+		return unwrapExports(ctx, c, v)
 	}
 	return v.call(c)
 }
 
-func unwrapFind(c call, v visitor) string {
+func unwrapFind(ctx context.Context, c call, v visitor) string {
 	args, expands := c.words[1:], c.expands[1:]
 	for i := 0; i < len(args); i++ {
 		if args[i] != "-exec" && args[i] != "-execdir" && args[i] != "-ok" && args[i] != "-okdir" {
@@ -330,7 +331,7 @@ func unwrapFind(c call, v visitor) string {
 		for end < len(args) && args[end] != ";" && args[end] != "+" {
 			end++
 		}
-		if reason := unwrap(call{words: args[i+1 : end], expands: expands[i+1 : end], env: c.env}, v); reason != "" {
+		if reason := unwrap(ctx, call{words: args[i+1 : end], expands: expands[i+1 : end], env: c.env}, v); reason != "" {
 			return reason
 		}
 		i = end
@@ -338,7 +339,7 @@ func unwrapFind(c call, v visitor) string {
 	return ""
 }
 
-func unwrapExports(c call, v visitor) string {
+func unwrapExports(ctx context.Context, c call, v visitor) string {
 	args := c.words[1:]
 	env := c.env
 	for _, a := range args {
@@ -350,16 +351,16 @@ func unwrapExports(c call, v visitor) string {
 		return reason
 	}
 	// An exported alias reaches every later git.
-	return envAliases(env, v)
+	return envAliases(ctx, env, v)
 }
 
-func unwrapNix(c call, v visitor) string {
+func unwrapNix(ctx context.Context, c call, v visitor) string {
 	args, expands := c.words[1:], c.expands[1:]
 	switch {
 	case len(args) > 0 && (args[0] == "shell" || args[0] == "develop"):
 		for i, a := range args {
 			if a == "-c" || a == "--command" {
-				return unwrap(wrapperRest(c, i+1), v)
+				return unwrap(ctx, wrapperRest(c, i+1), v)
 			}
 		}
 	case len(args) > 0 && args[0] == "run":
@@ -388,7 +389,7 @@ const nwrapUnknown = "`nwrap` was given `%s`, an option the guard does not know,
 // the paths it names as it would without nwrap. With no command nwrap
 // starts the user's shell, handed on as a bare `sh`. An option it does not
 // know is refused.
-func unwrapNwrap(c call, v visitor) string {
+func unwrapNwrap(ctx context.Context, c call, v visitor) string {
 	args, expands := c.words[1:], c.expands[1:]
 	i := 0
 options:
@@ -421,7 +422,7 @@ options:
 	if i >= len(args) {
 		return v.call(call{words: []string{"sh"}, expands: []bool{false}, env: c.env})
 	}
-	return unwrap(call{words: args[i:], expands: expands[i:], env: c.env}, v)
+	return unwrap(ctx, call{words: args[i:], expands: expands[i:], env: c.env}, v)
 }
 
 // envOptionValue is the value of env's option args[i], spelled long (as
@@ -452,7 +453,7 @@ func withinDir(chdir, d string) string {
 // hands on the command they run, in the directory -C or --chdir names, or
 // env itself when it runs none; `-S` splits its value into words as a
 // shell would.
-func unwrapEnv(c call, v visitor) string {
+func unwrapEnv(ctx context.Context, c call, v visitor) string {
 	env, args, expands, chdir := c.env, c.words, c.expands, c.chdir
 	opts := true
 	for i := 0; i < len(args); i++ {
@@ -464,7 +465,7 @@ func unwrapEnv(c call, v visitor) string {
 			script, last := envOptionValue(args, i, "--split-string", "-S")
 			i = last
 			words, x := split(script)
-			return unwrapEnv(call{words: append(words, args[i+1:]...), expands: append(x, expands[i+1:]...), env: env,
+			return unwrapEnv(ctx, call{words: append(words, args[i+1:]...), expands: append(x, expands[i+1:]...), env: env,
 				fed: c.fed, chdir: chdir, stdin: c.stdin}, v)
 		case opts && (a == "-C" || a == "--chdir") && i+1 < len(args),
 			opts && strings.HasPrefix(a, "--chdir="),
@@ -479,7 +480,7 @@ func unwrapEnv(c call, v visitor) string {
 			opts = false
 			env = append(env, a)
 		default:
-			return unwrap(call{words: args[i:], expands: expands[i:], env: env, fed: c.fed, chdir: chdir, stdin: c.stdin},
+			return unwrap(ctx, call{words: args[i:], expands: expands[i:], env: env, fed: c.fed, chdir: chdir, stdin: c.stdin},
 				v.within(chdir))
 		}
 	}
@@ -539,8 +540,8 @@ func localFlake(ref string) string {
 // has judged the git command: a shell alias given for this command alone
 // (envAlias), `bisect run`'s, `submodule foreach`'s script and
 // `rebase --exec`'s.
-func unwrapGit(env, args []string, expands []bool, v visitor) string {
-	if reason := envAliases(env, v); reason != "" {
+func unwrapGit(ctx context.Context, env, args []string, expands []bool, v visitor) string {
+	if reason := envAliases(ctx, env, v); reason != "" {
 		return reason
 	}
 	i, reason := unwrapGitOptions(env, args, expands, v)
@@ -553,7 +554,7 @@ func unwrapGit(env, args []string, expands []bool, v visitor) string {
 	sub, rest, x := args[i], args[i+1:], expands[i+1:]
 	switch {
 	case sub == "bisect" && len(rest) > 1 && rest[0] == "run":
-		return unwrap(call{words: rest[1:], expands: x[1:], env: env}, v)
+		return unwrap(ctx, call{words: rest[1:], expands: x[1:], env: env}, v)
 	case sub == "submodule":
 		return unwrapSubmodule(rest, v)
 	case sub == "rebase":
@@ -911,12 +912,12 @@ func envValue(env []string, name string) (string, bool) {
 // GIT_CONFIG_SYSTEM or GIT_CONFIG names. An alias key whose value env does
 // not give, or gives through an expansion, a key that comes from one, and
 // such a file the guard cannot read or that includes another, are refused.
-func envAliases(env []string, v visitor) string {
+func envAliases(ctx context.Context, env []string, v visitor) string {
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
 		switch {
 		case name == "GIT_CONFIG_GLOBAL" || name == "GIT_CONFIG_SYSTEM" || name == "GIT_CONFIG":
-			if reason := fileAliases(value, v); reason != "" {
+			if reason := fileAliases(ctx, value, v); reason != "" {
 				return reason
 			}
 		case name == "GIT_CONFIG_PARAMETERS":
@@ -938,11 +939,11 @@ func envAliases(env []string, v visitor) string {
 	return ""
 }
 
-func fileAliases(value string, v visitor) string {
+func fileAliases(ctx context.Context, value string, v visitor) string {
 	if value == "/dev/null" {
 		return ""
 	}
-	entries, reason := configFileEntries(shellPath(value, true))
+	entries, reason := configFileEntries(ctx, shellPath(ctx, value, true))
 	if reason != "" {
 		return reason
 	}
@@ -1003,7 +1004,7 @@ type cwds struct {
 // of a loop it names. first marks the first directory visit is given a
 // call in, so that it can tell the calls apart. It returns the first
 // reason visit gives, or "".
-func walkShell(text, dir string, depth int, visit func(c call, cwd string, first bool) string) string {
+func walkShell(ctx context.Context, text, dir string, depth int, visit func(c call, cwd string, first bool) string) string {
 	if depth > maxDepth {
 		return ""
 	}
@@ -1020,11 +1021,11 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 		}
 		c.stdin, c.piped = piped, fed
 		var reason string
-		if read, reason = visitIn(c, w.here, visit, slices.Clone(piped)); reason != "" {
+		if read, reason = visitIn(ctx, c, w.here, visit, slices.Clone(piped)); reason != "" {
 			return reason
 		}
 		if named := c.named(); !named.expands[0] && (named.words[0] == "cd" || named.words[0] == "pushd") {
-			w.cd(named, end)
+			w.cd(ctx, named, end)
 		}
 		return ""
 	}
@@ -1032,7 +1033,7 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 	in = func(chdir string) visitor {
 		return visitor{in: in, call: visitCall, script: func(text string) string {
 			return inEach(w.here, func(line string) string {
-				return inEach(callDirs(chdir, line), func(cwd string) string { return walkShell(text, cwd, depth+1, visit) })
+				return inEach(callDirs(ctx, chdir, line), func(cwd string) string { return walkShell(ctx, text, cwd, depth+1, visit) })
 			})
 		}}
 	}
@@ -1042,7 +1043,7 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 	// $D"), so only the line's own variables are followed.
 	known, loops := assignedValues{}, map[string]loopVariable{}
 	if depth == 0 {
-		known = leadingAssignments(text)
+		known = leadingAssignments(ctx, text)
 		loops = loopVariables(text, known)
 	}
 	texts, _, ends, _ := backgroundSegments(text)
@@ -1053,8 +1054,8 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 		}
 		end = ends[i]
 		variants := expansions(words, expands, known, loops, i)
-		w.begin(call{words: variants[0], expands: expands})
-		if reason := unwrapEach(variants, expands, v); reason != "" {
+		w.begin(ctx, call{words: variants[0], expands: expands})
+		if reason := unwrapEach(ctx, variants, expands, v); reason != "" {
 			return reason
 		}
 		piped, fed = nil, end == "|"
@@ -1071,16 +1072,16 @@ func walkShell(text, dir string, depth int, visit func(c call, cwd string, first
 // names them (redirectedIn), first set for the first of them. It returns
 // read with the files c reads there added (readFiles), and the first
 // reason visit gives, or "".
-func visitIn(c call, lines []string, visit func(c call, cwd string, first bool) string, read []string) ([]string, string) {
+func visitIn(ctx context.Context, c call, lines []string, visit func(c call, cwd string, first bool) string, read []string) ([]string, string) {
 	first := true
 	reason := inEach(lines, func(line string) string {
-		at := c.redirectedIn(line)
-		return inEach(callDirs(c.chdir, line), func(cwd string) string {
+		at := c.redirectedIn(ctx, line)
+		return inEach(callDirs(ctx, c.chdir, line), func(cwd string) string {
 			if reason := visit(at, cwd, first); reason != "" {
 				return reason
 			}
 			first = false
-			read = append(read, readFiles(at, cwd)...)
+			read = append(read, readFiles(ctx, at, cwd)...)
 			return ""
 		})
 	})
@@ -1103,11 +1104,11 @@ func inEach(dirs []string, f func(cwd string) string) string {
 // gives "", for the rules that hold what runs where the guard cannot
 // tell, and cwd, where the owner fence judges it as it does a call with
 // no chdir.
-func callDirs(chdir, cwd string) []string {
+func callDirs(ctx context.Context, chdir, cwd string) []string {
 	if chdir == "" {
 		return []string{cwd}
 	}
-	to := cdTarget(call{words: []string{"cd", chdir}, expands: []bool{false, strings.ContainsAny(chdir, "$`")}}, cwd)
+	to := cdTarget(ctx, call{words: []string{"cd", chdir}, expands: []bool{false, strings.ContainsAny(chdir, "$`")}}, cwd)
 	if to == "" && cwd != "" {
 		return []string{"", cwd}
 	}
@@ -1117,7 +1118,7 @@ func callDirs(chdir, cwd string) []string {
 // readFiles are the files c, run in cwd, names as operands or as a <
 // redirection's, before its program or after, as absolute paths: where the
 // standard input of the call a pipe feeds may come from.
-func readFiles(c call, cwd string) []string {
+func readFiles(ctx context.Context, c call, cwd string) []string {
 	n := c.redirectedLast()
 	if len(n.words) < 2 {
 		return nil
@@ -1125,7 +1126,7 @@ func readFiles(c call, cwd string) []string {
 	files, _ := operands(n.words[1:])
 	var out []string
 	for _, f := range files {
-		if p := expandPath(f, cwd); filepath.IsAbs(p) {
+		if p := expandPath(ctx, f, cwd); filepath.IsAbs(p) {
 			out = append(out, p)
 		}
 	}
@@ -1135,7 +1136,7 @@ func readFiles(c call, cwd string) []string {
 // begin moves w for the shell keyword a call c starts with, before c is
 // judged: it opens or closes a block, or enters an else branch, which runs
 // where the guarding cd's failure left the line.
-func (w *cwds) begin(c call) {
+func (w *cwds) begin(ctx context.Context, c call) {
 	w.condition = false
 	if len(c.words) == 0 || c.expands[0] {
 		return
@@ -1148,7 +1149,7 @@ func (w *cwds) begin(c call) {
 		// again from where the body left it, the same place only for an
 		// absolute path.
 		w.condition = cd && (c.words[0] == "if" ||
-			c.words[0] == "while" && strings.HasPrefix(shellPath(c.words[2], c.expands[2]), "/"))
+			c.words[0] == "while" && strings.HasPrefix(shellPath(ctx, c.words[2], c.expands[2]), "/"))
 	case "{":
 		var outside *[]string
 		if len(w.before) > 0 { // a cd's && chain runs into the group
@@ -1177,10 +1178,10 @@ func (w *cwds) endBlock() {
 }
 
 // cd moves w for a cd or pushd call c that end ends.
-func (w *cwds) cd(c call, end string) {
+func (w *cwds) cd(ctx context.Context, c call, end string) {
 	var to []string
 	for _, d := range w.here {
-		to = addDir(to, cdTarget(c, d))
+		to = addDir(to, cdTarget(ctx, c, d))
 	}
 	if n := len(w.blocks); w.condition && n > 0 && (end == ";" || end == "\n") {
 		outside := w.here

@@ -9,6 +9,7 @@ import (
 )
 
 func TestOwners(t *testing.T) {
+	t.Parallel()
 	t.Run("none before any owner", func(t *testing.T) {
 		c := testConfig(t)
 		newPlan(t, c, "x")
@@ -89,7 +90,7 @@ func TestSessionWorktrees(t *testing.T) {
 			addItems(t, parent, "** Distribution", "P1")
 			o.Title, o.Slug, o.Parent, o.Part = "Part", "", parent, "P1"
 		}
-		made, err := c.New(o, day.Add(time.Duration(hours)*time.Hour))
+		made, err := c.New(t.Context(), o, day.Add(time.Duration(hours)*time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -50,8 +50,8 @@ func newFixture(t *testing.T, main string) fixture {
 }
 
 // create runs Create from the main checkout.
-func (f fixture) create(branch, base string) (Result, error) {
-	return Create(f.main, f.root, branch, base)
+func (f fixture) create(t *testing.T, branch, base string) (Result, error) {
+	return Create(t.Context(), f.main, f.root, branch, base)
 }
 
 // branchAt is the commit refs/heads/branch names, or "" without one.
@@ -114,7 +114,7 @@ func TestRoot(t *testing.T) {
 func TestCreate(t *testing.T) {
 	t.Run("makes the branch from BASE and its worktree", func(t *testing.T) {
 		f := newFixture(t, "src/repo")
-		got, err := f.create("topic/one", "origin/main")
+		got, err := f.create(t, "topic/one", "origin/main")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestCreate(t *testing.T) {
 		// The main checkout is where the task worktrees go, so the
 		// worktree would be inside it.
 		f := newFixture(t, "worktrees/repo")
-		_, err := f.create("topic", "origin/main")
+		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "main checkout", f.main)
 		if at := f.branchAt(t, "topic"); at != "" {
 			t.Errorf("refused, but made topic at %s", at)
@@ -159,7 +159,7 @@ func TestCreate(t *testing.T) {
 		if err := os.Symlink(f.main, filepath.Join(f.root, "repo")); err != nil {
 			t.Fatal(err)
 		}
-		_, err := f.create("topic", "origin/main")
+		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "main checkout")
 		if at := f.branchAt(t, "topic"); at != "" {
 			t.Errorf("refused, but made topic at %s", at)
@@ -177,7 +177,7 @@ func TestCreate(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(f.root, "repo", "x")); err != nil {
 			t.Fatal(err)
 		}
-		_, err := f.create("x/y", "origin/main")
+		_, err := f.create(t, "x/y", "origin/main")
 		wantRefusal(t, err, "link")
 		if _, err := os.Stat(filepath.Join(outside, "y")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("refused, but made the worktree through the link: %v", err)
@@ -198,7 +198,7 @@ func TestCreate(t *testing.T) {
 		}
 		gitIn(t, f.main, "add", ".gitattributes", "a.bin")
 		gitIn(t, f.main, "commit", "-q", "-m", "Track a.bin in LFS")
-		got, err := f.create("topic", "main")
+		got, err := f.create(t, "topic", "main")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,7 +216,7 @@ func TestCreate(t *testing.T) {
 		// What a sandboxed `git worktree add -b` leaves: the branch, and
 		// no worktree.
 		gitIn(t, f.main, "branch", "--no-track", "topic", "origin/main")
-		got, err := f.create("topic", "origin/main")
+		got, err := f.create(t, "topic", "origin/main")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +233,7 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t, "src/repo")
 		gitIn(t, f.main, "branch", "--no-track", "topic", "main")
 		moved := f.branchAt(t, "topic")
-		_, err := f.create("topic", "origin/main")
+		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "topic", "already exists")
 		if at := f.branchAt(t, "topic"); at != moved {
 			t.Errorf("topic moved from %s to %s", moved, at)
@@ -246,7 +246,7 @@ func TestCreate(t *testing.T) {
 	t.Run("refuses a BASE that is no ref", func(t *testing.T) {
 		f := newFixture(t, "src/repo")
 		for _, base := range []string{f.base, "origin/main~1", "nonesuch", "--orphan"} {
-			_, err := f.create("topic", base)
+			_, err := f.create(t, "topic", base)
 			wantRefusal(t, err, "not a ref")
 			if at := f.branchAt(t, "topic"); at != "" {
 				t.Errorf("BASE %q: refused, but made topic at %s", base, at)
@@ -257,7 +257,7 @@ func TestCreate(t *testing.T) {
 	t.Run("refuses a BRANCH git takes for no branch name", func(t *testing.T) {
 		f := newFixture(t, "src/repo")
 		for _, branch := range []string{"-f", "a..b", "@{-1}", "../out", ""} {
-			_, err := f.create(branch, "origin/main")
+			_, err := f.create(t, branch, "origin/main")
 			wantRefusal(t, err, "branch name")
 		}
 		if out := gitIn(t, f.main, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {

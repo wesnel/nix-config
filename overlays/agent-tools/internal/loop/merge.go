@@ -2,19 +2,11 @@ package loop
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/wesnel/agent-tools/internal/gh"
 )
-
-// mergeREST asks GitHub to merge a pull request; tests replace it to fake
-// GitHub. GitHub documents merge-async beside the stacks endpoints, under
-// the REST API version they are served at.
-var mergeREST = func(method, path string, body, out any) error {
-	return gh.RESTVersion(stacksVersion, method, path, body, out)
-}
 
 // mergeMethods are the merge_method values merge-async takes.
 var mergeMethods = []string{"merge", "squash", "rebase"}
@@ -36,7 +28,7 @@ type MergeResult struct {
 // and asks GitHub only once the operator answers y there, pinning the top's
 // head to the one shown. It is the operator's: the guard refuses it to
 // agents, and it refuses where no terminal can be opened.
-func Merge(target, method string) (any, error) {
+func Merge(ctx context.Context, target, method string) (any, error) {
 	if method == "" {
 		method = "merge"
 	}
@@ -44,13 +36,13 @@ func Merge(target, method string) (any, error) {
 		return nil, refuse("%q is not a merge method GitHub takes; pass `--method` as one of %s",
 			method, strings.Join(mergeMethods, ", "))
 	}
-	tty, err := openTTY()
+	tty, err := openTTY(ctx)
 	if err != nil {
 		return nil, refuse("`agent-pr merge` asks the operator on the terminal before merging, and /dev/tty cannot be "+
 			"opened here (%v); the operator runs it from a terminal of their own", err)
 	}
 	defer tty.Close()
-	plan, err := MergePreview(target)
+	plan, err := MergePreview(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +69,7 @@ func Merge(target, method string) (any, error) {
 		result.Skipped = "not confirmed"
 		return result, nil
 	}
-	fresh, err := recheckMergePlan(plan)
+	fresh, err := recheckMergePlan(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +87,7 @@ func Merge(target, method string) (any, error) {
 	}
 	// sha makes GitHub refuse the merge if the top moved since it was shown.
 	body := map[string]any{"merge_method": method, "sha": top.HeadRefOid}
-	if err := mergeREST("PUT", fmt.Sprintf("repos/%s/pulls/%d/merge-async", plan.Repository, top.Number), body, &reply); err != nil {
+	if err := mergeREST(ctx, "PUT", fmt.Sprintf("repos/%s/pulls/%d/merge-async", plan.Repository, top.Number), body, &reply); err != nil {
 		return nil, fmt.Errorf("asking GitHub to merge #%d: %w", top.Number, err)
 	}
 	result.Status, result.UUID = reply.Status, reply.Details.UUID

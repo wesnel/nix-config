@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/upgrade"
 )
@@ -70,12 +69,10 @@ func setUpUpgrade(t *testing.T) *upgradeFixture {
 		w.Write([]byte("[]"))
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(gh.SetAPI(srv.URL))
-	t.Setenv("GH_TOKEN", "test-token")
+	f.api = srv.URL
+	f.setenv("GH_TOKEN", "test-token")
 	u.opts = upgrade.Options{Cache: filepath.Join(root, "cache"), Clones: filepath.Join(root, "clones"), Limits: upgrade.DefaultLimits}
-	old2 := upgradeOptions
-	upgradeOptions = func(context.Context) upgrade.Options { return u.opts }
-	t.Cleanup(func() { upgradeOptions = old2 })
+	f.seams.upgradeOptions = func(context.Context) upgrade.Options { return u.opts }
 	return u
 }
 
@@ -91,7 +88,7 @@ func (u *upgradeFixture) says(t *testing.T, reply string) {
 // review runs an upgrade review of the fixture's range.
 func (u *upgradeFixture) review(t *testing.T) (int, output, string) {
 	t.Helper()
-	code, out, stderr := runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given)
+	code, out, stderr := u.runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given)
 	return code, out.review("upgrade"), stderr
 }
 
@@ -117,7 +114,9 @@ func ids(out output) []string {
 // for them, fenced as data; a pin with none gathered, or none the reply
 // says it read, is an unread-upgrade finding of the review's own.
 func TestFocusUpgrade(t *testing.T) {
+	t.Parallel()
 	t.Run("checked", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		u.says(t, upgradeReply(t, u.lib))
 		code, out, stderr := u.review(t)
@@ -153,6 +152,7 @@ func TestFocusUpgrade(t *testing.T) {
 	})
 
 	t.Run("a pin the reply does not say it read", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		u.says(t, upgradeReply(t))
 		code, out, stderr := u.review(t)
@@ -167,16 +167,17 @@ func TestFocusUpgrade(t *testing.T) {
 	// An unread pin keeps its ID in the record, and is settled as any
 	// finding is: a later round raising it again adds nothing.
 	t.Run("settled", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		u.says(t, upgradeReply(t, u.lib))
-		code, first, stderr := runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given)
+		code, first, stderr := u.runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given)
 		if code != 3 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
-		if code, _, stderr := delegateCmd(t, "settle", u.given, u.private, "fix"); code != 0 {
+		if code, _, stderr := u.delegateCmd(t, "settle", u.given, u.private, "fix"); code != 0 {
 			t.Fatalf("settle: exit %d\n%s", code, stderr)
 		}
-		if code, _, stderr := runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given); code != 3 {
+		if code, _, stderr := u.runDelegate(t, "--reviewer", "upgrade", "--plan", u.plan, u.given); code != 3 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
 		rec := must(record.ReadRange(first.Record))
@@ -193,6 +194,7 @@ func TestFocusUpgrade(t *testing.T) {
 
 	// A reviewer's own finding cannot take an ID the review raises itself.
 	t.Run("a reviewer's UP- id", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		u.says(t, strings.Replace(upgradeReply(t, u.lib), `"id": "1"`, `"id": "UP-x"`, 1))
 		_, out, stderr := u.review(t)
@@ -203,6 +205,7 @@ func TestFocusUpgrade(t *testing.T) {
 
 	// A pin added, or dropped, that is no other's pair is unread too.
 	t.Run("added and dropped", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		lock := string(must(os.ReadFile(filepath.Join(u.repo, "flake.lock"))))
 		lock = strings.Replace(lock, `"private": {"locked": {"type": "git", "url": "ssh://git@example.com/p"`,
@@ -226,10 +229,11 @@ func TestFocusUpgrade(t *testing.T) {
 	// others may write is refused, said on stderr, and the pins fetched
 	// all the same.
 	t.Run("printed", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		os.MkdirAll(u.opts.Cache, 0o755)
 		os.Chmod(u.opts.Cache, 0o755)
-		code, stdout, stderr := delegateCmd(t, "--print-prompt", "--reviewer", "upgrade", "--plan", u.plan, u.given)
+		code, stdout, stderr := u.delegateCmd(t, "--print-prompt", "--reviewer", "upgrade", "--plan", u.plan, u.given)
 		if code != 0 || !strings.Contains(stdout, "Rename programs.lib.extraConfig to settings") ||
 			!strings.Contains(stderr, "the cache directory is refused") || !strings.Contains(stderr, "mode 0700") {
 			t.Fatalf("exit %d\n%s\n%s", code, stderr, stdout)
@@ -253,6 +257,7 @@ func TestFocusUpgrade(t *testing.T) {
 	// A reply's account counts only at the pin's two versions, as the
 	// prompt shows them or whole.
 	t.Run("the versions read", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		other := u.lib
 		other.Old = "0123456789ab"
@@ -265,6 +270,7 @@ func TestFocusUpgrade(t *testing.T) {
 	// A private repository nothing names is not read: its pin is unread,
 	// and says why.
 	t.Run("a private repository", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/repos/acme/lib" {
@@ -275,7 +281,7 @@ func TestFocusUpgrade(t *testing.T) {
 			w.Write([]byte("[]"))
 		}))
 		t.Cleanup(srv.Close)
-		t.Cleanup(gh.SetAPI(srv.URL))
+		u.api = srv.URL
 		u.says(t, upgradeReply(t, u.lib))
 		_, out, stderr := u.review(t)
 		if strings.Join(ids(out), " ") != "upgrade-1 "+u.github+" "+u.private ||
@@ -293,6 +299,7 @@ func TestFocusUpgrade(t *testing.T) {
 // reader could take for the end of a line but a newline, and names with
 // no line break or backtick at all.
 func TestUpstreamSeparators(t *testing.T) {
+	t.Parallel()
 	if got := plain("a`b c d\u0085e\nf\x1bg"); got != "a?b?c?d?e?f?g" {
 		t.Errorf("plain: %q", got)
 	}
@@ -305,6 +312,7 @@ func TestUpstreamSeparators(t *testing.T) {
 // and a pin standing for others is read by any of their keys, which the
 // prompt lists.
 func TestUpgradeReadKeys(t *testing.T) {
+	t.Parallel()
 	diffOnly := upgrade.Pin{Key: "flake.nix", File: "flake.nix", Kind: "flake-nix", Old: "a", New: "b"}
 	merged := upgrade.Pin{Key: "flake.lock#input hm/nixpkgs", Covers: []string{"flake.lock#input nixpkgs"}, File: "flake.lock",
 		Kind: "flake", Owner: "nixos", Repo: "nixpkgs", Old: "a", New: "b"}
@@ -333,7 +341,9 @@ func TestUpgradeReadKeys(t *testing.T) {
 // the gh login's user. For anyone else's, a private repository is never
 // read, whatever the patterns name.
 func TestUpgradeOwnChange(t *testing.T) {
+	t.Parallel()
 	t.Run("whose pull request", func(t *testing.T) {
+		t.Parallel()
 		for _, c := range []struct {
 			name   string
 			author any
@@ -346,13 +356,14 @@ func TestUpgradeOwnChange(t *testing.T) {
 			r := newRemote(t, nil)
 			fake := setUpPR(t, r)
 			fake.viewer, fake.pr["author"] = "me", c.author
-			if pr, err := Fetch(t.Context(), "o/r", 7, ""); err != nil || pr.Own != c.own {
+			if pr, err := Fetch(fake.ctx(t), "o/r", 7, ""); err != nil || pr.Own != c.own {
 				t.Errorf("%s: own %v, %v", c.name, pr != nil && pr.Own, err)
 			}
 		}
 	})
 
 	t.Run("what is read", func(t *testing.T) {
+		t.Parallel()
 		u := setUpUpgrade(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/repos/acme/lib" {
@@ -362,17 +373,17 @@ func TestUpgradeOwnChange(t *testing.T) {
 			w.Write([]byte("[]"))
 		}))
 		t.Cleanup(srv.Close)
-		t.Cleanup(gh.SetAPI(srv.URL))
+		u.api = srv.URL
 		u.opts.Private = "github.com/acme/*"
-		r := must(resolve(u.repo, u.given))
+		r := must(resolve(u.ctx(t), u.repo, u.given))
 		for _, own := range []bool{true, false} {
 			r.own = own
-			ups := must(gatherUpgrades(t.Context(), r, os.Stderr))
+			ups := must(gatherUpgrades(u.ctx(t), r, os.Stderr))
 			if read := ups.gathered[0].Read(); read != own {
 				t.Errorf("own %v: the named private repository read %v: %+v", own, read, ups.gathered[0])
 			}
 		}
-		if r := must(resolveSource(t.Context(), must(parseSource(u.given)), true, os.Stderr)); !r.own {
+		if r := must(resolveSource(u.ctx(t), must(parseSource(u.ctx(t), u.given)), true, os.Stderr)); !r.own {
 			t.Error("a range of this repository is not the operator's own")
 		}
 	})

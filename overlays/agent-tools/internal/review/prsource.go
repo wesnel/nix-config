@@ -13,15 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wesnel/agent-tools/internal/gh"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
-)
-
-var (
-	// graphQL and remoteURL are replaced by tests that fake GitHub.
-	graphQL   = gh.GraphQL
-	remoteURL = func(slug string) string { return "https://github.com/" + slug + ".git" }
 )
 
 // credentialHelper lets the fetch alone use the gh login, for a private
@@ -78,13 +72,12 @@ func checkSlug(slug string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// Root is where reviews are kept: pr-review under $XDG_CACHE_HOME, or under
-// ~/.cache.
-func Root() string {
-	base := os.Getenv("XDG_CACHE_HOME")
+// Root is where reviews are kept: pr-review under e's $XDG_CACHE_HOME, or
+// under its ~/.cache.
+func Root(e env.Env) string {
+	base := e.Get("XDG_CACHE_HOME")
 	if !filepath.IsAbs(base) {
-		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".cache")
+		base = filepath.Join(e.Get("HOME"), ".cache")
 	}
 	return filepath.Join(base, "pr-review")
 }
@@ -117,7 +110,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 			}
 		}
 	}
-	err = graphQL(`query($owner: String!, $name: String!, $number: Int!) {
+	err = seamsOf(ctx).graphQL(ctx, `query($owner: String!, $name: String!, $number: Int!) {
 		viewer { login }
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) {
 			url title body headRefOid baseRefName author { login }
@@ -140,7 +133,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 	if pr.Issues == nil {
 		pr.Issues = []Issue{}
 	}
-	top := filepath.Join(Root(), owner, repo, strconv.Itoa(number))
+	top := filepath.Join(Root(env.From(ctx)), owner, repo, strconv.Itoa(number))
 	pr.Clone, pr.Refs = filepath.Join(top, "clone"), "refs/pr-review"
 	if home != "" {
 		pr.Clone, pr.Refs, pr.Home = home, fmt.Sprintf("refs/pr-review/%d", number), true
@@ -158,7 +151,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 		return nil, fmt.Errorf("GitHub gave %q as the base branch of %s#%d", pr.BaseRef, slug, number)
 	}
 	_, err = gitOut(ctx, pr.Clone, credentialHelper, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
-		"--no-write-fetch-head", remoteURL(pr.Repo),
+		"--no-write-fetch-head", seamsOf(ctx).remoteURL(pr.Repo),
 		fmt.Sprintf("+refs/pull/%d/head:%s/head", number, pr.Refs),
 		"+refs/heads/"+pr.BaseRef+":"+pr.Refs+"/base")
 	if err != nil {

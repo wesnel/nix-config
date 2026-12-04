@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -100,13 +101,13 @@ func FormatNext(steps []NextStep) string {
 // (operatorFormatSigned), which open proves before it opens. A branch
 // GitHub lacks is opened unsigned.
 // Policy refusals become the branch's Blocked step rather than an error.
-func Next(branches []string) ([]NextStep, error) {
-	repo, err := repository()
+func Next(ctx context.Context, branches []string) ([]NextStep, error) {
+	repo, err := repository(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if len(branches) == 0 {
-		b, err := currentBranch()
+		b, err := currentBranch(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -114,7 +115,7 @@ func Next(branches []string) ([]NextStep, error) {
 	}
 	var steps []NextStep
 	for _, b := range branches {
-		step, err := next(repo, b)
+		step, err := next(ctx, repo, b)
 		var r Refusal
 		if errors.As(err, &r) {
 			step, err = Blocked{Kind: "blocked", Branch: b, Why: r.Error()}, nil
@@ -128,26 +129,26 @@ func Next(branches []string) ([]NextStep, error) {
 }
 
 // next is branch's step, or the refusal that blocks it.
-func next(repo *Repo, branch string) (NextStep, error) {
-	tip, err := git.Run("rev-parse", "--verify", "-q", "refs/heads/"+branch)
+func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
+	tip, err := git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/heads/"+branch)
 	if err != nil {
 		return nil, refuse("no local branch %s; name a branch that `git branch --list` shows", branch)
 	}
-	base, err := signpass.DefaultBase(branch)
+	base, err := signpass.DefaultBase(ctx, branch)
 	if err != nil {
 		return nil, err
 	}
-	n, err := git.Run("rev-list", "--count", base+".."+tip)
+	n, err := git.In(ctx).Run("rev-list", "--count", base+".."+tip)
 	if err != nil {
 		return nil, err
 	}
 	empty := n == "0"
-	start, _, err := signpass.RangeStart(base, tip)
+	start, _, err := signpass.RangeStart(ctx, base, tip)
 	if err != nil {
 		return nil, err
 	}
 	unsigned := start != ""
-	view, err := viewRemote(repo, branch, repo.Default)
+	view, err := viewRemote(ctx, repo, branch, repo.Default)
 	if err != nil {
 		return nil, err
 	}
@@ -166,17 +167,17 @@ func next(repo *Repo, branch string) (NextStep, error) {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
 	if onGitHub == "" || onGitHub == tip && pr == 0 {
-		return nextOpen(repo, view, branch)
+		return nextOpen(ctx, repo, view, branch)
 	}
 
-	dest, err := nextDestination(branch, onGitHub, tip)
+	dest, err := nextDestination(ctx, branch, onGitHub, tip)
 	if err != nil {
 		return nil, err
 	}
 	if empty {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
-	top, err := git.Toplevel()
+	top, err := git.In(ctx).Toplevel()
 	if err != nil {
 		return nil, err
 	}
@@ -192,9 +193,9 @@ func next(repo *Repo, branch string) (NextStep, error) {
 	}
 }
 
-func nextDestination(branch, onGitHub, tip string) (signpass.Destination, error) {
+func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpass.Destination, error) {
 	retry := "run `agent-pr publication-status` again"
-	dest, err := signpass.DestinationOf(branch, retry)
+	dest, err := signpass.DestinationOf(ctx, branch, retry)
 	if err != nil {
 		return dest, err
 	}
@@ -202,7 +203,7 @@ func nextDestination(branch, onGitHub, tip string) (signpass.Destination, error)
 		return dest, refuse("%s/%s is at %.12s here but GitHub has %s at %.12s; run `git fetch %s %s`, then %s",
 			dest.Remote, branch, dest.Tracking, branch, onGitHub, shellQuote(dest.Remote), shellQuote(branch), retry)
 	}
-	if onGitHub != tip && !git.OK("merge-base", "--is-ancestor", onGitHub, tip) {
+	if onGitHub != tip && !git.In(ctx).OK("merge-base", "--is-ancestor", onGitHub, tip) {
 		return dest, refuse("GitHub's %s, at %.12s, has history the local branch does not contain; fetch with "+
 			"`git fetch %s %s`, then reconcile the histories by hand and %s", branch, onGitHub,
 			shellQuote(dest.Remote), shellQuote(branch), retry)
@@ -210,8 +211,8 @@ func nextDestination(branch, onGitHub, tip string) (signpass.Destination, error)
 	return dest, nil
 }
 
-func nextOpen(repo *Repo, view *remoteView, branch string) (NextStep, error) {
-	o, err := planOpen(repo, view, branch, repo.Default, operatorFormatSigned)
+func nextOpen(ctx context.Context, repo *Repo, view *remoteView, branch string) (NextStep, error) {
+	o, err := planOpen(ctx, repo, view, branch, repo.Default, operatorFormatSigned)
 	if err != nil {
 		return nil, err
 	}

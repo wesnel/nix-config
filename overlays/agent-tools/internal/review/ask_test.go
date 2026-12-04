@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -14,11 +15,11 @@ import (
 )
 
 // askCodex runs `agent-review ask` with args, and returns its exit
-// status, its answer and stderr.
-func askCodex(t *testing.T, args ...string) (int, map[string]any, string) {
+// status, its answer and stderr, in f's Env.
+func (f *fixture) askCodex(t *testing.T, args ...string) (int, map[string]any, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := Main(t.Context(), append([]string{"ask"}, args...), strings.NewReader(""), &stdout, &stderr)
+	code := Main(f.ctx(t), append([]string{"ask"}, args...), strings.NewReader(""), &stdout, &stderr)
 	var out map[string]any
 	if stdout.Len() > 0 {
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
@@ -42,10 +43,12 @@ func askFixture(t *testing.T, withCodex bool) *fixture {
 // Codex answers a design question from the files named and nothing else,
 // confined as a review is, and leaves nothing behind.
 func TestAsk(t *testing.T) {
+	t.Parallel()
 	t.Run("answers from the named files alone", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, true)
-		t.Setenv("FAKE_CODEX", "answer")
-		code, out, stderr := askCodex(t, "--model", "fake-model", "--question", ".git/question.md", "code.txt", "docs/design.md")
+		f.setenv("FAKE_CODEX", "answer")
+		code, out, stderr := f.askCodex(t, "--model", "fake-model", "--question", ".git/question.md", "code.txt", "docs/design.md")
 		if code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
@@ -75,9 +78,10 @@ func TestAsk(t *testing.T) {
 
 	// A Claude type answers in the same copies, headless.
 	t.Run("a Claude reviewer", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, true)
 		f.claudeSays(t, "security-reviewer", claudeResult(map[string]any{"answer": "Keep it in the flag set.", "unverified": []string{}}, "done"))
-		code, out, stderr := askCodex(t, "--reviewer", "security", "--question", ".git/question.md", "code.txt")
+		code, out, stderr := f.askCodex(t, "--reviewer", "security", "--question", ".git/question.md", "code.txt")
 		if code != 0 || out["answer"] != "Keep it in the flag set." || out["reviewer"] != "security" {
 			t.Fatalf("exit %d, %v\n%s", code, out, stderr)
 		}
@@ -91,11 +95,12 @@ func TestAsk(t *testing.T) {
 	// swapped afterwards for a link to a file elsewhere sends nothing from
 	// elsewhere.
 	t.Run("a file swapped for a link after the check", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, true)
-		t.Setenv("FAKE_CODEX", "answer")
-		t.Setenv("FAKE_CODEX_COPY", "code.txt")
+		f.setenv("FAKE_CODEX", "answer")
+		f.setenv("FAKE_CODEX_COPY", "code.txt")
 		top := run(t, f.repo, "git", "rev-parse", "--show-toplevel")
-		files, err := named(top, []string{"code.txt"})
+		files, err := named(f.env, top, []string{"code.txt"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +110,7 @@ func TestAsk(t *testing.T) {
 		if err := os.Symlink(secret, filepath.Join(f.repo, "code.txt")); err != nil {
 			t.Fatal(err)
 		}
-		askIn(t.Context(), top, "Which way?", files, "codex", reviewerTypes["codex"], "", time.Minute, io.Discard)
+		askIn(f.ctx(t), top, "Which way?", files, "codex", reviewerTypes["codex"], "", time.Minute, io.Discard)
 		if sent, _ := os.ReadFile(filepath.Join(f.log, "copy")); strings.Contains(string(sent), "hunter2") {
 			t.Errorf("Codex was sent the file the link leads to: %q", sent)
 		}
@@ -113,8 +118,9 @@ func TestAsk(t *testing.T) {
 	})
 
 	t.Run("Codex unavailable", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, false)
-		code, _, stderr := askCodex(t, "--question", ".git/question.md", "code.txt")
+		code, _, stderr := f.askCodex(t, "--question", ".git/question.md", "code.txt")
 		reason := strings.TrimPrefix(strings.TrimSpace(stderr), "agent-review:")
 		if code != 4 || !strings.Contains(reason, "sub-agent") || !refusal.SaysInstead(reason) {
 			t.Errorf("exit %d, %q", code, stderr)
@@ -125,13 +131,14 @@ func TestAsk(t *testing.T) {
 	// Known secret shapes are taken out of the question and of each file
 	// copied for Codex.
 	t.Run("redacted", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, true)
-		t.Setenv("FAKE_CODEX", "answer")
-		t.Setenv("FAKE_CODEX_COPY", "docs/design.md")
+		f.setenv("FAKE_CODEX", "answer")
+		f.setenv("FAKE_CODEX_COPY", "docs/design.md")
 		token := "ghp_" + strings.Repeat("c", 36)
 		os.WriteFile(filepath.Join(f.repo, ".git", "question.md"), []byte("Is "+token+" safe here?\n"), 0o644)
 		os.WriteFile(filepath.Join(f.repo, "docs", "design.md"), []byte("The token is "+token+".\n"), 0o644)
-		if code, _, stderr := askCodex(t, "--question", ".git/question.md", "docs/design.md"); code != 0 {
+		if code, _, stderr := f.askCodex(t, "--question", ".git/question.md", "docs/design.md"); code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
 		for _, sent := range []string{"prompt", "copy"} {
@@ -147,6 +154,7 @@ func TestAsk(t *testing.T) {
 	// so it comes from the repository or the scratch area, read where its
 	// symlinks lead, and never from a credential.
 	t.Run("question files", func(t *testing.T) {
+		t.Parallel()
 		for _, c := range []struct {
 			name string
 			// place makes the question file and returns the path to pass;
@@ -202,19 +210,18 @@ func TestAsk(t *testing.T) {
 			}, false},
 		} {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
 				f := askFixture(t, true)
-				t.Setenv("FAKE_CODEX", "answer")
+				f.setenv("FAKE_CODEX", "answer")
 				scratch, _ := filepath.EvalSymlinks(t.TempDir())
 				secrets := filepath.Join(scratch, "secrets")
 				os.MkdirAll(secrets, 0o700)
-				old := scratchRoots
-				scratchRoots = func() []string { return []string{scratch} }
-				t.Cleanup(func() { scratchRoots = old })
+				f.seams.scratchRoots = func(context.Context) []string { return []string{scratch} }
 				config := filepath.Join(t.TempDir(), "config.json")
 				data, _ := json.Marshal(map[string]any{"guard": map[string]any{"credentialPaths": []string{secrets}}})
 				os.WriteFile(config, data, 0o600)
-				t.Setenv("AGENT_TOOLS_CONFIG", config)
-				code, _, stderr := askCodex(t, "--question", c.place(t, f, scratch, secrets), "code.txt")
+				f.setenv("AGENT_TOOLS_CONFIG", config)
+				code, _, stderr := f.askCodex(t, "--question", c.place(t, f, scratch, secrets), "code.txt")
 				_, ran := os.Stat(filepath.Join(f.log, "prompt"))
 				if c.ok && code != 0 {
 					t.Errorf("exit %d\n%s", code, stderr)
@@ -231,14 +238,15 @@ func TestAsk(t *testing.T) {
 	})
 
 	t.Run("refused/a hard link to a file elsewhere", func(t *testing.T) {
+		t.Parallel()
 		f := askFixture(t, true)
-		t.Setenv("FAKE_CODEX", "answer")
+		f.setenv("FAKE_CODEX", "answer")
 		secret := filepath.Join(t.TempDir(), "secret")
 		os.WriteFile(secret, []byte("hunter2\n"), 0o600)
 		if err := os.Link(secret, filepath.Join(f.repo, "linked.txt")); err != nil {
 			t.Fatal(err)
 		}
-		code, _, stderr := askCodex(t, "--question", ".git/question.md", "linked.txt")
+		code, _, stderr := f.askCodex(t, "--question", ".git/question.md", "linked.txt")
 		reason := strings.TrimPrefix(strings.TrimSpace(stderr), "agent-review:refused: ")
 		if code != 2 || !refusal.SaysInstead(reason) {
 			t.Errorf("exit %d, %q", code, stderr)
@@ -257,9 +265,10 @@ func TestAsk(t *testing.T) {
 		"a directory":                   {"--question", ".git/question.md", "docs"},
 	} {
 		t.Run("refused/"+name, func(t *testing.T) {
+			t.Parallel()
 			f := askFixture(t, true)
-			t.Setenv("FAKE_CODEX", "answer")
-			code, _, stderr := askCodex(t, args...)
+			f.setenv("FAKE_CODEX", "answer")
+			code, _, stderr := f.askCodex(t, args...)
 			reason := strings.TrimPrefix(strings.TrimSpace(stderr), "agent-review:refused: ")
 			if code != 2 || !refusal.SaysInstead(reason) {
 				t.Errorf("%v: exit %d, %q", args, code, stderr)
@@ -286,10 +295,11 @@ func TestAsk(t *testing.T) {
 		},
 	} {
 		t.Run("refused/"+name, func(t *testing.T) {
+			t.Parallel()
 			f := askFixture(t, true)
-			t.Setenv("FAKE_CODEX", "answer")
+			f.setenv("FAKE_CODEX", "answer")
 			arg := place(t, f)
-			code, _, stderr := askCodex(t, "--question", ".git/question.md", arg)
+			code, _, stderr := f.askCodex(t, "--question", ".git/question.md", arg)
 			reason := strings.TrimPrefix(strings.TrimSpace(stderr), "agent-review:refused: ")
 			if code != 2 || !strings.Contains(reason, "outside the repository") || !refusal.SaysInstead(reason) {
 				t.Errorf("%s: exit %d, %q", arg, code, stderr)

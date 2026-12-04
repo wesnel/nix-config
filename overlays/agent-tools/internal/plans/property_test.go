@@ -67,6 +67,7 @@ func expectList(t *testing.T, what string, got []string, want ...string) {
 // is logged with the whole new value, and status reports a value its log
 // does not give it.
 func TestProperties(t *testing.T) {
+	t.Parallel()
 	t.Run("logged from the start", func(t *testing.T) {
 		p := newPlan(t, testConfig(t), "x")
 		expectList(t, "logged", propertyEvents(t, p), p.Name+" WORKTREES = /w/loop", p.Name+" BRANCHES = main..loop")
@@ -123,7 +124,7 @@ func TestProperties(t *testing.T) {
 	// A plan whose log has never recorded a property is not compared.
 	t.Run("never logged", func(t *testing.T) {
 		c := testConfig(t)
-		made, err := c.New(NewOptions{Title: "Old", Slug: "old"}, day)
+		made, err := c.New(t.Context(), NewOptions{Title: "Old", Slug: "old"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,6 +146,7 @@ func TestProperties(t *testing.T) {
 // plan back out of its WORKTREES, BRANCHES or PULL_REQUESTS, and logs the
 // new value with why, so status still finds the file and the log agree.
 func TestRemoveFromProperty(t *testing.T) {
+	t.Parallel()
 	// summaries are the summaries of p's property events about item.
 	summaries := func(t *testing.T, p Plan, item string) []string {
 		t.Helper()
@@ -211,7 +213,7 @@ func TestRemoveFromProperty(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		addItems(t, p.file(""), "** Distribution", "P1")
-		if _, err := c.New(NewOptions{Title: "Part", Parent: p.file(""), Part: "P1", Branches: []string{"loop..flag", "main..other"}}, day); err != nil {
+		if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1", Branches: []string{"loop..flag", "main..other"}}, day); err != nil {
 			t.Fatal(err)
 		}
 		if err := p.RemoveFromProperty("P1", "BRANCHES", "main..other", "It is plan y's work.", day); err != nil {

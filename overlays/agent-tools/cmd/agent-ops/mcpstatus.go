@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/mcpproxy"
 )
 
@@ -25,7 +26,7 @@ var (
 // output, for the agent and the operator alike; it prints nothing when every server is connected. A
 // failure to probe is itself a finding, so it always exits 0 once its
 // arguments are right: a SessionStart hook's failure would only hide it.
-func mcpStatus(args []string, stdout, stderr io.Writer) int {
+func mcpStatus(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	hook := false
 	switch {
 	case len(args) == 0:
@@ -35,9 +36,9 @@ func mcpStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "agent-ops: mcp-status takes only --hook; see agent-ops --help")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	findings := mcpproxy.Probe(ctx, &http.Client{Timeout: requestTimeout}, mcpproxy.Load())
+	findings := mcpproxy.Probe(ctx, &http.Client{Timeout: requestTimeout}, mcpproxy.Load(env.From(ctx)))
 	if len(findings) == 0 {
 		return 0
 	}

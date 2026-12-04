@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
@@ -31,6 +33,8 @@ type fakeRefs struct {
 	calls [][]string
 	// failCall, when not 0, is the updateRefs call that fails.
 	failCall int
+	// ctx carries the Env Push runs in, in no loop mode.
+	ctx context.Context
 }
 
 func (f *fakeRefs) git(stdin string, args ...string) (string, error) {
@@ -45,7 +49,7 @@ func (f *fakeRefs) git(stdin string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func (f *fakeRefs) graphQL(query string, vars map[string]any, out any) error {
+func (f *fakeRefs) graphQL(_ context.Context, query string, vars map[string]any, out any) error {
 	var data any
 	switch {
 	case strings.Contains(query, "viewer { login }"):
@@ -90,7 +94,7 @@ func (f *fakeRefs) graphQL(query string, vars map[string]any, out any) error {
 	return json.Unmarshal(encoded, out)
 }
 
-func (f *fakeRefs) rest(method, path string, body, out any) error {
+func (f *fakeRefs) rest(_ context.Context, method, path string, body, out any) error {
 	kind, ok := strings.CutPrefix(path, "repos/o/r/git/")
 	if method != "POST" || !ok {
 		return errors.New("unexpected call: " + method + " " + path)
@@ -142,9 +146,6 @@ func (f *fakeRefs) rest(method, path string, body, out any) error {
 // returns the fake and the checkout, and upper's head on GitHub.
 func pushStack(t *testing.T) (*fakeRefs, string, string) {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv(ModeEnv, "")
 	dir, bare := t.TempDir(), filepath.Join(t.TempDir(), "github.git")
 	write := func(name, content string) { os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644) }
 	gitIn(t, dir, "init", "-q", "-b", "main")
@@ -165,7 +166,6 @@ func pushStack(t *testing.T) (*fakeRefs, string, string) {
 	for _, b := range []string{"main", "lower", "upper"} {
 		gitIn(t, dir, "update-ref", "refs/remotes/origin/"+b, b)
 	}
-	useDir(t, dir)
 
 	oldLower, oldUpper := gitIn(t, dir, "rev-parse", "lower"), gitIn(t, dir, "rev-parse", "upper")
 	gitIn(t, dir, "switch", "-q", "lower")
@@ -175,9 +175,7 @@ func pushStack(t *testing.T) (*fakeRefs, string, string) {
 
 	f := &fakeRefs{bare: bare, prs: map[string]int{"lower": 1, "upper": 2},
 		bases: map[string]string{"lower": "main", "upper": "lower"}, drafts: map[string]bool{}, authors: map[string]string{}}
-	oldGraphQL, oldREST := graphQL, objectsREST
-	graphQL, objectsREST = f.graphQL, f.rest
-	t.Cleanup(func() { graphQL, objectsREST = oldGraphQL, oldREST })
+	f.ctx = withOutside(inRepo(t, dir, ModeEnv+"="), outside{graphQL: f.graphQL, objectsREST: f.rest})
 	return f, dir, oldUpper
 }
 
@@ -185,14 +183,16 @@ func pushStack(t *testing.T) (*fakeRefs, string, string) {
 // each, bottom up, as separate pushes would, so GitHub starts each pull
 // request's workflows once, and only from the heads it expects.
 func TestPush(t *testing.T) {
+	t.Parallel()
 	onGitHub := func(t *testing.T, f *fakeRefs, dir, b string) bool {
 		t.Helper()
 		return gitIn(t, f.bare, "rev-parse", b) == gitIn(t, dir, "rev-parse", b)
 	}
 
 	t.Run("one ref per call, bottom up", func(t *testing.T) {
+		t.Parallel()
 		f, dir, oldUpper := pushStack(t)
-		if _, err := Push([]string{"upper", "lower"}, map[string]string{"upper": oldUpper}, false); err != nil {
+		if _, err := Push(f.ctx, []string{"upper", "lower"}, map[string]string{"upper": oldUpper}, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprint(f.calls); got != "[[refs/heads/lower] [refs/heads/upper]]" {
@@ -209,9 +209,10 @@ func TestPush(t *testing.T) {
 	})
 
 	t.Run("HEAD's branch alone by default", func(t *testing.T) {
+		t.Parallel()
 		f, dir, _ := pushStack(t)
 		gitIn(t, dir, "switch", "-q", "lower")
-		if _, err := Push(nil, nil, false); err != nil {
+		if _, err := Push(f.ctx, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprint(f.calls); got != "[[refs/heads/lower]]" {
@@ -223,10 +224,11 @@ func TestPush(t *testing.T) {
 	// tracking refs moved, so the next push carries on from the branch that
 	// failed.
 	t.Run("failure partway", func(t *testing.T) {
+		t.Parallel()
 		f, dir, oldUpper := pushStack(t)
 		f.failCall = 2
 		leases := map[string]string{"upper": oldUpper}
-		if _, err := Push([]string{"lower", "upper"}, leases, false); err == nil {
+		if _, err := Push(f.ctx, []string{"lower", "upper"}, leases, false); err == nil {
 			t.Fatal("a failed updateRefs call reported no error")
 		}
 		if !onGitHub(t, f, dir, "lower") {
@@ -236,7 +238,7 @@ func TestPush(t *testing.T) {
 			t.Errorf("GitHub has upper at %s, want it unmoved at %s", got, oldUpper)
 		}
 		f.failCall, f.calls = 0, nil
-		if _, err := Push([]string{"lower", "upper"}, leases, false); err != nil {
+		if _, err := Push(f.ctx, []string{"lower", "upper"}, leases, false); err != nil {
 			t.Fatalf("pushing again after a failure: %v", err)
 		}
 		if got := fmt.Sprint(f.calls); got != "[[refs/heads/upper]]" || !onGitHub(t, f, dir, "upper") {
@@ -245,14 +247,15 @@ func TestPush(t *testing.T) {
 	})
 
 	t.Run("a rebased branch needs a lease", func(t *testing.T) {
+		t.Parallel()
 		f, dir, oldUpper := pushStack(t)
-		if _, err := Push([]string{"lower", "upper"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease upper=") {
+		if _, err := Push(f.ctx, []string{"lower", "upper"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease upper=") {
 			t.Errorf("a rebased branch without a lease: %v", err)
 		}
 		if len(f.calls) != 0 {
 			t.Errorf("pushed: %v", f.calls)
 		}
-		if _, err := Push([]string{"upper"}, map[string]string{"upper": oldUpper}, false); err != nil || !onGitHub(t, f, dir, "upper") {
+		if _, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpper}, false); err != nil || !onGitHub(t, f, dir, "upper") {
 			t.Errorf("with a lease: %v", err)
 		}
 	})
@@ -260,24 +263,26 @@ func TestPush(t *testing.T) {
 	// Someone pushed to GitHub since the last fetch: nothing moves, with a
 	// lease or without.
 	t.Run("the remote moved", func(t *testing.T) {
+		t.Parallel()
 		f, dir, oldUpper := pushStack(t)
 		gitIn(t, dir, "push", "-q", f.bare, "lower:refs/heads/other")
 		gitIn(t, f.bare, "update-ref", "refs/heads/upper", "refs/heads/other")
-		_, err := Push([]string{"upper"}, map[string]string{"upper": oldUpper}, false)
+		_, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpper}, false)
 		if !refusedWell(err) || !strings.Contains(err.Error(), "someone else pushed") || len(f.calls) != 0 {
 			t.Errorf("a moved remote: %v, %v", err, f.calls)
 		}
 	})
 
 	t.Run("a plain commit on a ready PR", func(t *testing.T) {
+		t.Parallel()
 		f, dir, _ := pushStack(t)
 		gitIn(t, dir, "switch", "-q", "lower")
 		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add more")
-		if _, err := Push([]string{"lower"}, nil, false); !refusedWell(err) || len(f.calls) != 0 {
+		if _, err := Push(f.ctx, []string{"lower"}, nil, false); !refusedWell(err) || len(f.calls) != 0 {
 			t.Errorf("a plain commit on a ready PR: %v, %v", err, f.calls)
 		}
 		f.drafts["lower"] = true
-		if _, err := Push([]string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
+		if _, err := Push(f.ctx, []string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
 			t.Errorf("a plain commit on a draft: %v", err)
 		}
 	})
@@ -285,6 +290,7 @@ func TestPush(t *testing.T) {
 	// git lists a tree, run in a subdirectory, as only the entries under
 	// that directory, unless told to list it whole.
 	t.Run("run from a subdirectory", func(t *testing.T) {
+		t.Parallel()
 		f, dir, _ := pushStack(t)
 		f.drafts["lower"] = true
 		gitIn(t, dir, "switch", "-q", "lower")
@@ -293,8 +299,7 @@ func TestPush(t *testing.T) {
 		os.WriteFile(filepath.Join(sub, "x"), []byte("x\n"), 0o644)
 		gitIn(t, dir, "add", "d")
 		gitIn(t, dir, "commit", "-qm", "Add d/e/x")
-		useDir(t, filepath.Join(dir, "d"))
-		if _, err := Push([]string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
+		if _, err := Push(git.At(f.ctx, filepath.Join(dir, "d")), []string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
 			t.Errorf("pushing from a subdirectory: %v", err)
 		}
 	})
@@ -304,16 +309,17 @@ func TestPush(t *testing.T) {
 	// Whitespace counts: an indent is a change in Python, YAML or a Makefile.
 	for name, content := range map[string]string{"content": "a rewritten\n", "whitespace alone": "    a\n"} {
 		t.Run("an amended own commit, with a lease/"+name, func(t *testing.T) {
+			t.Parallel()
 			f, dir, _ := pushStack(t)
 			gitIn(t, dir, "switch", "-q", "lower")
 			gitIn(t, dir, "reset", "-q", "--hard", "refs/remotes/origin/lower")
 			old := gitIn(t, dir, "rev-parse", "lower")
 			os.WriteFile(filepath.Join(dir, "a"), []byte(content), 0o644)
 			gitIn(t, dir, "commit", "-qa", "--amend", "--no-edit")
-			if _, err := Push([]string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease lower=") {
+			if _, err := Push(f.ctx, []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease lower=") {
 				t.Errorf("without a lease: %v", err)
 			}
-			_, err := Push([]string{"lower"}, map[string]string{"lower": old}, false)
+			_, err := Push(f.ctx, []string{"lower"}, map[string]string{"lower": old}, false)
 			if !refusedWell(err) || !strings.Contains(err.Error(), "--fixup=<commit>") || len(f.calls) != 0 {
 				t.Errorf("an amended own commit on a ready PR: %v, %v", err, f.calls)
 			}
@@ -329,22 +335,23 @@ func TestPush(t *testing.T) {
 		"a branch with none": func(f *fakeRefs) { delete(f.prs, "lower") },
 	} {
 		t.Run("refused/"+name, func(t *testing.T) {
+			t.Parallel()
 			f, _, _ := pushStack(t)
 			edit(f)
 			branch := "lower"
 			if name == "a default branch" {
 				branch = "main"
 			}
-			if _, err := Push([]string{branch}, nil, false); !refused(err) || len(f.calls) != 0 {
+			if _, err := Push(f.ctx, []string{branch}, nil, false); !refused(err) || len(f.calls) != 0 {
 				t.Errorf("%s: %v, %v", name, err, f.calls)
 			}
 		})
 	}
 
 	t.Run("people mode", func(t *testing.T) {
+		t.Parallel()
 		f, _, _ := pushStack(t)
-		t.Setenv(ModeEnv, "people")
-		if _, err := Push([]string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "git sign-pass --push") || len(f.calls) != 0 {
+		if _, err := Push(withEnv(f.ctx, ModeEnv+"=people"), []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "git sign-pass --push") || len(f.calls) != 0 {
 			t.Errorf("people mode: %v", err)
 		}
 	})
@@ -353,8 +360,7 @@ func TestPush(t *testing.T) {
 // checkPatches compares a merge by its resolution, and an empty change
 // matches only the same commit.
 func TestCheckPatches(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(content string) { os.WriteFile(filepath.Join(dir, "f"), []byte(content), 0o644) }
 	gitIn(t, dir, "init", "-q", "-b", "main")
@@ -403,7 +409,7 @@ func TestCheckPatches(t *testing.T) {
 	gitIn(t, dir, "update-index", "--cacheinfo", "160000,"+merged+",mod")
 	gitIn(t, dir, "commit", "-q", "--amend", "--no-edit")
 	repointed := gitIn(t, dir, "rev-parse", "HEAD")
-	useDir(t, dir)
+	ctx := inRepo(t, dir)
 
 	for _, c := range []struct {
 		name        string
@@ -416,13 +422,12 @@ func TestCheckPatches(t *testing.T) {
 		{"an empty commit remade", empty, reempty, true},
 		{"an ignored submodule re-pointed", pointed, repointed, true},
 	} {
-		err := checkPatches("pr", base, c.before, base, c.now)
+		err := checkPatches(ctx, "pr", base, c.before, base, c.now)
 		if c.refuse != (err != nil) || err != nil && !refusedWell(err) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 	}
-	useDir(t, filepath.Join(dir, "sub"))
-	if err := checkPatches("rel", base, relative, base, rerelative); !refusedWell(err) {
+	if err := checkPatches(inRepo(t, filepath.Join(dir, "sub")), "rel", base, relative, base, rerelative); !refusedWell(err) {
 		t.Errorf("a change outside the directory, with diff.relative: %v", err)
 	}
 }

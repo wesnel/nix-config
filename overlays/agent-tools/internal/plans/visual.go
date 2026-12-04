@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/diagram"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -52,7 +54,7 @@ type KeptDiagram struct {
 // ReadDiagram reads diagram id from the review record of given, a range
 // BASE..TIP resolved in the worktree top, as record.FindRange finds it:
 // the record agent-review keeps and agent-review show prints.
-func ReadDiagram(top, given, id string) (KeptDiagram, error) {
+func ReadDiagram(ctx context.Context, top, given, id string) (KeptDiagram, error) {
 	if !diagramID.MatchString(id) {
 		return KeptDiagram{}, refusal.New("%q is not a diagram ID. Pass one `agent-review show %s` lists, as `--diagram D1`", id, given)
 	}
@@ -63,18 +65,18 @@ func ReadDiagram(top, given, id string) (KeptDiagram, error) {
 	// origin's GitHub name, where it has one, also finds a record kept
 	// under OWNER/NAME.
 	var owner, repo string
-	if origin, err := git.Run("-C", top, "remote", "get-url", "origin"); err == nil {
+	if origin, err := git.In(ctx).Run("-C", top, "remote", "get-url", "origin"); err == nil {
 		owner, repo, _ = strings.Cut(gh.Slug(origin), "/")
 	}
 	shas := make([]string, 2)
 	var err error
 	for i, rev := range []string{base, tip} {
-		if shas[i], err = git.Run("-C", top, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}"); err != nil {
+		if shas[i], err = git.In(ctx).Run("-C", top, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}"); err != nil {
 			return KeptDiagram{}, refusal.New("%s names no commit in %s. Pass the range the review drew the diagram for, as `--range main..HEAD`", rev, top)
 		}
 	}
 	span := shas[0] + ".." + shas[1]
-	path, err := record.FindRange(owner, repo, shas[0], shas[1])
+	path, err := record.FindRange(env.From(ctx), owner, repo, shas[0], shas[1])
 	if err != nil {
 		return KeptDiagram{}, err
 	}

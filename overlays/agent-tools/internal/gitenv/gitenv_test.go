@@ -1,7 +1,11 @@
 package gitenv
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // git runs git in dir with the test process's environment, as a package's own
@@ -118,24 +124,128 @@ func TestIsolate(t *testing.T) {
 			t.Errorf("GIT_CONFIGURED = %q, want it kept", got)
 		}
 	})
+}
 
-	// Packages must be isolated by their own TestMain, not by setup helpers
-	// that remember to be careful.
-	t.Run("in each package's TestMain", func(t *testing.T) {
-		if testing.Short() {
-			t.Skip("runs other packages' tests")
+// noTestMain names the packages whose tests run no git, and so need no
+// TestMain. A package that gains one that isolates must leave this list.
+var noTestMain = map[string]bool{
+	"internal/env":       true,
+	"internal/goproxy":   true,
+	"internal/hostpaths": true,
+}
+
+// Packages must be isolated by their own TestMain, not by setup helpers
+// that remember to be careful: every package of the module with tests has a
+// TestMain that calls Isolate before m.Run. TestIsolate shows what Isolate
+// keeps out of the caller's repository; this reads the source alone.
+func TestEveryTestMainIsolates(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tested := map[string]bool{}   // package directory: has test files
+	isolated := map[string]bool{} // package directory: its TestMain isolates
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		snapshot := decoy(t)
-		before := snapshot()
-		cmd := exec.Command("go", "test", "-count=1", "../git", "../repos", "../pushguard")
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Logf("go test: %v\n%s", err, out)
+		if d.IsDir() && path != root && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".")) {
+			return filepath.SkipDir
 		}
-		if after := snapshot(); after != before {
-			t.Errorf("the caller's repository changed:\n--- before\n%s\n--- after\n%s", before, after)
+		if d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+			return nil
 		}
+		dir, _ := filepath.Rel(root, filepath.Dir(path))
+		tested[dir] = true
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "TestMain" && isolatesFirst(fn) {
+				isolated[dir] = true
+			}
+		}
+		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tested["internal/gitenv"] {
+		t.Fatalf("found no tests under %s: %v", root, tested)
+	}
+	for dir := range tested {
+		switch {
+		case noTestMain[dir] && isolated[dir]:
+			t.Errorf("%s isolates in its TestMain: remove it from noTestMain", dir)
+		case !noTestMain[dir] && !isolated[dir]:
+			t.Errorf("%s has no TestMain that calls gitenv.Isolate() before m.Run()", dir)
+		}
+	}
+}
+
+// isolatesFirst reports whether the TestMain fn calls Isolate, as
+// gitenv.Isolate or in this package, before it calls Run on its argument.
+// A call deferred or started in a goroutine runs later than it is written,
+// so it does not count.
+func isolatesFirst(fn *ast.FuncDecl) bool {
+	params := fn.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) != 1 {
+		return false
+	}
+	m := params[0].Names[0].Name
+	var isolate, run token.Pos
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.DeferStmt, *ast.GoStmt:
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch f := call.Fun.(type) {
+		case *ast.Ident:
+			if f.Name == "Isolate" && !isolate.IsValid() {
+				isolate = call.Pos()
+			}
+		case *ast.SelectorExpr:
+			x, _ := f.X.(*ast.Ident)
+			switch {
+			case x != nil && x.Name == "gitenv" && f.Sel.Name == "Isolate" && !isolate.IsValid():
+				isolate = call.Pos()
+			case x != nil && x.Name == m && f.Sel.Name == "Run" && !run.IsValid():
+				run = call.Pos()
+			}
+		}
+		return true
+	})
+	return isolate.IsValid() && run.IsValid() && isolate < run
+}
+
+// A TestMain isolates first only where Isolate runs before m.Run: a
+// deferred or concurrent Isolate written above m.Run runs after it, or
+// beside it.
+func TestIsolatesFirst(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]bool{
+		"gitenv.Isolate(); os.Exit(m.Run())":       true,
+		"Isolate(); os.Exit(m.Run())":              true,
+		"os.Exit(m.Run()); gitenv.Isolate()":       false,
+		"defer gitenv.Isolate(); os.Exit(m.Run())": false,
+		"go gitenv.Isolate(); os.Exit(m.Run())":    false,
+		"os.Exit(m.Run())":                         false,
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "main_test.go",
+			"package p\nfunc TestMain(m *testing.M) { "+body+" }\n", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := isolatesFirst(file.Decls[0].(*ast.FuncDecl)); got != want {
+			t.Errorf("%s: isolatesFirst = %v, want %v", body, got, want)
+		}
+	}
 }
 
 // After Isolate in TestMain, a request that escapes the test's own servers
@@ -170,7 +280,30 @@ func TestIsolateRefusesTheNetwork(t *testing.T) {
 	})
 }
 
+// TestWithNoConfig covers an Env that reads no git configuration but the
+// repository's, as SetNoConfig leaves this process's: the variables that
+// give configuration are gone, NoConfig is set, and the rest, its location
+// and directory too, is kept.
+func TestWithNoConfig(t *testing.T) {
+	t.Parallel()
+	before := env.New("/work", "GIT_DIR=/r/.git", "PATH=/bin", "GIT_CONFIG_GLOBAL=/home/u/.gitconfig", "GIT_CONFIG=/c",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/secret",
+		"GIT_CONFIG_PARAMETERS='core.pager'='x'", "GIT_CONFIGURED=kept", "GIT_CONFIG_NOSYSTEM=0")
+	got := WithNoConfig(before)
+	if s := strings.Join(got.Environ(), " "); s != "GIT_DIR=/r/.git PATH=/bin GIT_CONFIGURED=kept "+
+		"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1" {
+		t.Errorf("WithNoConfig: %s", s)
+	}
+	if got.Dir() != "/work" {
+		t.Errorf("WithNoConfig moved to %q", got.Dir())
+	}
+	if before.Get("GIT_CONFIG") != "/c" {
+		t.Error("WithNoConfig changed the Env it was given")
+	}
+}
+
 func TestWithout(t *testing.T) {
+	t.Parallel()
 	env := []string{"GIT_DIR=/r/.git", "PATH=/bin", "GIT_WORK_TREE=/r", "GIT_DIRECTORY=x", "GIT_CONFIG_GLOBAL=/dev/null"}
 	if got := strings.Join(Without(env), " "); got != "PATH=/bin GIT_DIRECTORY=x GIT_CONFIG_GLOBAL=/dev/null" {
 		t.Errorf("Without: %s", got)
@@ -181,6 +314,7 @@ func TestWithout(t *testing.T) {
 // configuration but the repository's: the caller's own global file, its
 // `git -c` pairs and its location are gone, and nothing else is.
 func TestWithoutConfig(t *testing.T) {
+	t.Parallel()
 	env := []string{"GIT_DIR=/r/.git", "PATH=/bin", "GIT_CONFIG_GLOBAL=/home/u/.gitconfig", "GIT_CONFIG=/c",
 		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=/secret",
 		"GIT_CONFIG_PARAMETERS='core.pager'='x'", "GIT_CONFIGURED=kept", "GIT_ATTR_NOSYSTEM=1"}

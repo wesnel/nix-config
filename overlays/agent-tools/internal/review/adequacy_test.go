@@ -35,16 +35,16 @@ type adequacyFixture struct {
 func setUpAdequacy(t *testing.T, verdict string) *adequacyFixture {
 	t.Helper()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
+	f.setenv("FAKE_CODEX", "none")
 	// Baked in, as the module's build bakes it, and named by the
 	// environment too, which a test may change.
 	configHome := t.TempDir()
-	hostpaths.Bake(t, configHome, t.TempDir())
+	f.env = f.env.Set(hostpaths.TestBaked(configHome, t.TempDir())...)
 	config := filepath.Join(configHome, "agent-tools", "config.json")
 	os.MkdirAll(filepath.Dir(config), 0o755)
 	os.WriteFile(config, must(json.Marshal(map[string]any{"plans": f.plans,
 		"delegate": map[string]any{"agents": "/store/review-agents.json", "settings": "/store/reviewer-settings.json"}})), 0o644)
-	t.Setenv("AGENT_TOOLS_CONFIG", config)
+	f.setenv("AGENT_TOOLS_CONFIG", config)
 	writeSettings(t, f, string(must(json.Marshal(map[string]any{"suites": adequacySuites}))))
 	// The test file the last commit adds to, so its tests start at line 2.
 	os.WriteFile(filepath.Join(f.repo, "code_test.txt"), []byte("x\n"), 0o644)
@@ -69,9 +69,8 @@ func (a *adequacyFixture) commitTest(t *testing.T, test string) {
 	// A new date, so that a commit made again is a new commit.
 	a.made++
 	date := fmt.Sprintf("2026-01-01T00:00:%02d", a.made)
-	t.Setenv("GIT_AUTHOR_DATE", date)
-	t.Setenv("GIT_COMMITTER_DATE", date)
-	run(t, a.repo, "git", "commit", "-q", "-m", "Test the code")
+	runWith(t, []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}, a.repo, "git", "commit", "-q", "-m",
+		"Test the code")
 	a.commit = run(t, a.repo, "git", "rev-parse", "HEAD")
 	a.tip = a.commit
 }
@@ -119,7 +118,7 @@ func (a *adequacyFixture) redCheck(t *testing.T) string {
 
 func (a *adequacyFixture) review(t *testing.T) (int, output, string) {
 	t.Helper()
-	return freshReview(t, "--plan", a.plan, "--red-check", a.redCheck(t), a.base+"..HEAD")
+	return a.freshReview(t, "--plan", a.plan, "--red-check", a.redCheck(t), a.base+"..HEAD")
 }
 
 // raised reviews the change and returns its one red-check finding.
@@ -194,7 +193,7 @@ func TestUntestedID(t *testing.T) {
 	run(t, f.repo, "git", "add", "code.txt", "code_test.txt")
 	run(t, f.repo, "git", "commit", "-q", "-m", "Test the code")
 	commit := run(t, f.repo, "git", "rev-parse", "HEAD")
-	r := &span{top: f.repo, base: f.base, tip: commit}
+	r := &span{top: f.repo, base: f.base, tip: commit, env: f.env}
 
 	txt := redcheck.Suite{Name: "txt", Test: "true", TestFiles: []string{"*_test.txt"}}
 	all := redcheck.Suite{Name: "all", Test: "true", TestFiles: []string{"*_test.*"}}
@@ -215,6 +214,7 @@ func TestUntestedID(t *testing.T) {
 }
 
 func TestTestAdequacy(t *testing.T) {
+	t.Parallel()
 	t.Run("Rust key excludes production", func(t *testing.T) {
 		f := setUp(t, true)
 		old := "fn value() -> i32 { 1 }\n#[cfg(test)] mod test {}\n"
@@ -227,7 +227,7 @@ func TestTestAdequacy(t *testing.T) {
 			write(t, filepath.Join(f.repo, "session.rs"), production+module)
 			run(t, f.repo, "git", "add", "session.rs")
 			run(t, f.repo, "git", "commit", "-q", "-m", "Change inline tests")
-			_, patch, err := testDiff(&span{top: f.repo}, redcheck.Suite{Name: "rust", InlineTestFiles: []string{"*.rs"}}, "HEAD")
+			_, patch, err := testDiff(&span{top: f.repo, env: f.env}, redcheck.Suite{Name: "rust", InlineTestFiles: []string{"*.rs"}}, "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,7 +268,7 @@ func TestTestAdequacy(t *testing.T) {
 		a.commit = run(t, a.repo, "git", "rev-parse", "HEAD")
 		a.tip = a.commit
 		file := a.redCheck(t)
-		code, out, stderr := freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
+		code, out, stderr := a.freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
 		finding := mechanical(t, code, out, stderr)
 		if finding["path"] != "session.rs" {
 			t.Fatalf("Rust finding path: %+v", finding)
@@ -280,7 +280,7 @@ func TestTestAdequacy(t *testing.T) {
 		}
 		result.Suites[0].InlineTestFiles = []string{"other.rs"}
 		write(t, file, string(must(json.Marshal(result))))
-		code, out, stderr = freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
+		code, out, stderr = a.freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
 		if code != 2 || !strings.Contains(stderr, "not this repository's") {
 			t.Fatalf("accepted mismatched Rust selection: exit %d, %+v, %s", code, out, stderr)
 		}
@@ -290,6 +290,7 @@ func TestTestAdequacy(t *testing.T) {
 	// The JSON is redacted before it is cut to fit the prompt: a token the
 	// cut splits would keep its end, which no longer has a token's shape.
 	t.Run("redacted before it is cut", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.FailsAsAsserted)
 		token := "ghp_" + strings.Repeat("Z", 36)
 		a.edit = func(checks []*redcheck.Check) []*redcheck.Check {
@@ -313,6 +314,7 @@ func TestTestAdequacy(t *testing.T) {
 	})
 
 	t.Run("raised", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		f := a.raised(t)
 		id, _ := f["id"].(string)
@@ -334,6 +336,7 @@ func TestTestAdequacy(t *testing.T) {
 	// reviewer report red-check's findings itself; delegate's own run
 	// raises them and tells its reviewer not to.
 	t.Run("printed", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		f := a.raised(t)
 		id := f["id"].(string)
@@ -342,8 +345,9 @@ func TestTestAdequacy(t *testing.T) {
 			strings.Contains(headless, "report each finding below yourself") {
 			t.Errorf("a headless run's prompt has the reviewer raise red-check's findings:\n%s", headless)
 		}
-		code, stdout, stderr := delegateCmd(t, "--print-prompt", "--plan", a.plan, "--red-check", a.redCheck(t),
+		code, stdout, stderr := a.delegateCmd(t, "--print-prompt", "--plan", a.plan, "--red-check", a.redCheck(t),
 			a.base+"..HEAD")
+
 		if code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
@@ -363,6 +367,7 @@ func TestTestAdequacy(t *testing.T) {
 	// The key is the commit's test diff, so a rebase or a change of the code
 	// keeps it.
 	t.Run("same key for the same tests", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		first := a.raised(t)["id"]
 		old := a.commit
@@ -377,6 +382,7 @@ func TestTestAdequacy(t *testing.T) {
 
 	// A rebase that moves the tests' lines keeps the key.
 	t.Run("same key after a rebase", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		a.restart(t, "1\n2\n3\n4\n")
 		first := a.raised(t)["id"]
@@ -389,6 +395,7 @@ func TestTestAdequacy(t *testing.T) {
 	// The key is the tests as written, whitespace included: a test of "a b"
 	// is not a test of "ab".
 	t.Run("whitespace changes the key", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		a.commitTest(t, "assert \"a b\"\n")
 		first := a.raised(t)["id"]
@@ -425,6 +432,7 @@ func TestTestAdequacy(t *testing.T) {
 	})
 
 	t.Run("other verdicts", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.FailsAsAsserted)
 		if code, out, stderr := a.review(t); code != 0 || len(out.Findings) != 0 {
 			t.Errorf("exit %d, %+v\n%s", code, out, stderr)
@@ -434,6 +442,7 @@ func TestTestAdequacy(t *testing.T) {
 	// A commit whose tests only fail to build without it raises nothing,
 	// but the reviewer is asked to judge its tests.
 	t.Run("tests that only fail to build", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.FailsToBuildWithoutChange)
 		if code, out, stderr := a.review(t); code != 0 || len(out.Findings) != 0 {
 			t.Fatalf("exit %d, %+v\n%s", code, out, stderr)
@@ -454,6 +463,7 @@ func TestTestAdequacy(t *testing.T) {
 	// of it in order and nothing else, or the verdicts are not this
 	// change's.
 	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
 		for _, c := range []struct {
 			name string
 			edit func(a *adequacyFixture, checks []*redcheck.Check) []*redcheck.Check
@@ -492,6 +502,7 @@ func TestTestAdequacy(t *testing.T) {
 			}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
 				a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 				a.edit = func(checks []*redcheck.Check) []*redcheck.Check { return c.edit(a, checks) }
 				code, out, stderr := a.review(t)
@@ -503,6 +514,7 @@ func TestTestAdequacy(t *testing.T) {
 	// Verdicts from a run of other test settings say nothing of this
 	// repository's tests.
 	t.Run("refused for other test settings", func(t *testing.T) {
+		t.Parallel()
 		suite := adequacySuites[0]
 		for name, suites := range map[string][]redcheck.Suite{
 			"another test command": {{Name: suite.Name, Test: "go test ./...", TestFiles: suite.TestFiles}},
@@ -512,6 +524,7 @@ func TestTestAdequacy(t *testing.T) {
 			"another suite":        {suite, {Name: "go", Test: "go test ./...", TestFiles: []string{"*_test.go"}}},
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 				result := redcheck.Result{Suites: suites}
 				for _, c := range strings.Fields(run(t, a.repo, "git", "rev-list", "--reverse", "--no-merges", a.base+"..HEAD")) {
@@ -520,37 +533,40 @@ func TestTestAdequacy(t *testing.T) {
 				}
 				file := filepath.Join(a.repo, ".git", "other.json")
 				os.WriteFile(file, must(json.Marshal(result)), 0o644)
-				code, out, stderr := freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
+				code, out, stderr := a.freshReview(t, "--plan", a.plan, "--red-check", file, a.base+"..HEAD")
 				a.refused(t, code, out, stderr)
 			})
 		}
 	})
 
 	t.Run("refused if it does not parse", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		bad := filepath.Join(a.repo, ".git", "bad.json")
 		os.WriteFile(bad, []byte(`{"commits": [`), 0o644)
-		code, out, stderr := freshReview(t, "--plan", a.plan, "--red-check", bad, a.base+"..HEAD")
+		code, out, stderr := a.freshReview(t, "--plan", a.plan, "--red-check", bad, a.base+"..HEAD")
 		a.refused(t, code, out, stderr)
 	})
 
 	// Without the repository's test globs, an untested finding has no test
 	// file to be placed at.
 	t.Run("refused without test settings", func(t *testing.T) {
+		t.Parallel()
 		f := setUp(t, true)
-		t.Setenv("FAKE_CODEX", "none")
+		f.setenv("FAKE_CODEX", "none")
 		file := filepath.Join(f.repo, ".git", "red-check.json")
 		os.WriteFile(file, must(json.Marshal(redcheck.Result{Commits: []*redcheck.Check{
 			{Commit: f.tip, Verdict: redcheck.PassesWithoutChange}}})), 0o644)
-		code, out, stderr := freshReview(t, "--plan", f.plan, "--red-check", file, f.base+"..HEAD")
+		code, out, stderr := f.freshReview(t, "--plan", f.plan, "--red-check", file, f.base+"..HEAD")
 		f.refused(t, code, out, stderr)
 	})
 
 	// Without --red-check there are no red-check results: no section, no
 	// finding, and the reviewer judges the tests itself.
 	t.Run("without --red-check", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
-		code, out, stderr := freshReview(t, "--plan", a.plan, a.base+"..HEAD")
+		code, out, stderr := a.freshReview(t, "--plan", a.plan, a.base+"..HEAD")
 		if code != 0 || len(out.Findings) != 0 || !strings.Contains(stderr, "red-check runs in the session") {
 			t.Errorf("exit %d, %+v\n%s", code, out, stderr)
 		}
@@ -564,9 +580,10 @@ func TestTestAdequacy(t *testing.T) {
 	// of the caller's own: a config of its own does not stand in for the
 	// clone's settings.
 	t.Run("not redirected by the environment", func(t *testing.T) {
+		t.Parallel()
 		a := setUpAdequacy(t, redcheck.PassesWithoutChange)
 		a.config(t, map[string]any{})
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		a.setenv("XDG_CONFIG_HOME", t.TempDir())
 		if f := a.raised(t); f["reviewer"] != "red-check" {
 			t.Errorf("with a config without test settings: %+v", f)
 		}
@@ -576,6 +593,7 @@ func TestTestAdequacy(t *testing.T) {
 	// id is dropped, and so is one naming red-check as its reviewer, which
 	// the schema has no place for.
 	t.Run("a reply cannot pass as red-check", func(t *testing.T) {
+		t.Parallel()
 		blob := func(string) ([]byte, error) { return []byte("a\n"), nil }
 		const rest = `"path": "code.txt", "line": 1, "endLine": null, "claim": "c", "evidence": "e", "about": null, "reopens": null`
 		out, err := validateWith(`{"findings": [

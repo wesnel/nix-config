@@ -14,7 +14,7 @@ func openQuestions(t *testing.T) (Config, Plan) {
 	c := testConfig(t)
 	p := newPlan(t, c, "x")
 	addItems(t, p.file(""), "** Distribution", "P1")
-	if _, err := c.New(NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
+	if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
 		t.Fatal(err)
 	}
 	insertUnder(t, p.file(""), "** Questions", "*** ASK Which branch is the base?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: main\n:END:\n"+
@@ -103,6 +103,7 @@ func TestQuestions(t *testing.T) {
 }
 
 func TestDecisions(t *testing.T) {
+	t.Parallel()
 	t.Run("from the answer", func(t *testing.T) {
 		_, p := openQuestions(t)
 		if _, err := p.Decide("P1.Q1", DecideOptions{Answer: "no"}, day); err != nil {

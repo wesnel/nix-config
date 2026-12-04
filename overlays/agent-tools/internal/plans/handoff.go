@@ -2,6 +2,7 @@ package plans
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -149,7 +150,7 @@ func claudeAnsweredLine(path string, limit int) (pastedLine, bool) {
 
 // stopAfterPastedLine is Claude Code's Stop output asking the agent to
 // judge the line it just answered, or nil.
-func (c Config) stopAfterPastedLine(in hookTranscript) []byte {
+func (c Config) stopAfterPastedLine(ctx context.Context, in hookTranscript) []byte {
 	if in.Event != "Stop" || in.StopActive || in.Transcript == "" {
 		return nil
 	}
@@ -158,8 +159,8 @@ func (c Config) stopAfterPastedLine(in hookTranscript) []byte {
 		return nil
 	}
 	plan, where := "PLAN", " in the session's plan once it has one"
-	top, _ := checkout(in.Cwd)
-	if p, _, found := c.Locate(in.SessionID, top); found {
+	top, _ := checkout(ctx, in.Cwd)
+	if p, _, found := c.Locate(ctx, in.SessionID, top); found {
 		plan, where = p.File(), ""
 	}
 	reason := fmt.Sprintf("The operator ran this line with ! and it wrote to stderr:\n\n%s\n\n"+
@@ -178,7 +179,7 @@ func (c Config) stopAfterPastedLine(in hookTranscript) []byte {
 // rollout records the line, never the line: the plan is pushed to the
 // notes repository, and nobody reads the line before it is filed, so a
 // secret on it would go there with it.
-func (c Config) fileFailedLines(in hookTranscript, now time.Time) string {
+func (c Config) fileFailedLines(ctx context.Context, in hookTranscript, now time.Time) string {
 	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.Transcript == "" {
 		return ""
 	}
@@ -186,8 +187,8 @@ func (c Config) fileFailedLines(in hookTranscript, now time.Time) string {
 	if len(failed) == 0 {
 		return ""
 	}
-	top, _ := checkout(in.Cwd)
-	p, part, found := c.Locate(in.SessionID, top)
+	top, _ := checkout(ctx, in.Cwd)
+	p, part, found := c.Locate(ctx, in.SessionID, top)
 	// The text of every retro question, settled ones too.
 	var filed []string
 	if found {

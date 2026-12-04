@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -97,7 +98,7 @@ func (r *rollup) checks() []Check {
 // ciStatus reports the checks on a PR's head commit, compared with its base.
 // The head is expected to be want, or by default the head branch's tip on
 // GitHub, which a push moves at once while the PR's head follows later.
-func ciStatus(slug string, number int, want string) (*CI, error) {
+func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, error) {
 	owner, name, _ := strings.Cut(slug, "/")
 	vars := map[string]any{"owner": owner, "name": name, "number": number}
 	var data struct {
@@ -114,7 +115,7 @@ func ciStatus(slug string, number int, want string) (*CI, error) {
 			}
 		}
 	}
-	err := graphQL(fmt.Sprintf(`query($owner: String!, $name: String!, $number: Int!) {
+	err := graphQL(ctx, fmt.Sprintf(`query($owner: String!, $name: String!, $number: Int!) {
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) {
 			headRefName headRefOid headRef { target { oid } }
 			baseRef { target { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { %s } } } } } }
@@ -138,7 +139,7 @@ func ciStatus(slug string, number int, want string) (*CI, error) {
 		}
 	}
 	vars["oid"] = pr.HeadRefOid
-	err = graphQL(fmt.Sprintf(`query($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!) {
+	err = graphQL(ctx, fmt.Sprintf(`query($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!) {
 		repository(owner: $owner, name: $name) {
 			object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { %s } } } } }
 		}
@@ -195,14 +196,14 @@ func shellQuote(s string) string {
 }
 
 // CIStatuses reports CI on the heads of the PRs ciTargets resolves.
-func CIStatuses(args []string) (any, error) {
-	slug, numbers, err := ciTargets(args)
+func CIStatuses(ctx context.Context, args []string) (any, error) {
+	slug, numbers, err := ciTargets(ctx, args)
 	if err != nil {
 		return nil, err
 	}
 	out := []*CI{}
 	for _, n := range numbers {
-		ci, err := ciStatus(slug, n, "")
+		ci, err := ciStatus(ctx, slug, n, "")
 		if err != nil {
 			return nil, err
 		}
@@ -222,19 +223,13 @@ type CIWait struct {
 	PRs    []*CI  `json:"prs"`
 }
 
-var (
-	// now and sleep are replaced by tests.
-	now   = time.Now
-	sleep = time.Sleep
-)
-
 // WaitCI polls until CI has finished on every PR's expected head, or the
 // timeout passes. sha names the commit a single PR's head is expected to be.
 // A head that has no checks grace after WaitCI first sees it as the PR's
 // expected head counts as finished, with no checks; the grace restarts when
 // the head moves, since a new head's checks take time to register.
-func WaitCI(args []string, sha string, timeout, interval, grace time.Duration) (*CIWait, bool, error) {
-	slug, numbers, err := ciTargets(args)
+func WaitCI(ctx context.Context, args []string, sha string, timeout, interval, grace time.Duration) (*CIWait, bool, error) {
+	slug, numbers, err := ciTargets(ctx, args)
 	if err != nil {
 		return nil, false, err
 	}
@@ -243,26 +238,26 @@ func WaitCI(args []string, sha string, timeout, interval, grace time.Duration) (
 		if len(numbers) != 1 {
 			return nil, false, refuse("--sha names one head, so it takes exactly one PR; run `agent-pr wait ci --sha REV PR` for each")
 		}
-		if want, err = fullOid(sha); err != nil {
+		if want, err = fullOid(ctx, sha); err != nil {
 			return nil, false, err
 		}
 	}
 	seen := map[int]ciSighting{}
-	deadline := now().Add(timeout)
+	deadline := now(ctx).Add(timeout)
 	for {
-		out, settled, err := pollCI(slug, numbers, want, seen, grace)
+		out, settled, err := pollCI(ctx, slug, numbers, want, seen, grace)
 		if err != nil {
 			return nil, false, err
 		}
-		left := deadline.Sub(now())
+		left := deadline.Sub(now(ctx))
 		if settled || left <= 0 {
 			if !settled {
 				out.Result = "timedOut"
 			}
-			logEvent(plans.Event{Kind: "ci-waited", Summary: out.Result + ": " + prList(numbers)})
+			logEvent(ctx, plans.Event{Kind: "ci-waited", Summary: out.Result + ": " + prList(numbers)})
 			return out, settled, nil
 		}
-		sleep(min(interval, left))
+		sleep(ctx, min(interval, left))
 	}
 }
 
@@ -271,16 +266,16 @@ type ciSighting struct {
 	at  time.Time
 }
 
-func pollCI(slug string, numbers []int, want string, seen map[int]ciSighting, grace time.Duration) (*CIWait, bool, error) {
+func pollCI(ctx context.Context, slug string, numbers []int, want string, seen map[int]ciSighting, grace time.Duration) (*CIWait, bool, error) {
 	out := &CIWait{Result: "passed", PRs: []*CI{}}
 	settled, noChecks := true, false
 	for _, n := range numbers {
-		ci, err := ciStatus(slug, n, want)
+		ci, err := ciStatus(ctx, slug, n, want)
 		if err != nil {
 			return nil, false, err
 		}
 		out.PRs = append(out.PRs, ci)
-		finished, noCheck := ciSettled(n, ci, seen, grace)
+		finished, noCheck := ciSettled(ctx, n, ci, seen, grace)
 		noChecks = noChecks || noCheck
 		settled = settled && finished
 		for _, c := range ci.Failed {
@@ -297,14 +292,14 @@ func pollCI(slug string, numbers []int, want string, seen map[int]ciSighting, gr
 	return out, settled, nil
 }
 
-func ciSettled(n int, ci *CI, seen map[int]ciSighting, grace time.Duration) (bool, bool) {
+func ciSettled(ctx context.Context, n int, ci *CI, seen map[int]ciSighting, grace time.Duration) (bool, bool) {
 	noChecks := false
 	finished := ci.finished()
 	if ci.State != "awaitingHead" {
 		if s, ok := seen[n]; !ok || s.oid != ci.HeadOid {
-			seen[n] = ciSighting{ci.HeadOid, now()}
+			seen[n] = ciSighting{ci.HeadOid, now(ctx)}
 		}
-		if ci.State == "none" && now().Sub(seen[n].at) >= grace {
+		if ci.State == "none" && now(ctx).Sub(seen[n].at) >= grace {
 			finished, noChecks = true, true
 		}
 	}
@@ -315,11 +310,11 @@ var hexOid = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // fullOid resolves a revision to a full commit ID, accepting a full ID this
 // checkout lacks.
-func fullOid(rev string) (string, error) {
+func fullOid(ctx context.Context, rev string) (string, error) {
 	if hexOid.MatchString(rev) {
 		return rev, nil
 	}
-	if oid, err := git.Run("rev-parse", "--verify", "-q", rev+"^{commit}"); err == nil {
+	if oid, err := git.In(ctx).Run("rev-parse", "--verify", "-q", rev+"^{commit}"); err == nil {
 		return oid, nil
 	}
 	return "", refuse("%s is not a commit here; pass the full 40-character commit ID as `--sha`", rev)
@@ -328,13 +323,13 @@ func fullOid(rev string) (string, error) {
 var escapes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]`)
 
 // Logs returns the end of a failed GitHub Actions job's log on a PR's head.
-func Logs(pr string, check string, lines int) (string, error) {
-	slug, numbers, err := ciTargets([]string{pr})
+func Logs(ctx context.Context, pr string, check string, lines int) (string, error) {
+	slug, numbers, err := ciTargets(ctx, []string{pr})
 	if err != nil {
 		return "", err
 	}
 	number := numbers[0]
-	ci, err := ciStatus(slug, number, "")
+	ci, err := ciStatus(ctx, slug, number, "")
 	if err != nil {
 		return "", err
 	}
@@ -345,7 +340,7 @@ func Logs(pr string, check string, lines int) (string, error) {
 		if c.Job == 0 {
 			return "", refuse("%s is not a GitHub Actions job, so agent-pr cannot fetch its log; name %s in the report for the operator", check, c.URL)
 		}
-		raw, err := gh.Raw(fmt.Sprintf("repos/%s/actions/jobs/%d/logs", slug, c.Job))
+		raw, err := gh.Raw(ctx, fmt.Sprintf("repos/%s/actions/jobs/%d/logs", slug, c.Job))
 		if err != nil {
 			return "", err
 		}
@@ -366,23 +361,23 @@ func Logs(pr string, check string, lines int) (string, error) {
 // read, each named by number or by branch: each must be an open PR by the
 // authenticated user in this checkout's repository, by default the current
 // branch's.
-func ciTargets(args []string) (string, []int, error) {
-	repo, err := repository()
+func ciTargets(ctx context.Context, args []string) (string, []int, error) {
+	repo, err := repository(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	numbers, err := targetsIn(repo, args)
+	numbers, err := targetsIn(ctx, repo, args)
 	return repo.Slug, numbers, err
 }
 
 // targetsIn is ciTargets in repo.
-func targetsIn(repo *Repo, args []string) ([]int, error) {
+func targetsIn(ctx context.Context, repo *Repo, args []string) ([]int, error) {
 	if len(args) == 0 {
-		branch, err := currentBranch()
+		branch, err := currentBranch(ctx)
 		if err != nil {
 			return nil, err
 		}
-		n, err := branchPR(repo, branch)
+		n, err := branchPR(ctx, repo, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -393,9 +388,9 @@ func targetsIn(repo *Repo, args []string) ([]int, error) {
 		n, ok := prNumber(a)
 		var err error
 		if ok {
-			err = checkPR(repo, n)
+			err = checkPR(ctx, repo, n)
 		} else {
-			n, err = branchPR(repo, a)
+			n, err = branchPR(ctx, repo, a)
 		}
 		if err != nil {
 			return nil, err
@@ -424,12 +419,12 @@ func (p *prHead) byViewer(repo *Repo) bool {
 const prHeadFields = `number state isCrossRepository author { login }`
 
 // checkPR refuses a number that is not an open PR by the viewer in repo.
-func checkPR(repo *Repo, number int) error {
+func checkPR(ctx context.Context, repo *Repo, number int) error {
 	owner, name, _ := strings.Cut(repo.Slug, "/")
 	var data struct {
 		Repository struct{ PullRequest *prHead }
 	}
-	err := graphQL(`query($owner: String!, $name: String!, $number: Int!) {
+	err := graphQL(ctx, `query($owner: String!, $name: String!, $number: Int!) {
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) { `+prHeadFields+` } }
 	}`, map[string]any{"owner": owner, "name": name, "number": number}, &data)
 	if err == nil && !data.Repository.PullRequest.byViewer(repo) {
@@ -441,14 +436,14 @@ func checkPR(repo *Repo, number int) error {
 
 // branchPR finds the open PR by the viewer whose head is local's upstream
 // branch, when that is on repo, or else the branch named local on GitHub.
-func branchPR(repo *Repo, local string) (int, error) {
-	remotes, err := githubRemotes()
+func branchPR(ctx context.Context, repo *Repo, local string) (int, error) {
+	remotes, err := githubRemotes(ctx)
 	if err != nil {
 		return 0, err
 	}
 	head := local
-	remote, _ := git.Run("config", "--get", "branch."+local+".remote")
-	merge, _ := git.Run("config", "--get", "branch."+local+".merge")
+	remote, _ := git.In(ctx).Run("config", "--get", "branch."+local+".remote")
+	merge, _ := git.In(ctx).Run("config", "--get", "branch."+local+".merge")
 	if remotes[remote] == repo.Slug && strings.HasPrefix(merge, "refs/heads/") {
 		head = strings.TrimPrefix(merge, "refs/heads/")
 	}
@@ -458,7 +453,7 @@ func branchPR(repo *Repo, local string) (int, error) {
 			PullRequests struct{ Nodes []*prHead }
 		}
 	}
-	err = graphQL(`query($owner: String!, $name: String!, $head: String!) {
+	err = graphQL(ctx, `query($owner: String!, $name: String!, $head: String!) {
 		repository(owner: $owner, name: $name) {
 			pullRequests(headRefName: $head, states: [OPEN], first: 20) { nodes { `+prHeadFields+` } }
 		}

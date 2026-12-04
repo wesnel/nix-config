@@ -1,22 +1,25 @@
 package guard
 
 import (
+	"context"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // IsCredential reports whether the absolute, clean path is a secret as the
 // guard judges a command's file arguments: a .env file by its name, or a
 // path under one of the credential paths by spelling, case folded where
 // the file system folds it, by glob, and by what the file system would
-// open. A command that sends a file elsewhere calls it to keep secrets out
-// of what it sends.
-func IsCredential(path string) bool {
+// open, with the credential paths of the config ctx's Env names. A command
+// that sends a file elsewhere calls it to keep secrets out of what it sends.
+func IsCredential(ctx context.Context, path string) bool {
 	if envFile(path) {
 		return true
 	}
-	for _, p := range credentialPaths() {
+	for _, p := range credentialPaths(ctx) {
 		if credentialUnder(path, p, false) {
 			return true
 		}
@@ -43,8 +46,10 @@ func IsRepoCredential(file string) bool {
 		return true
 	}
 	names := strings.Split(fold(file), "/")
-	for _, p := range credentialPaths() {
-		if endsIn(names, p) || credentialName(names[len(names)-1], p) {
+	// Its callers, in other packages, have no Env to pass yet.
+	ctx := env.With(context.Background(), env.Process())
+	for _, p := range credentialPaths(ctx) {
+		if endsIn(ctx, names, p) || credentialName(names[len(names)-1], p) {
 			return true
 		}
 	}
@@ -81,9 +86,9 @@ func credentialName(name, p string) bool {
 // endsIn reports whether names, a path's, hold the credential path p's
 // names under the home directory, or its last name outside it, ending at
 // one of names.
-func endsIn(names []string, p string) bool {
+func endsIn(ctx context.Context, names []string, p string) bool {
 	dir := strings.HasSuffix(p, "/")
-	p, h := fold(strings.TrimSuffix(p, "/")), fold(home)
+	p, h := fold(strings.TrimSuffix(p, "/")), fold(homeDir(ctx))
 	var tail []string
 	switch rest, under := strings.CutPrefix(p, h+"/"); {
 	case p == h:
@@ -133,5 +138,5 @@ func envFile(path string) bool {
 }
 
 // ScratchRoots are the session's temporary directories, where an agent
-// writes files that are not the repository's.
-func ScratchRoots() []string { return scratchRoots() }
+// writes files that are not the repository's, as the Env of ctx has them.
+func ScratchRoots(ctx context.Context) []string { return scratchRoots(env.From(ctx)) }

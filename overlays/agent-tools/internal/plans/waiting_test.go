@@ -43,7 +43,7 @@ func TestObserved(t *testing.T) {
 			if err != nil || len(waiting) != 1 || waiting[0].Event != back.ID {
 				t.Fatalf("waiting %+v: %v", waiting, err)
 			}
-			if cp, ok := c.Checkpoint("abc", ""); !ok || cp.Key != back.ID {
+			if cp, ok := c.Checkpoint(t.Context(), "abc", ""); !ok || cp.Key != back.ID {
 				t.Fatalf("checkpoint %+v %v", cp, ok)
 			}
 			if state == "started" {
@@ -64,6 +64,7 @@ func TestObserved(t *testing.T) {
 // A hand-back can name the command the operator runs, and the item waits
 // on them until an event that settles it is logged.
 func TestWaiting(t *testing.T) {
+	t.Parallel()
 	c := testConfig(t)
 	p := newPlan(t, c, "x")
 	addItems(t, p.file(""), "** Distribution", "P1", "P2")

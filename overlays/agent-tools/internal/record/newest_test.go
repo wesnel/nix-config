@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // A pull request's newest range record is the one reviewed last: settling
@@ -37,6 +39,10 @@ func TestNewestRange(t *testing.T) {
 	}
 	if rec, _, _ := newestRange(dir, "o", "r", 7, second); rec == nil || rec.Head != strings.Repeat("1", 40) {
 		t.Errorf("newest but the second: %+v", rec)
+	}
+	other := env.New(t.TempDir(), "XDG_STATE_HOME="+t.TempDir())
+	if rec, _, err := NewestRange(other, "o", "r", 7, ""); err != nil || rec != nil {
+		t.Errorf("newest in another Env's state directory: %+v (%v), want none", rec, err)
 	}
 }
 

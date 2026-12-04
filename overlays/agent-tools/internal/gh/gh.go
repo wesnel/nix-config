@@ -3,6 +3,7 @@ package gh
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,18 +14,30 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
-// api is where every call goes, with the user's token: GitHub's API, or a
-// test's server, which SetAPI points it at.
-var api = "https://api.github.com"
+// githubAPI is where every call goes, with the user's token, unless its
+// context names a test's server.
+const githubAPI = "https://api.github.com"
 
-// SetAPI sends every later call to url, a test's own server, and returns
-// the function that restores GitHub's.
-func SetAPI(url string) (restore func()) {
-	old := api
-	api = strings.TrimSuffix(url, "/")
-	return func() { api = old }
+type apiKey struct{}
+
+// WithAPI is ctx with every call made with it sent to url, a test's own
+// server, in place of GitHub's API. Only tests call it: the server
+// receives the user's token. It is a context value, not an environment
+// variable, so that nothing outside this process can redirect the token.
+func WithAPI(ctx context.Context, url string) context.Context {
+	return context.WithValue(ctx, apiKey{}, strings.TrimSuffix(url, "/"))
+}
+
+// api is where a call made with ctx goes: WithAPI's server, else GitHub's.
+func api(ctx context.Context) string {
+	if url, ok := ctx.Value(apiKey{}).(string); ok {
+		return url
+	}
+	return githubAPI
 }
 
 // Outside is where agent-pr runs gh: gh calls git with the repository's own
@@ -39,18 +52,26 @@ var (
 	client    = &http.Client{Timeout: 2 * time.Minute}
 )
 
-// Token is $GH_TOKEN, $GITHUB_TOKEN, or what `gh auth token` prints.
-func Token() (string, error) {
-	tokenOnce.Do(func() {
-		for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-			if v := os.Getenv(name); v != "" {
-				token = v
-				return
-			}
+// Command is gh with args, killed when ctx is done, run in Outside with the
+// variables of ctx's Env and the gh its $PATH finds.
+func Command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := env.Command(ctx, "gh", args...)
+	cmd.Dir = Outside
+	return cmd
+}
+
+// Token is $GH_TOKEN or $GITHUB_TOKEN of ctx's Env, or else what `gh auth
+// token` prints, run once in this process, with the Env of the first ctx
+// that needs it.
+func Token(ctx context.Context) (string, error) {
+	e := env.From(ctx)
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if v := e.Get(name); v != "" {
+			return v, nil
 		}
-		cmd := exec.Command("gh", "auth", "token")
-		cmd.Dir = Outside
-		out, err := cmd.Output()
+	}
+	tokenOnce.Do(func() {
+		out, err := Command(ctx, "auth", "token").Output()
 		if err != nil {
 			tokenErr = fmt.Errorf("no GitHub login: `gh auth token` failed: %w", err)
 			return
@@ -64,8 +85,11 @@ func Token() (string, error) {
 // for.
 const defaultVersion = "2022-11-28"
 
-func do(method, url string, body any, accept, version string, transport *http.Client, limit int64) ([]byte, error) {
-	tok, err := Token()
+// do sends a request for path, under api(ctx).
+func do(ctx context.Context, method, path string, body any, accept, version string, transport *http.Client, limit int64) ([]byte, error) {
+	path = "/" + strings.TrimPrefix(path, "/")
+	url := api(ctx) + path
+	tok, err := Token(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +128,7 @@ func do(method, url string, body any, accept, version string, transport *http.Cl
 		return nil, fmt.Errorf("GitHub response exceeds %d bytes; no partial content returned", limit)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &StatusError{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, strings.TrimPrefix(url, api), resp.Status, strings.TrimSpace(string(data)))}
+		return nil, &StatusError{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
 	}
 	return data, nil
 }
@@ -127,15 +151,16 @@ func Slug(url string) string {
 	return ""
 }
 
-// REST sends a JSON body (nil for none) and decodes the reply into out (nil to discard).
-func REST(method, path string, body, out any) error {
-	return RESTVersion(defaultVersion, method, path, body, out)
+// REST sends a JSON body (nil for none) and decodes the reply into out (nil
+// to discard). Every call here authenticates with Token(ctx).
+func REST(ctx context.Context, method, path string, body, out any) error {
+	return RESTVersion(ctx, defaultVersion, method, path, body, out)
 }
 
 // RESTVersion is REST for an endpoint GitHub serves only under a later API
 // version, named in GitHub's documentation of the endpoint.
-func RESTVersion(version, method, path string, body, out any) error {
-	data, err := do(method, api+"/"+strings.TrimPrefix(path, "/"), body, "application/vnd.github+json", version, client, 0)
+func RESTVersion(ctx context.Context, version, method, path string, body, out any) error {
+	data, err := do(ctx, method, path, body, "application/vnd.github+json", version, client, 0)
 	if err != nil || out == nil || len(data) == 0 {
 		return err
 	}
@@ -143,21 +168,21 @@ func RESTVersion(version, method, path string, body, out any) error {
 }
 
 // Raw returns a GET response body as is, following redirects.
-func Raw(path string) ([]byte, error) {
-	return do("GET", api+"/"+strings.TrimPrefix(path, "/"), nil, "application/vnd.github+json", defaultVersion, client, 0)
+func Raw(ctx context.Context, path string) ([]byte, error) {
+	return do(ctx, "GET", path, nil, "application/vnd.github+json", defaultVersion, client, 0)
 }
 
 // Read returns at most 16 MiB from an API path, refusing redirects and
 // oversized responses instead of following URLs or returning partial content.
-func Read(path, accept string) ([]byte, error) {
+func Read(ctx context.Context, path, accept string) ([]byte, error) {
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return do("GET", api+"/"+strings.TrimPrefix(path, "/"), nil, accept, defaultVersion, &transport, 16<<20)
+	return do(ctx, "GET", path, nil, accept, defaultVersion, &transport, 16<<20)
 }
 
 // GraphQL runs a query and decodes its data into out.
-func GraphQL(query string, variables map[string]any, out any) error {
-	data, err := do("POST", api+"/graphql", map[string]any{"query": query, "variables": variables}, "application/json", defaultVersion, client, 0)
+func GraphQL(ctx context.Context, query string, variables map[string]any, out any) error {
+	data, err := do(ctx, "POST", "graphql", map[string]any{"query": query, "variables": variables}, "application/json", defaultVersion, client, 0)
 	if err != nil {
 		return err
 	}

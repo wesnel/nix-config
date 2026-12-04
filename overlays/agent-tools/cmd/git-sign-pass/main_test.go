@@ -17,9 +17,10 @@ import (
 // this program as the test binary, which is what the commands it prints for
 // resuming name.
 func TestMain(m *testing.M) {
-	// Command subprocesses inherit isolated user paths and the fixture's signing config.
+	// Command subprocesses inherit isolated user paths and the fixture's
+	// signing config, and the directories it bakes in through
+	// hostpaths.TestConfigHomeEnv and TestStateHomeEnv.
 	if os.Getenv("GIT_SIGN_PASS_RUN_MAIN") == "1" {
-		hostpaths.BakeFromEnv()
 		main()
 	}
 	gitenv.Isolate()
@@ -41,13 +42,13 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// run runs this program in dir with args, signing with the git config
-// global, and returns its exit status and stderr.
-func run(t *testing.T, dir, global string, args ...string) (int, string) {
+// run runs this program in dir with args and vars added to its environment,
+// and returns its exit status and stderr.
+func run(t *testing.T, dir string, vars []string, args ...string) (int, string) {
 	t.Helper()
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = dir
-	cmd.Env = append(gitenv.Without(os.Environ()), "GIT_SIGN_PASS_RUN_MAIN=1", "GIT_CONFIG_GLOBAL="+global)
+	cmd.Env = append(append(gitenv.Without(os.Environ()), "GIT_SIGN_PASS_RUN_MAIN=1"), vars...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -60,10 +61,11 @@ func run(t *testing.T, dir, global string, args ...string) (int, string) {
 	return 0, stderr.String()
 }
 
-// operatorHome gives this program, as run, a protected operator profile in
-// a config home of the test's own, whose key is the SSH public key line pub,
-// checked by the system's ssh-keygen, as an installed build has one baked in.
-func operatorHome(t *testing.T, pub string) {
+// operatorHome makes a protected operator profile in a config home of the
+// test's own, whose key is the SSH public key line pub, checked by the
+// system's ssh-keygen, and returns the environment that bakes it into this
+// program as run, as an installed build has one baked in.
+func operatorHome(t *testing.T, pub string) []string {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -86,13 +88,13 @@ func operatorHome(t *testing.T, pub string) {
 	if err := os.WriteFile(filepath.Join(configHome, "git", "config"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(hostpaths.TestConfigHomeEnv, configHome)
-	t.Setenv(hostpaths.TestStateHomeEnv, state)
+	return hostpaths.TestBaked(configHome, state)
 }
 
-// signingFixture returns a scratch directory and the git config global
-// that signs with a fresh SSH key the test's operator profile trusts.
-func signingFixture(t *testing.T) (dir, global string) {
+// signingFixture returns a scratch directory and the variables this program
+// runs with there: the test's operator profile, baked in, and a global git
+// config that signs with a fresh SSH key the profile trusts.
+func signingFixture(t *testing.T) (dir string, vars []string) {
 	t.Helper()
 	dir = t.TempDir()
 	key := filepath.Join(dir, "key")
@@ -100,20 +102,20 @@ func signingFixture(t *testing.T) (dir, global string) {
 		t.Skipf("no ssh-keygen: %v %s", err, out)
 	}
 	pub, _ := os.ReadFile(key + ".pub")
-	operatorHome(t, string(pub))
+	baked := operatorHome(t, string(pub))
 	signers := filepath.Join(dir, "signers")
 	os.WriteFile(signers, []byte("t@e namespaces=\"git\" "+string(pub)), 0o644)
-	global = filepath.Join(dir, "gitconfig")
+	global := filepath.Join(dir, "gitconfig")
 	os.WriteFile(global, []byte("[user]\n\tname = T\n\temail = t@e\n\tsigningkey = "+key+
 		"\n[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n\tallowedSignersFile = "+signers+"\n"), 0o644)
 
-	return dir, global
+	return dir, append(baked, "GIT_CONFIG_GLOBAL="+global)
 }
 
 // The command a failed push prints for resuming is one this program
 // accepts, and it pushes what is left.
 func TestPrintedResume(t *testing.T) {
-	dir, global := signingFixture(t)
+	dir, vars := signingFixture(t)
 	hub := filepath.Join(dir, "hub.git")
 	gitIn(t, dir, "init", "-q", "--bare", hub)
 	repo := filepath.Join(dir, "repo")
@@ -134,13 +136,13 @@ func TestPrintedResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, stderr := run(t, repo, global, exe, "--push")
+	code, stderr := run(t, repo, vars, exe, "--push")
 	m := regexp.MustCompile("run `([^`]*)`").FindStringSubmatch(stderr)
 	if code == 0 || m == nil {
 		t.Fatalf("a failed push: exit %d\n%s", code, stderr)
 	}
 	gitIn(t, hub, "update-ref", "refs/heads/one", leased)
-	if code, stderr := run(t, repo, global, strings.Fields(m[1])...); code != 0 {
+	if code, stderr := run(t, repo, vars, strings.Fields(m[1])...); code != 0 {
 		t.Fatalf("%s: exit %d\n%s", m[1], code, stderr)
 	}
 	if got, want := gitIn(t, hub, "rev-parse", "one"), gitIn(t, repo, "rev-parse", "one"); got != want {
@@ -150,7 +152,7 @@ func TestPrintedResume(t *testing.T) {
 
 // -C DIR runs the pass in DIR, as git's own -C does, from any directory.
 func TestDirFlag(t *testing.T) {
-	dir, global := signingFixture(t)
+	dir, vars := signingFixture(t)
 	repo := filepath.Join(dir, "repo")
 	os.Mkdir(repo, 0o755)
 	gitIn(t, repo, "init", "-q", "-b", "main")
@@ -164,7 +166,7 @@ func TestDirFlag(t *testing.T) {
 	elsewhere := t.TempDir()
 
 	t.Run("signs the repository it names", func(t *testing.T) {
-		if code, stderr := run(t, elsewhere, global, exe, "-C", repo); code != 0 {
+		if code, stderr := run(t, elsewhere, vars, exe, "-C", repo); code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
 		if out := gitIn(t, repo, "log", "-1", "--format=%G?", "one"); out == "N" {
@@ -173,7 +175,7 @@ func TestDirFlag(t *testing.T) {
 	})
 
 	t.Run("a directory that does not exist is refused", func(t *testing.T) {
-		code, stderr := run(t, elsewhere, global, exe, "-C", filepath.Join(dir, "missing"))
+		code, stderr := run(t, elsewhere, vars, exe, "-C", filepath.Join(dir, "missing"))
 		if code == 0 || !strings.Contains(stderr, "missing") {
 			t.Errorf("exit %d\n%s", code, stderr)
 		}

@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -24,16 +25,16 @@ type MergePlanPR struct {
 }
 
 // MergePreview reads GitHub without prompting or changing local or remote state.
-func MergePreview(target string) (*MergePlan, error) {
-	repo, err := repository()
+func MergePreview(ctx context.Context, target string) (*MergePlan, error) {
+	repo, err := repository(ctx)
 	if err != nil {
 		return nil, err
 	}
-	prs, err := openPRs(repo)
+	prs, err := openPRs(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	branch, err := prBranch(repo, prs, target)
+	branch, err := prBranch(ctx, repo, prs, target)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +42,7 @@ func MergePreview(target string) (*MergePlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	stack, err := githubStack(repo, top.Number)
+	stack, err := githubStack(ctx, repo, top.Number)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +61,7 @@ func MergePreview(target string) (*MergePlan, error) {
 		if _, err := checkBranch(repo, prs, member.HeadRefName); err != nil {
 			return nil, err
 		}
-		pr, err := mergeReadiness(repo.Slug, member)
+		pr, err := mergeReadiness(ctx, repo.Slug, member)
 		if err != nil {
 			return nil, err
 		}
@@ -69,7 +70,7 @@ func MergePreview(target string) (*MergePlan, error) {
 	return plan, nil
 }
 
-func mergeReadiness(slug string, member *PR) (MergePlanPR, error) {
+func mergeReadiness(ctx context.Context, slug string, member *PR) (MergePlanPR, error) {
 	owner, name, _ := strings.Cut(slug, "/")
 	var data struct {
 		Repository struct {
@@ -87,7 +88,7 @@ func mergeReadiness(slug string, member *PR) (MergePlanPR, error) {
 			}
 		}
 	}
-	err := graphQL(`query($owner: String!, $name: String!, $number: Int!) {
+	err := graphQL(ctx, `query($owner: String!, $name: String!, $number: Int!) {
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) {
 			headRefOid mergeable mergeStateStatus reviewDecision
 			commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
@@ -129,8 +130,8 @@ func sameMergeSelection(before, after *MergePlan) bool {
 	return true
 }
 
-func recheckMergePlan(plan *MergePlan) (*MergePlan, error) {
-	fresh, err := MergePreview(fmt.Sprint(plan.PR))
+func recheckMergePlan(ctx context.Context, plan *MergePlan) (*MergePlan, error) {
+	fresh, err := MergePreview(ctx, fmt.Sprint(plan.PR))
 	if err != nil {
 		return nil, err
 	}

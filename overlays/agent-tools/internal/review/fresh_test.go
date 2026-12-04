@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/gitenv/gitenvtest"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -197,7 +199,28 @@ func (f *fixture) config(t *testing.T, settings map[string]any) {
 	settings["plans"] = f.plans
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, must(json.Marshal(settings)), 0o644)
-	t.Setenv("AGENT_TOOLS_CONFIG", config)
+	f.setenv("AGENT_TOOLS_CONFIG", config)
+}
+
+// setenv sets name to value in f's Env.
+func (f *fixture) setenv(name, value string) { f.env = f.env.Set(name + "=" + value) }
+
+// ctx carries f's Env and seams, and its GitHub where it has one.
+func (f *fixture) ctx(t *testing.T) context.Context {
+	ctx := withSeams(env.With(t.Context(), f.env), f.seams)
+	if f.api != "" {
+		ctx = gh.WithAPI(ctx, f.api)
+	}
+	return ctx
+}
+
+// withSeams carries s, where it is not nil, in ctx, for the code under
+// test to use in place of production's.
+func withSeams(ctx context.Context, s *seams) context.Context {
+	if s == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, seamsKey{}, s)
 }
 
 // writeGatewayConfig writes agent-tools' config as writeConfig does, and
@@ -231,7 +254,7 @@ func (f *fixture) addPart(t *testing.T) string {
 		time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	created, err := f.plans.New(plans.NewOptions{Title: "Third line", Parent: f.plan, Part: "P1"}, time.Now())
+	created, err := f.plans.New(t.Context(), plans.NewOptions{Title: "Third line", Parent: f.plan, Part: "P1"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,13 +302,31 @@ type fixture struct {
 	// whose Goal is the review's goal statement.
 	plans plans.Config
 	plan  string
+	// env is the environment delegate runs in: its directory the
+	// repository, and its PATH the fakes'.
+	env env.Env
+	// seams are what delegate reaches GitHub, upstreams and the clock
+	// through: production's unless a test stands in for one.
+	seams *seams
+	// api is the test's GitHub, where a test serves one, that ctx sends
+	// gh's calls to.
+	api string
 }
+
+// identity is the author and committer of the fixtures' commits.
+var identity = []string{"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e"}
 
 func run(t *testing.T, dir string, name string, args ...string) string {
 	t.Helper()
+	return runWith(t, nil, dir, name, args...)
+}
+
+// runWith is run with extra added to its environment.
+func runWith(t *testing.T, extra []string, dir string, name string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	cmd.Env = gitenv.Without(os.Environ())
+	cmd.Env = append(append(gitenv.Without(os.Environ()), identity...), extra...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
@@ -299,18 +340,15 @@ func run(t *testing.T, dir string, name string, args ...string) string {
 // fake claude replies to a security review with no findings.
 func setUp(t *testing.T, withCodex bool) *fixture {
 	t.Helper()
-	for k, v := range map[string]string{
-		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-		"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e",
-		"PR_LOOP_SESSION": "", "CODEX_SANDBOX": "", "CODEX_THREAD_ID": "", "FAKE_CODEX": "", "FAKE_CODEX_COPY": "", "CLAUDECODE": "1",
-		"XDG_STATE_HOME": t.TempDir(), "XDG_CACHE_HOME": t.TempDir(),
-	} {
-		t.Setenv(k, v)
-	}
 	f := &fixture{repo: t.TempDir(), log: t.TempDir(),
-		plans: plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}}
+		plans: plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}, seams: productionSeams()}
+	f.env = env.Process().In(f.repo).Set(append([]string{
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"PR_LOOP_SESSION=", "CODEX_SANDBOX=", "CODEX_THREAD_ID=", "FAKE_CODEX=", "FAKE_CODEX_COPY=", "CLAUDECODE=1",
+		"XDG_STATE_HOME=" + t.TempDir(), "XDG_CACHE_HOME=" + t.TempDir(),
+	}, identity...)...)
 	f.writeConfig(t)
-	created, err := f.plans.New(plans.NewOptions{Title: "Grow the code", Slug: "grow",
+	created, err := f.plans.New(t.Context(), plans.NewOptions{Title: "Grow the code", Slug: "grow",
 		Goal: "Grow the code to three lines."}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -322,9 +360,9 @@ func setUp(t *testing.T, withCodex bool) *fixture {
 		os.MkdirAll(filepath.Dir(filepath.Join(f.codexHome, name)), 0o755)
 		os.WriteFile(filepath.Join(f.codexHome, name), []byte(data), 0o600)
 	}
-	t.Setenv("CODEX_HOME", f.codexHome)
-	t.Setenv("FAKE_CODEX_LOG", f.log)
-	t.Setenv("FAKE_CLAUDE_LOG", f.log)
+	f.setenv("CODEX_HOME", f.codexHome)
+	f.setenv("FAKE_CODEX_LOG", f.log)
+	f.setenv("FAKE_CLAUDE_LOG", f.log)
 	f.claudeSays(t, "security-reviewer", claudeResult(securityReply(), "Reviewed."))
 	f.claudeSays(t, "review-guide", claudeResult(map[string]any{"chunks": []any{}, "unverified": []any{}}, "Walked."))
 	run(t, f.repo, "git", "init", "-q", "-b", "main")
@@ -351,8 +389,7 @@ func setUp(t *testing.T, withCodex bool) *fixture {
 			path = append(path, dir)
 		}
 	}
-	t.Setenv("PATH", strings.Join(path, string(os.PathListSeparator)))
-	t.Chdir(f.repo)
+	f.setenv("PATH", strings.Join(path, string(os.PathListSeparator)))
 	return f
 }
 
@@ -394,11 +431,11 @@ func (r runOutput) review(reviewer string) output {
 	return output{}
 }
 
-// runDelegate runs `agent-review` with args.
-func runDelegate(t *testing.T, args ...string) (int, runOutput, string) {
+// runDelegate runs `agent-review` with args, in f's Env.
+func (f *fixture) runDelegate(t *testing.T, args ...string) (int, runOutput, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := Main(t.Context(), args, strings.NewReader(""), &stdout, &stderr)
+	code := Main(f.ctx(t), args, strings.NewReader(""), &stdout, &stderr)
 	var out runOutput
 	if stdout.Len() > 0 {
 		if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
@@ -409,10 +446,10 @@ func runDelegate(t *testing.T, args ...string) (int, runOutput, string) {
 }
 
 // freshReview runs `agent-review` with args and returns Codex's part of
-// the review.
-func freshReview(t *testing.T, args ...string) (int, output, string) {
+// the review, in f's Env.
+func (f *fixture) freshReview(t *testing.T, args ...string) (int, output, string) {
 	t.Helper()
-	code, out, stderr := runDelegate(t, args...)
+	code, out, stderr := f.runDelegate(t, args...)
 	return code, out.review("codex"), stderr
 }
 
@@ -427,7 +464,7 @@ func (f *fixture) checkCleanedUp(t *testing.T) {
 	if list := run(t, f.repo, "git", "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
 		t.Errorf("worktrees left behind:\n%s", list)
 	}
-	for _, dir := range []string{filepath.Join(f.repo, ".git", "delegate"), filepath.Join(Root(), "ranges", "work")} {
+	for _, dir := range []string{filepath.Join(f.repo, ".git", "delegate"), filepath.Join(Root(f.env), "ranges", "work")} {
 		if left, _ := os.ReadDir(dir); len(left) != 0 {
 			t.Errorf("files left under %s: %v", dir, left)
 		}
@@ -435,6 +472,7 @@ func (f *fixture) checkCleanedUp(t *testing.T) {
 }
 
 func TestCodex(t *testing.T) {
+	t.Parallel()
 	t.Run("review", testCodexReview)
 	t.Run("GIT_DIR naming the repository under review", testCodexGitDirUnderReview)
 	t.Run("GIT_DIR naming another repository", testCodexGitDirElsewhere)
@@ -474,8 +512,8 @@ func testCodexHome(t *testing.T) {
 
 	t.Run("login alone", func(t *testing.T) {
 		f := setUp(t, true)
-		t.Setenv("FAKE_CODEX", "none")
-		if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
+		f.setenv("FAKE_CODEX", "none")
+		if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
 		for _, sub := range []string{"sandbox", "exec"} {
@@ -495,9 +533,9 @@ func testCodexHome(t *testing.T) {
 	})
 	t.Run("no login", func(t *testing.T) {
 		f := setUp(t, true)
-		t.Setenv("FAKE_CODEX", "none")
+		f.setenv("FAKE_CODEX", "none")
 		os.Remove(filepath.Join(f.codexHome, "auth.json"))
-		code, out, stderr := runDelegate(t, "--plan", f.plan, f.base+"..HEAD")
+		code, out, stderr := f.runDelegate(t, "--plan", f.plan, f.base+"..HEAD")
 		if code != 4 {
 			t.Fatalf("exit %d, want 4 for a review that could not run\n%s", code, stderr)
 		}
@@ -515,9 +553,9 @@ func testCodexHome(t *testing.T) {
 	t.Run("provider", func(t *testing.T) {
 		f := setUp(t, true)
 		f.writeGatewayConfig(t, "ngrok-ai")
-		t.Setenv("FAKE_CODEX", "none")
+		f.setenv("FAKE_CODEX", "none")
 		os.Remove(filepath.Join(f.codexHome, "auth.json"))
-		if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
+		if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr)
 		}
 		if files := homeOf(t, f, "exec"); len(files) != 0 {
@@ -527,8 +565,9 @@ func testCodexHome(t *testing.T) {
 }
 
 func testCodexReview(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	code, out, stderr := freshReview(t, "--model", "fake-model", "--plan", f.plan, f.base+"..HEAD")
+	code, out, stderr := f.freshReview(t, "--model", "fake-model", "--plan", f.plan, f.base+"..HEAD")
 	if code != 3 {
 		t.Fatalf("exit %d, want 3 for findings\n%s", code, stderr)
 	}
@@ -573,10 +612,11 @@ func testCodexReview(t *testing.T) {
 // GIT_DIR naming the repository under review, as git sets it for a hook,
 // reaches neither the review's worktree nor Codex.
 func testCodexGitDirUnderReview(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
-	t.Setenv("GIT_DIR", filepath.Join(f.repo, ".git"))
-	if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
+	f.setenv("FAKE_CODEX", "none")
+	f.setenv("GIT_DIR", filepath.Join(f.repo, ".git"))
+	if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
 	if location, _ := os.ReadFile(filepath.Join(f.log, "location")); len(location) != 0 {
@@ -587,19 +627,21 @@ func testCodexGitDirUnderReview(t *testing.T) {
 
 // GIT_DIR naming another repository is refused.
 func testCodexGitDirElsewhere(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
-	gitenvtest.Decoy(t)
-	os.Unsetenv("GIT_WORK_TREE")
-	if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 2 || !strings.Contains(stderr, "GIT_DIR") {
+	f.setenv("FAKE_CODEX", "none")
+	decoy, _ := gitenvtest.DecoyEnv(t)
+	f.setenv("GIT_DIR", filepath.Join(decoy, ".git"))
+	if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 2 || !strings.Contains(stderr, "GIT_DIR") {
 		t.Errorf("GIT_DIR naming another repository: exit %d\n%s", code, stderr)
 	}
 }
 
 func testCodexNoFindings(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
-	if code, out, stderr := freshReview(t, "--plan", f.plan, f.base+".."+f.tip); code != 0 || len(out.Findings) != 0 {
+	f.setenv("FAKE_CODEX", "none")
+	if code, out, stderr := f.freshReview(t, "--plan", f.plan, f.base+".."+f.tip); code != 0 || len(out.Findings) != 0 {
 		t.Errorf("exit %d, findings %v\n%s", code, out.Findings, stderr)
 	}
 	f.checkCleanedUp(t)
@@ -610,15 +652,16 @@ func testCodexNoFindings(t *testing.T) {
 // with nothing of the user's Codex configuration, and checks that its
 // sandbox starts before it reviews.
 func testCodexConfinement(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
+	f.setenv("FAKE_CODEX", "none")
 	tools := t.TempDir()
 	link := filepath.Join(t.TempDir(), "tools")
 	if err := os.Symlink(tools, link); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+link)
-	if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
+	f.setenv("PATH", f.env.Get("PATH")+string(os.PathListSeparator)+link)
+	if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
 	path := filepath.SplitList(string(must(os.ReadFile(filepath.Join(f.log, "path")))))
@@ -670,7 +713,7 @@ func testCodexConfinement(t *testing.T) {
 		t.Errorf("the sandbox was not tried with the review's permissions in %s: %q", wt, sandboxArgs)
 	}
 	common := run(t, f.repo, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
-	codex := must(filepath.EvalSymlinks(must(exec.LookPath("codex"))))
+	codex := must(filepath.EvalSymlinks(must(f.env.LookPath("codex"))))
 	entries := regexp.MustCompile(`"([^"]+)"=("[a-z]+"|\{[^}]*\})`).FindAllStringSubmatch(filesystem, -1)
 	readable := map[string]bool{}
 	for _, e := range entries {
@@ -702,6 +745,7 @@ func must[T any](v T, err error) T {
 }
 
 func testCodexFailures(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		mode string
 		args []string
@@ -710,10 +754,11 @@ func testCodexFailures(t *testing.T) {
 		{"hang", []string{"--timeout", "1"}},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
+			t.Parallel()
 			f := setUp(t, true)
-			t.Setenv("FAKE_CODEX", c.mode)
+			f.setenv("FAKE_CODEX", c.mode)
 			args := append(append([]string{"--plan", f.plan}, c.args...), f.base+"..HEAD")
-			if code, _, stderr := freshReview(t, args...); code != 4 {
+			if code, _, stderr := f.freshReview(t, args...); code != 4 {
 				t.Errorf("exit %d, want 4\n%s", code, stderr)
 			}
 			f.checkCleanedUp(t)
@@ -726,6 +771,7 @@ func testCodexFailures(t *testing.T) {
 // beside them where it may. gateway is the id of the model provider
 // agent-tools' config names, if any.
 func TestUnavailable(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		withCodex bool
@@ -747,15 +793,16 @@ func TestUnavailable(t *testing.T) {
 		{"Codex author, Codex asked for", true, "", map[string]string{"CODEX_SANDBOX": "seatbelt", "FAKE_CODEX": "none"}, []string{"--reviewer", "codex"}, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := setUp(t, c.withCodex)
 			if c.gateway != "" {
 				f.writeGatewayConfig(t, c.gateway)
 			}
 			for k, v := range c.env {
-				t.Setenv(k, v)
+				f.setenv(k, v)
 			}
 			args := append(append([]string{"--plan", f.plan}, c.args...), f.base+"..HEAD")
-			code, _, stderr := freshReview(t, args...)
+			code, _, stderr := f.freshReview(t, args...)
 			if code != c.want {
 				t.Fatalf("exit %d, want %d\n%s", code, c.want, stderr)
 			}
@@ -777,6 +824,7 @@ func TestUnavailable(t *testing.T) {
 // names, which the user's Codex configuration, ignored, cannot supply: its
 // table and its model on the command line, --model over the config's.
 func TestGateway(t *testing.T) {
+	t.Parallel()
 	const (
 		selects  = `model_provider="ngrok-ai"`
 		provider = `model_providers.ngrok-ai={name="ngrok.ai", base_url="https://gateway.example/v1", ` +
@@ -790,8 +838,8 @@ func TestGateway(t *testing.T) {
 		if gateway {
 			f.writeGatewayConfig(t, "ngrok-ai")
 		}
-		t.Setenv("FAKE_CODEX", "none")
-		code, out, stderr := freshReview(t, append(append([]string{"--plan", f.plan}, args...), f.base+"..HEAD")...)
+		f.setenv("FAKE_CODEX", "none")
+		code, out, stderr := f.freshReview(t, append(append([]string{"--plan", f.plan}, args...), f.base+"..HEAD")...)
 		if code != 0 {
 			t.Fatalf("exit %d, want 0\n%s", code, stderr)
 		}
@@ -814,6 +862,7 @@ func TestGateway(t *testing.T) {
 	}
 
 	t.Run("provider and its model", func(t *testing.T) {
+		t.Parallel()
 		args := review(t, true, "gateway-model")
 		for _, want := range [][]string{{"-c", selects}, {"-c", provider}, {"-m", "gateway-model"},
 			{"-c", "model_context_window=200000"}, {"-c", "analytics.enabled=false"}} {
@@ -823,6 +872,7 @@ func TestGateway(t *testing.T) {
 		}
 	})
 	t.Run("--model over the provider's", func(t *testing.T) {
+		t.Parallel()
 		args := review(t, true, "other-model", "--model", "other-model")
 		if !has(args, "-m", "other-model") || has(args, "-m", "gateway-model") {
 			t.Errorf("codex exec was not passed --model's model alone: %q", args)
@@ -832,6 +882,7 @@ func TestGateway(t *testing.T) {
 		}
 	})
 	t.Run("none named", func(t *testing.T) {
+		t.Parallel()
 		args := review(t, false, "")
 		for _, arg := range args {
 			if strings.HasPrefix(arg, "model_provider") || strings.HasPrefix(arg, "model_context_window") || arg == "-m" {
@@ -841,6 +892,7 @@ func TestGateway(t *testing.T) {
 	})
 	// A name or path holding `"` or `\` stays one TOML string.
 	t.Run("quotes and backslashes", func(t *testing.T) {
+		t.Parallel()
 		config := &codexConfig{Provider: codexProvider{ID: "ngrok-ai", Name: `ngrok "ai" \ x`,
 			BaseURL: "https://gateway.example/v1", AuthCommand: `/bin/c\at`, AuthArgs: []string{`/keys/a"b\c`}}}
 		args, err := config.args()
@@ -862,6 +914,7 @@ func TestGateway(t *testing.T) {
 // the model given. It needs the real codex, so it runs only with
 // AGENT_TOOLS_REAL_CODEX=1.
 func testGatewayRealCodex(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("AGENT_TOOLS_REAL_CODEX") != "1" {
 		t.Skip("set AGENT_TOOLS_REAL_CODEX=1 to run the codex on PATH against a local stand-in for the gateway")
 	}
@@ -923,6 +976,7 @@ func testGatewayRealCodex(t *testing.T) {
 }
 
 func TestRedCheck(t *testing.T) {
+	t.Parallel()
 	t.Run("never on the host", testRedCheckNotOnHost)
 }
 
@@ -930,6 +984,7 @@ func TestRedCheck(t *testing.T) {
 // repository's test command where it runs, whatever the settings say: the
 // commits under review may be anyone's, and red-check runs them.
 func testRedCheckNotOnHost(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		args []string
@@ -938,8 +993,9 @@ func testRedCheckNotOnHost(t *testing.T) {
 		{"codex", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := setUp(t, true)
-			t.Setenv("FAKE_CODEX", "none")
+			f.setenv("FAKE_CODEX", "none")
 			marker := filepath.Join(t.TempDir(), "ran")
 			writeSettings(t, f, `{"suites": [{"name": "txt", "test": "touch `+marker+`; false", "build": "touch `+marker+`", `+
 				`"testFiles": ["*_test.txt"]}]}`)
@@ -950,7 +1006,7 @@ func testRedCheckNotOnHost(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 			args := append(append([]string{}, c.args...), "--plan", f.plan, f.base+"..HEAD")
-			if code := Main(t.Context(), args, nil, &stdout, &stderr); code != 0 {
+			if code := Main(f.ctx(t), args, nil, &stdout, &stderr); code != 0 {
 				t.Fatalf("exit %d\n%s", code, stderr.String())
 			}
 			if _, err := os.Stat(marker); err == nil {
@@ -971,12 +1027,13 @@ func testRedCheckNotOnHost(t *testing.T) {
 }
 
 func TestPrintPrompt(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, false)
 	os.WriteFile(filepath.Join(f.repo, ".git", "items.md"), []byte("Thread T1: make it three lines\n"), 0o644)
 
 	var stdout, stderr bytes.Buffer
 	args := []string{"--print-prompt", "--plan", f.plan, "--items", ".git/items.md", f.base + "..HEAD"}
-	if code := Main(t.Context(), args, nil, &stdout, &stderr); code != 0 {
+	if code := Main(f.ctx(t), args, nil, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d\n%s", code, stderr.String())
 	}
 	prompt := stdout.String()
@@ -998,11 +1055,12 @@ func TestPrintPrompt(t *testing.T) {
 // The goal statement reaches Codex with known secret shapes taken out, as
 // the items and earlier findings do.
 func TestGoalRedacted(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
-	t.Setenv("FAKE_CODEX", "none")
+	f.setenv("FAKE_CODEX", "none")
 	token := "ghp_" + strings.Repeat("d", 36)
 	f.setGoal(t, "", "Grow the code; the CI token "+token+" stays out.\nBuilds on: nothing found.\nQualities: none moved.\nLikely next changes: none.")
-	if code, _, stderr := freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
+	if code, _, stderr := f.freshReview(t, "--plan", f.plan, f.base+"..HEAD"); code != 0 {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
 	prompt := string(must(os.ReadFile(filepath.Join(f.log, "prompt"))))
@@ -1014,6 +1072,7 @@ func TestGoalRedacted(t *testing.T) {
 // The goal statement is the Goal of the plan --plan names, or of the part
 // --part names, never the other's.
 func TestGoalFromPlan(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		// plan returns --plan and --part's arguments, given the plan's
@@ -1032,11 +1091,12 @@ func TestGoalFromPlan(t *testing.T) {
 		}, "Add the third line alone.", "Grow the code to three lines."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := setUp(t, true)
-			t.Setenv("FAKE_CODEX", "none")
+			f.setenv("FAKE_CODEX", "none")
 			part := f.addPart(t)
 			args := append(c.plan(f.plan, part), f.base+"..HEAD")
-			if code, _, stderr := freshReview(t, args...); code != 0 {
+			if code, _, stderr := f.freshReview(t, args...); code != 0 {
 				t.Fatalf("exit %d\n%s", code, stderr)
 			}
 			prompt := string(must(os.ReadFile(filepath.Join(f.log, "prompt"))))
@@ -1051,13 +1111,14 @@ func TestGoalFromPlan(t *testing.T) {
 // A hint to run a review elsewhere names the plan and part given, the
 // plan quoted where the shell would split it.
 func TestGoalHint(t *testing.T) {
+	t.Parallel()
 	f := setUp(t, true)
 	f.plans.Dir = filepath.Join(t.TempDir(), "my plans", "agents")
 	f.writeConfig(t)
-	f.plan = must(f.plans.New(plans.NewOptions{Title: "Grow the code", Slug: "grow", Goal: "Grow the code."}, time.Now())).Plan
+	f.plan = must(f.plans.New(t.Context(), plans.NewOptions{Title: "Grow the code", Slug: "grow", Goal: "Grow the code."}, time.Now())).Plan
 	f.addPart(t)
-	t.Setenv("FAKE_CODEX", "unauthenticated")
-	code, _, stderr := runDelegate(t, "--reviewer", "codex", "--plan", f.plan, "--part", "P1", f.base+"..HEAD")
+	f.setenv("FAKE_CODEX", "unauthenticated")
+	code, _, stderr := f.runDelegate(t, "--reviewer", "codex", "--plan", f.plan, "--part", "P1", f.base+"..HEAD")
 	want := "`agent-review --print-prompt --reviewer codex --plan '" + f.plan + "' --part P1 " + f.base + "..HEAD`"
 	if code != 4 || !strings.Contains(stderr, want) {
 		t.Errorf("exit %d, want the hint %s\n%s", code, want, stderr)
@@ -1065,6 +1126,7 @@ func TestGoalHint(t *testing.T) {
 }
 
 func TestRefusals(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		// args returns the arguments, given the fixture.
@@ -1074,7 +1136,7 @@ func TestRefusals(t *testing.T) {
 	}{
 		{"no goal", func(t *testing.T, f *fixture) []string { return []string{f.base + "..HEAD"} }, "--plan"},
 		{"empty goal", func(t *testing.T, f *fixture) []string {
-			created := must(f.plans.New(plans.NewOptions{Title: "No goal", Slug: "no-goal"}, time.Now()))
+			created := must(f.plans.New(t.Context(), plans.NewOptions{Title: "No goal", Slug: "no-goal"}, time.Now()))
 			return []string{"--plan", created.Plan, f.base + "..HEAD"}
 		}, "agent-plan section"},
 		{"not a plan", func(t *testing.T, f *fixture) []string {
@@ -1108,9 +1170,10 @@ func TestRefusals(t *testing.T) {
 		{"symmetric difference", func(t *testing.T, f *fixture) []string { return []string{"--plan", f.plan, "HEAD...HEAD~1"} }, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := setUp(t, true)
 			args := c.args(t, f)
-			code, _, stderr := freshReview(t, args...)
+			code, _, stderr := f.freshReview(t, args...)
 			reason := strings.TrimPrefix(strings.TrimSpace(stderr), "agent-review: refused: ")
 			if code != 2 || !refusal.SaysInstead(reason) || !strings.Contains(reason, c.says) {
 				t.Errorf("%v: exit %d, %q", args, code, stderr)

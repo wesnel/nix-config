@@ -85,7 +85,7 @@ func TestPendingPlanReviewOf(t *testing.T) {
 			t.Parallel()
 			conf := testConfig(t)
 			held := newPlan(t, conf, "held")
-			made, err := conf.New(NewOptions{Title: "Other", Slug: "other", Sessions: []string{"claude:abc"}, Harness: "claude"}, day)
+			made, err := conf.New(t.Context(), NewOptions{Title: "Other", Slug: "other", Sessions: []string{"claude:abc"}, Harness: "claude"}, day)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,7 +138,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 			t.Parallel()
 			conf := testConfig(t)
 			p := newPlan(t, conf, "x")
-			conf.Remind(c.input, "claude")
+			conf.Remind(t.Context(), c.input, "claude")
 			if _, pending, err := p.PendingPlanReview("abc"); err != nil || pending != c.pending {
 				t.Errorf("pending %v, %v; want %v", pending, err, c.pending)
 			}
@@ -155,7 +155,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 		json.Unmarshal(event("design-reviewer", "/nowhere", true), &fields)
 		fields["agent_id"] = "a1"
 		input, _ := json.Marshal(fields)
-		conf.Remind(input, "claude")
+		conf.Remind(t.Context(), input, "claude")
 		if _, pending, err := p.PendingPlanReview("abc"); err != nil || pending {
 			t.Errorf("pending %v, %v; want none", pending, err)
 		}
@@ -172,7 +172,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(log, 0o644) })
-		out := conf.Remind(event("design-reviewer", "/nowhere", true), "claude")
+		out := conf.Remind(t.Context(), event("design-reviewer", "/nowhere", true), "claude")
 		if !strings.Contains(string(out), "not recorded") || !strings.Contains(string(out), p.File()) {
 			t.Errorf("output %s; want it to say the start was not recorded in %s", out, p.File())
 		}
@@ -192,7 +192,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 		}
 		notice, _ := json.Marshal(map[string]any{"session_id": "abc", "cwd": "/nowhere", "hook_event_name": "UserPromptSubmit",
 			"prompt": "<task-notification>\n<summary>Agent \"Design review of the plan\" finished</summary>\n</task-notification>"})
-		out := string(conf.Remind(notice, "claude"))
+		out := string(conf.Remind(t.Context(), notice, "claude"))
 		for _, p := range []Plan{a, b} {
 			if !strings.Contains(out, "--item "+p.Name+" --kind plan-reviewed") {
 				t.Errorf("reminder %s does not say how to answer the review in %s", out, p.File())
@@ -208,7 +208,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 		conf := testConfig(t)
 		newPlan(t, conf, "aaa")
 		newPlan(t, conf, "zzz")
-		part, _, _ := conf.Locate("abc", "")
+		part, _, _ := conf.Locate(t.Context(), "abc", "")
 		found, _ := conf.Find(FindOptions{Session: "abc"})
 		var held Plan
 		for _, f := range found {
@@ -226,7 +226,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 		}
 		notice, _ := json.Marshal(map[string]any{"session_id": "abc", "cwd": "/nowhere", "hook_event_name": "UserPromptSubmit",
 			"prompt": "<task-notification>\n<summary>Agent \"Build the loop\" finished</summary>\n</task-notification>"})
-		out := string(conf.Remind(notice, "claude"))
+		out := string(conf.Remind(t.Context(), notice, "claude"))
 		if !strings.Contains(out, "outcome in "+part.File()) {
 			t.Errorf("reminder %s does not ask for the part's outcome in %s", out, part.File())
 		}
@@ -259,7 +259,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 				conf := testConfig(t)
 				newPlan(t, conf, "aaa")
 				newPlan(t, conf, "zzz")
-				first, _, ok := conf.Locate("abc", "")
+				first, _, ok := conf.Locate(t.Context(), "abc", "")
 				if !ok {
 					t.Fatal("no plan for the session")
 				}
@@ -286,12 +286,12 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 				input, _ := json.Marshal(map[string]any{"session_id": "abc", "cwd": "/nowhere", "hook_event_name": "PostToolUse",
 					"tool_name": "Agent", "tool_input": map[string]any{"subagent_type": "design-reviewer", "description": "Design review",
 						"prompt": prompt}, "tool_response": map[string]any{"isAsync": !c.foreground}})
-				out := conf.Remind(input, "claude")
+				out := conf.Remind(t.Context(), input, "claude")
 				if !c.foreground {
 					// A background review's reminder comes with its task-notification.
 					notice, _ := json.Marshal(map[string]any{"session_id": "abc", "cwd": "/nowhere", "hook_event_name": "UserPromptSubmit",
 						"prompt": "<task-notification>\n<summary>Agent \"Design review\" finished</summary>\n</task-notification>"})
-					out = conf.Remind(notice, "claude")
+					out = conf.Remind(t.Context(), notice, "claude")
 				}
 				if !strings.Contains(string(out), want.File()) {
 					t.Errorf("reminder %s does not name %s", out, want.File())
@@ -324,7 +324,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 			t.Fatalf("git init: %v %s", err, out)
 		}
 		mine := newPlan(t, conf, "mine")
-		made, err := conf.New(NewOptions{Title: "Theirs", Slug: "theirs", Worktrees: []string{repo},
+		made, err := conf.New(t.Context(), NewOptions{Title: "Theirs", Slug: "theirs", Worktrees: []string{repo},
 			Sessions: []string{"claude:xyz"}, Harness: "claude"}, day)
 		if err != nil {
 			t.Fatal(err)
@@ -334,7 +334,7 @@ func TestRemindRecordsDesignReview(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.MkdirAll(filepath.Join(repo, "sub"), 0o755)
-		conf.Remind(event("design-reviewer", filepath.Join(repo, "sub"), true), "claude")
+		conf.Remind(t.Context(), event("design-reviewer", filepath.Join(repo, "sub"), true), "claude")
 		if _, pending, _ := mine.PendingPlanReview("abc"); !pending {
 			t.Error("the session's own plan has no pending review")
 		}

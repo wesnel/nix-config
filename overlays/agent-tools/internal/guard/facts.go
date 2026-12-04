@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -28,7 +30,7 @@ type gitCall struct {
 }
 
 // gitCalls are the git commands text runs, started in dir.
-func gitCalls(text, dir string, depth int) []gitCall {
+func gitCalls(ctx context.Context, text, dir string, depth int) []gitCall {
 	if depth > maxDepth {
 		return nil
 	}
@@ -36,7 +38,7 @@ func gitCalls(text, dir string, depth int) []gitCall {
 	cwd := dir
 	v := visitor{
 		script: func(text string) string {
-			out = append(out, gitCalls(text, cwd, depth+1)...)
+			out = append(out, gitCalls(ctx, text, cwd, depth+1)...)
 			return ""
 		},
 		call: func(c call) string {
@@ -45,9 +47,9 @@ func gitCalls(text, dir string, depth int) []gitCall {
 			switch {
 			case len(w) == 0 || c.expands[0]:
 			case w[0] == "cd" || w[0] == "pushd":
-				cwd = cdTarget(c, cwd)
+				cwd = cdTarget(ctx, c, cwd)
 			case base(w[0]) == "git":
-				if g, ok := locatedGitCall(w, cwd); ok {
+				if g, ok := locatedGitCall(ctx, w, cwd); ok {
 					out = append(out, g)
 				}
 			}
@@ -56,18 +58,18 @@ func gitCalls(text, dir string, depth int) []gitCall {
 	}
 	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 {
-			unwrap(call{words: words, expands: expands}, v)
+			unwrap(ctx, call{words: words, expands: expands}, v)
 		}
 	}
 	return out
 }
 
-func locatedGitCall(w []string, cwd string) (gitCall, bool) {
+func locatedGitCall(ctx context.Context, w []string, cwd string) (gitCall, bool) {
 	where, i := cwd, 1
 	for i < len(w) && strings.HasPrefix(w[i], "-") {
 		switch {
 		case w[i] == "-C" && i+1 < len(w):
-			if where = expandPath(w[i+1], where); !filepath.IsAbs(where) {
+			if where = expandPath(ctx, w[i+1], where); !filepath.IsAbs(where) {
 				where = ""
 			}
 		case w[i] == "--git-dir" || w[i] == "--work-tree" || strings.HasPrefix(w[i], "--git-dir=") || strings.HasPrefix(w[i], "--work-tree="):
@@ -86,8 +88,8 @@ func locatedGitCall(w []string, cwd string) (gitCall, bool) {
 
 // toplevel is the top level of the worktree dir is in, free of symlinks,
 // or "".
-func toplevel(dir string) string {
-	top, ok := gitState{dir: dir}.run("rev-parse", "--show-toplevel")
+func toplevel(ctx context.Context, dir string) string {
+	top, ok := gitState{dir: dir}.run(ctx, "rev-parse", "--show-toplevel")
 	if !ok {
 		return ""
 	}
@@ -102,9 +104,9 @@ func toplevel(dir string) string {
 // session's scratch directory. A worktree of a repository outside them is
 // not, even where the worktree itself lies under one. Where git cannot
 // say, it reports false.
-func inScratchRepo(dir string) bool {
-	common, ok := gitState{dir: dir}.run("rev-parse", "--path-format=absolute", "--git-common-dir")
-	return ok && slices.ContainsFunc(scratchRoots(), func(root string) bool { return within(common, root) })
+func inScratchRepo(ctx context.Context, dir string) bool {
+	common, ok := gitState{dir: dir}.run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	return ok && slices.ContainsFunc(scratchRoots(env.From(ctx)), func(root string) bool { return within(common, root) })
 }
 
 // summaryLine is the line git commit prints for the commit it made.
@@ -194,7 +196,7 @@ func branchOption(args []string, names ...string) string {
 }
 
 // newWorktree is the worktree a `git worktree add` made, or "".
-func newWorktree(g gitCall) string {
+func newWorktree(ctx context.Context, g gitCall) string {
 	if g.sub != "worktree" || len(g.args) < 2 || g.args[0] != "add" {
 		return ""
 	}
@@ -203,7 +205,7 @@ func newWorktree(g gitCall) string {
 		switch a := g.args[i]; {
 		case a == "--":
 			if i+1 < len(g.args) {
-				return expandPath(g.args[i+1], g.dir)
+				return expandPath(ctx, g.args[i+1], g.dir)
 			}
 			return ""
 		case strings.HasPrefix(a, "-"):
@@ -211,7 +213,7 @@ func newWorktree(g gitCall) string {
 				i++
 			}
 		default:
-			return expandPath(a, g.dir)
+			return expandPath(ctx, a, g.dir)
 		}
 	}
 	return ""
@@ -226,8 +228,8 @@ func newWorktree(g gitCall) string {
 // (plans.Config.LinkEvidence). A worktree or branch made in a repository
 // inScratchRepo is filed in no plan. Every failure leaves the plan as it
 // was.
-func recordFacts(session, cwd, command string, texts []string, now time.Time) (context []string) {
-	c, err := plans.Load()
+func recordFacts(ctx context.Context, session, cwd, command string, texts []string, now time.Time) (context []string) {
+	c, err := plans.Load(env.From(ctx))
 	if err != nil {
 		return nil
 	}
@@ -236,41 +238,41 @@ func recordFacts(session, cwd, command string, texts []string, now time.Time) (c
 	printed := map[string]bool{}
 	var committedIn []string
 	commitCalls := map[string]int{}
-	for _, g := range gitCalls(command, cwd, 0) {
+	for _, g := range gitCalls(ctx, command, cwd, 0) {
 		if g.sub == "commit" {
-			context = append(context, recordPrintedCommits(c, session, g, output, printed, logged, now)...)
-			if top := toplevel(g.dir); top != "" {
+			context = append(context, recordPrintedCommits(ctx, c, session, g, output, printed, logged, now)...)
+			if top := toplevel(ctx, g.dir); top != "" {
 				if commitCalls[top]++; commitCalls[top] == 1 {
 					committedIn = append(committedIn, top)
 				}
 			}
 			continue
 		}
-		recordBranchFact(c, session, g, now)
+		recordBranchFact(ctx, c, session, g, now)
 	}
 	for _, dir := range committedIn {
-		for _, r := range reflogCommits(c, dir, commitCalls[dir], logged, now) {
-			context = append(context, recordCommitFact(c, session, dir, r, logged, now)...)
+		for _, r := range reflogCommits(ctx, c, dir, commitCalls[dir], logged, now) {
+			context = append(context, recordCommitFact(ctx, c, session, dir, r, logged, now)...)
 		}
 	}
-	recordPushFacts(c, session, cwd, command, texts, now)
+	recordPushFacts(ctx, c, session, cwd, command, texts, now)
 	return context
 }
 
-func locateFactPlan(c plans.Config, session, dir string) (plans.Plan, string, bool) {
+func locateFactPlan(ctx context.Context, c plans.Config, session, dir string) (plans.Plan, string, bool) {
 	top := ""
 	if dir != "" {
-		top = toplevel(dir)
+		top = toplevel(ctx, dir)
 	}
-	return c.Locate(session, top)
+	return c.Locate(ctx, session, top)
 }
 
-func recordPrintedCommits(c plans.Config, session string, g gitCall, output string, printed, logged map[string]bool, now time.Time) (context []string) {
+func recordPrintedCommits(ctx context.Context, c plans.Config, session string, g gitCall, output string, printed, logged map[string]bool, now time.Time) (context []string) {
 	for _, m := range summaryLine.FindAllStringSubmatch(output, -1) {
 		if printed[m[0]] {
 			continue
 		}
-		if _, ok := (gitState{dir: g.dir}).run("cat-file", "-e", m[2]+"^{commit}"); !ok {
+		if _, ok := (gitState{dir: g.dir}).run(ctx, "cat-file", "-e", m[2]+"^{commit}"); !ok {
 			continue
 		}
 		printed[m[0]] = true
@@ -279,7 +281,7 @@ func recordPrintedCommits(c plans.Config, session string, g gitCall, output stri
 			branch = ""
 		}
 		r := reflogCommit{revision: m[2], branch: branch, subject: m[3]}
-		context = append(context, recordCommitFact(c, session, g.dir, r, logged, now)...)
+		context = append(context, recordCommitFact(ctx, c, session, g.dir, r, logged, now)...)
 	}
 	return context
 }
@@ -287,25 +289,25 @@ func recordPrintedCommits(c plans.Config, session string, g gitCall, output stri
 // recordCommitFact files the commit r in the plan RecordCommit picks,
 // unless its repository is scratch, made to try something, which is no
 // plan's work.
-func recordCommitFact(c plans.Config, session, dir string, r reflogCommit, logged map[string]bool, now time.Time) (context []string) {
-	if inScratchRepo(dir) {
+func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, r reflogCommit, logged map[string]bool, now time.Time) (context []string) {
+	if inScratchRepo(ctx, dir) {
 		return nil
 	}
 	who := session
 	if strings.ContainsAny(who, " \t\r\n") {
 		who = ""
 	}
-	top := toplevel(dir)
+	top := toplevel(ctx, dir)
 	e := plans.Event{Branch: r.branch, Commit: r.subject, Summary: r.subject, Worktree: top}
-	if identity, err := plans.CommitIdentity(top, r.revision); err == nil {
+	if identity, err := plans.CommitIdentity(ctx, top, r.revision); err == nil {
 		e.Repository, e.Revision = identity.Repository, identity.Revision
 		logged[identity.Revision] = true
 	}
-	p, created, err := c.RecordCommit(who, top, e, now)
+	p, created, err := c.RecordCommit(ctx, who, top, e, now)
 	if err != nil {
 		return nil
 	}
-	c.LinkEvidence(p.File(), now)
+	c.LinkEvidence(ctx, p.File(), now)
 	if created {
 		context = append(context, fmt.Sprintf("No plan named this session or worktree, so %s was made for this commit. "+
 			"Write its goal and steps with `agent-plan section` and `agent-plan step` as the plan-work skill says, or, if the work belongs to another plan, say so in your report.", p.File()))
@@ -322,58 +324,58 @@ func recordCommitFact(c plans.Config, session, dir string, r reflogCommit, logge
 	return context
 }
 
-func recordBranchFact(c plans.Config, session string, g gitCall, now time.Time) {
+func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
 	name, start, switched := newBranch(g)
-	if (newWorktree(g) == "" && name == "") || inScratchRepo(g.dir) {
+	if (newWorktree(ctx, g) == "" && name == "") || inScratchRepo(ctx, g.dir) {
 		return
 	}
 	state := gitState{dir: g.dir}
-	recordWorktreeFact(c, session, g, now)
+	recordWorktreeFact(ctx, c, session, g, now)
 	if name == "" {
 		return
 	}
 	if switched {
-		if current, _ := state.run("branch", "--show-current"); current != name {
+		if current, _ := state.run(ctx, "branch", "--show-current"); current != name {
 			return
 		}
 		if start == "" {
-			start, _ = state.run("rev-parse", "--abbrev-ref", "@{-1}")
+			start, _ = state.run(ctx, "rev-parse", "--abbrev-ref", "@{-1}")
 		}
 	} else {
-		if _, ok := state.run("rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
+		if _, ok := state.run(ctx, "rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
 			return
 		}
 		if start == "" {
-			start, _ = state.run("branch", "--show-current")
+			start, _ = state.run(ctx, "branch", "--show-current")
 		}
 	}
 	value := name
 	if start != "" {
 		value = start + ".." + name
 	}
-	if p, part, ok := locateFactPlan(c, session, g.dir); ok {
+	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
 		if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
-			c.LinkEvidence(p.File(), now)
+			c.LinkEvidence(ctx, p.File(), now)
 		}
 	}
 }
 
-func recordWorktreeFact(c plans.Config, session string, g gitCall, now time.Time) {
-	path := newWorktree(g)
+func recordWorktreeFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
+	path := newWorktree(ctx, g)
 	if path == "" {
 		return
 	}
 	real, err := filepath.EvalSymlinks(path)
-	if err != nil || toplevel(real) != real {
+	if err != nil || toplevel(ctx, real) != real {
 		return
 	}
-	if p, part, ok := locateFactPlan(c, session, g.dir); ok {
+	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
 		p.AddToProperty(part, "WORKTREES", real, now)
 	}
 }
 
-func recordPushFacts(c plans.Config, session, cwd, command string, texts []string, now time.Time) {
-	who := pushers(command, 0)
+func recordPushFacts(ctx context.Context, c plans.Config, session, cwd, command string, texts []string, now time.Time) {
+	who := pushers(ctx, command, 0)
 	// agent-pr push and open log their pushes, and open its pull request,
 	// themselves, in either harness.
 	delete(who, "agent-pr push")
@@ -381,7 +383,7 @@ func recordPushFacts(c plans.Config, session, cwd, command string, texts []strin
 	if len(who) == 0 {
 		return
 	}
-	p, part, ok := locateFactPlan(c, session, cwd)
+	p, part, ok := locateFactPlan(ctx, c, session, cwd)
 	if !ok {
 		return
 	}
@@ -402,13 +404,13 @@ type reflogCommit struct{ revision, branch, subject string }
 // among the top calls entries of HEAD's reflog: those git commit wrote in
 // the last reflogWindow, skipping those this call recorded (logged), down
 // to the first any plan has already recorded, by its object ID.
-func reflogCommits(c plans.Config, dir string, calls int, logged map[string]bool, now time.Time) []reflogCommit {
+func reflogCommits(ctx context.Context, c plans.Config, dir string, calls int, logged map[string]bool, now time.Time) []reflogCommit {
 	state := gitState{dir: dir}
-	text, ok := state.run("log", "-g", "-n", fmt.Sprint(calls), "--format=%H%x1f%ct%x1f%gs%x1f%s", "HEAD")
+	text, ok := state.run(ctx, "log", "-g", "-n", fmt.Sprint(calls), "--format=%H%x1f%ct%x1f%gs%x1f%s", "HEAD")
 	if !ok {
 		return nil
 	}
-	branch, _ := state.run("branch", "--show-current")
+	branch, _ := state.run(ctx, "branch", "--show-current")
 	var out []reflogCommit
 	for _, line := range strings.Split(text, "\n") {
 		f := strings.SplitN(line, "\x1f", 4)

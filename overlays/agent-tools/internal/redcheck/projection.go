@@ -54,7 +54,7 @@ type testSelection struct {
 	inlineCode    map[string]bool
 }
 
-func selectedFiles(top, parent, commit string, globs []string) ([]string, error) {
+func selectedFiles(w git.Where, top, parent, commit string, globs []string) ([]string, error) {
 	if len(globs) == 0 {
 		return nil, nil
 	}
@@ -62,16 +62,17 @@ func selectedFiles(top, parent, commit string, globs []string) ([]string, error)
 	for i, glob := range globs {
 		paths[i] = ":(glob)" + glob
 	}
-	return changedFiles(top, parent, commit, paths)
+	return changedFiles(w, top, parent, commit, paths)
 }
 
-// selectTests is what suite tests in commit, whose parent is parent.
-func selectTests(top, parent, commit string, suite Suite) (*testSelection, error) {
-	whole, err := selectedFiles(top, parent, commit, suite.TestFiles)
+// selectTests is what suite tests in commit, whose parent is parent, with
+// w's git.
+func selectTests(w git.Where, top, parent, commit string, suite Suite) (*testSelection, error) {
+	whole, err := selectedFiles(w, top, parent, commit, suite.TestFiles)
 	if err != nil {
 		return nil, err
 	}
-	inline, err := selectedFiles(top, parent, commit, suite.InlineTestFiles)
+	inline, err := selectedFiles(w, top, parent, commit, suite.InlineTestFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,7 @@ func selectTests(top, parent, commit string, suite Suite) (*testSelection, error
 			return nil, refusal.New("suite %q selects %s as an inline test file, but red-check has no way to split a %q file's tests from its code; select its tests as testFiles, or report this check as unproven",
 				suite.Name, path, filepath.Ext(path))
 		}
-		before, after, err := inlineSources(top, parent, commit, path)
+		before, after, err := inlineSources(w, top, parent, commit, path)
 		if err != nil {
 			return nil, err
 		}
@@ -103,12 +104,12 @@ func selectTests(top, parent, commit string, suite Suite) (*testSelection, error
 }
 
 // inlineSources are an inline test file's bytes at parent and at commit,
-// both regular files of one mode.
-func inlineSources(top, parent, commit, path string) ([]byte, []byte, error) {
+// both regular files of one mode, read with w's git.
+func inlineSources(w git.Where, top, parent, commit, path string) ([]byte, []byte, error) {
 	var contents [][]byte
 	var previousMode string
 	for _, revision := range []string{parent, commit} {
-		mode, err := git.Run("-C", top, "ls-tree", "--format=%(objectmode)", revision, "--", ":(literal)"+path)
+		mode, err := w.Run("-C", top, "ls-tree", "--format=%(objectmode)", revision, "--", ":(literal)"+path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -116,7 +117,7 @@ func inlineSources(top, parent, commit, path string) ([]byte, []byte, error) {
 			return nil, nil, refusal.New("an inline test file must be an existing regular file whose mode the commit leaves alone: %s", path)
 		}
 		previousMode = mode
-		data, err := git.Bytes(nil, "-C", top, "cat-file", "blob", revision+":"+path)
+		data, err := w.Bytes(nil, "-C", top, "cat-file", "blob", revision+":"+path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -164,13 +165,13 @@ func rustProduction(source []byte) ([]byte, error) {
 	return source[:tokens[len(tokens)-1].end], nil
 }
 
-func (s *testSelection) apply(worktree, commit string) error {
+func (s *testSelection) apply(w git.Where, worktree, commit string) error {
 	if len(s.whole) > 0 {
 		paths := make([]string, len(s.whole))
 		for i, path := range s.whole {
 			paths[i] = ":(literal)" + path
 		}
-		if _, err := git.RunLong(nil, append([]string{"-C", worktree, "restore", "--source", commit, "--staged", "--worktree", "--"}, paths...)...); err != nil {
+		if _, err := w.RunLong(nil, append([]string{"-C", worktree, "restore", "--source", commit, "--staged", "--worktree", "--"}, paths...)...); err != nil {
 			return err
 		}
 	}

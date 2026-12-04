@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/git"
 )
 
 // instructionRepo makes a repository whose BASE commit holds base and whose
@@ -49,6 +51,7 @@ func listedDocs(docs []instructionDoc) []string {
 }
 
 func TestInstructionDocs(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name      string
 		base, tip map[string]string
@@ -132,7 +135,7 @@ func TestInstructionDocs(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir, base, tip := instructionRepo(t, c.base, c.tip)
-			docs, more, err := instructionDocs(dir, base, tip)
+			docs, more, err := instructionDocs(git.In(t.Context()), dir, base, tip)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -146,6 +149,7 @@ func TestInstructionDocs(t *testing.T) {
 	}
 
 	t.Run("the general review's prompt lists them, a focused review's does not", func(t *testing.T) {
+		t.Parallel()
 		f := setUp(t, false)
 		os.WriteFile(filepath.Join(f.repo, "AGENTS.md"), []byte("Read docs/style.md.\n"), 0o644)
 		os.MkdirAll(filepath.Join(f.repo, "docs"), 0o755)
@@ -160,7 +164,7 @@ func TestInstructionDocs(t *testing.T) {
 			t.Helper()
 			var stdout, stderr bytes.Buffer
 			args := append(append([]string{"--print-prompt", "--plan", f.plan}, extra...), base+"..HEAD")
-			if code := Main(t.Context(), args, nil, &stdout, &stderr); code != 0 {
+			if code := Main(f.ctx(t), args, nil, &stdout, &stderr); code != 0 {
 				t.Fatalf("exit %d\n%s", code, stderr.String())
 			}
 			return stdout.String()
@@ -178,9 +182,10 @@ func TestInstructionDocs(t *testing.T) {
 	})
 
 	t.Run("a repository with none says so", func(t *testing.T) {
+		t.Parallel()
 		f := setUp(t, false)
 		var stdout, stderr bytes.Buffer
-		if code := Main(t.Context(), []string{"--print-prompt", "--plan", f.plan, f.base + "..HEAD"}, nil, &stdout, &stderr); code != 0 {
+		if code := Main(f.ctx(t), []string{"--print-prompt", "--plan", f.plan, f.base + "..HEAD"}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d\n%s", code, stderr.String())
 		}
 		if !strings.Contains(stdout.String(), "## Instruction docs\n\nThe repository keeps none") {
@@ -200,7 +205,7 @@ func TestInstructionDocs(t *testing.T) {
 		}
 		base["AGENTS.md"] = names.String()
 		dir, b, tp := instructionRepo(t, base, tip)
-		docs, more, err := instructionDocs(dir, b, tp)
+		docs, more, err := instructionDocs(git.In(t.Context()), dir, b, tp)
 		if err != nil {
 			t.Fatal(err)
 		}

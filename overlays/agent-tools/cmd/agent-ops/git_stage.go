@@ -90,7 +90,7 @@ func stageInChild(args []string) ([]byte, error) {
 		}
 	}
 	gitenv.SetNoConfig()
-	if err := git.CheckConfigStrict(worktree); err != nil {
+	if err := git.In(context.Background()).CheckConfigStrict(worktree); err != nil {
 		return nil, err
 	}
 	// Git looks for a repository's objects to recognise it; its sandbox

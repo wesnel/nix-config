@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/checkedfile"
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -485,12 +487,12 @@ var scratchRoots = guard.ScratchRoots
 // outside Claude Code's sandbox and plans are pushed to the plans'
 // remote, so the file must be in the caller's worktree or a scratch root,
 // and not a credential, as checkedfile.Read checks.
-func readTextFile(path string) (string, error) {
-	roots := scratchRoots()
-	if top, _ := checkout(); top != "" {
+func readTextFile(ctx context.Context, path string) (string, error) {
+	roots := scratchRoots(ctx)
+	if top, _ := checkout(ctx); top != "" {
 		roots = append(roots, top)
 	}
-	data, err := checkedfile.Read(path, roots)
+	data, err := checkedfile.Read(ctx, path, roots)
 	write := "write the text to a file of its own under $TMPDIR, and pass that as `--text-file FILE`"
 	switch {
 	case errors.Is(err, checkedfile.ErrLinked):
@@ -509,10 +511,14 @@ type multi []string
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
-func main() { os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)) }
+func main() {
+	os.Exit(Main(env.With(context.Background(), env.Process()), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
 
-// Main runs agent-plan with args and returns its exit code.
-func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// Main runs agent-plan with args, in the Env of ctx, and returns its exit
+// code.
+func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	e := env.From(ctx)
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -523,13 +529,13 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if args[0] == "quota-stop" {
 		// Before plans.Load: it runs before every tool call.
-		return quotaStop(args[1:], stdin, stdout, stderr)
+		return quotaStop(e, args[1:], stdin, stdout, stderr)
 	}
 	if args[0] == "codex-usage" {
-		return codexUsage(args[1:], stderr)
+		return codexUsage(ctx, args[1:], stderr)
 	}
 	if args[0] == "statusline" {
-		return statusLine(stdin, stdout)
+		return statusLine(ctx, stdin, stdout)
 	}
 	if args[0] == "remind" {
 		harness := "claude"
@@ -543,10 +549,10 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// A failure asks for nothing, quietly.
 		input := readAll(stdin)
 		var out []byte
-		if c, err := plans.Load(); err == nil {
-			out = c.Remind(input, harness)
+		if c, err := plans.Load(e); err == nil {
+			out = c.Remind(ctx, input, harness)
 		}
-		if line := prompttime.Remind(prompttime.DefaultDir(), input, time.Now()); line != "" {
+		if line := prompttime.Remind(prompttime.DefaultDir(e), input, time.Now()); line != "" {
 			out = plans.WithContext(out, input, line)
 		}
 		if len(out) > 0 {
@@ -554,7 +560,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	return run(args[0], args[1:], stdin, stdout, stderr)
+	return run(ctx, args[0], args[1:], stdin, stdout, stderr)
 }
 
 // parse parses flags wherever they fall among the positional arguments,
@@ -573,26 +579,27 @@ func parse(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]stri
 	}
 }
 
-// checkout is the top level and branch of the worktree the caller is in.
-func checkout() (top, branch string) {
-	cwd, err := os.Getwd()
-	if err != nil {
+// checkout is the top level and branch of the worktree the directory of
+// ctx's Env is in.
+func checkout(ctx context.Context) (top, branch string) {
+	cwd := env.From(ctx).Dir()
+	if cwd == "" {
 		return "", ""
 	}
-	return checkoutAt(cwd)
+	return checkoutAt(ctx, cwd)
 }
 
 // checkoutAt is the top level and branch of the worktree dir is in.
-func checkoutAt(dir string) (top, branch string) {
-	top, err := git.Run("-C", dir, "rev-parse", "--show-toplevel")
+func checkoutAt(ctx context.Context, dir string) (top, branch string) {
+	top, err := git.In(ctx).Run("-C", dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", ""
 	}
-	branch, _ = git.Run("-C", dir, "branch", "--show-current")
+	branch, _ = git.In(ctx).Run("-C", dir, "branch", "--show-current")
 	return top, branch
 }
 
-func run(command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func run(ctx context.Context, command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	var (
 		title    = flags.String("title", "", "")
@@ -680,7 +687,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 		return 2
 	}
 	if given["text-file"] {
-		if code := commandText(command, *textFile, text, context, given, stdout, stderr); code != 0 {
+		if code := commandText(ctx, command, *textFile, text, context, given, stdout, stderr); code != 0 {
 			return code
 		}
 	}
@@ -692,7 +699,8 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	report := func(result any, err error) int {
 		return cli.Report("agent-plan", result, err, 0, stdout, stderr)
 	}
-	c, err := plans.Load()
+	e := env.From(ctx)
+	c, err := plans.Load(e)
 	if err != nil {
 		return report(nil, err)
 	}
@@ -700,7 +708,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	// of related plans, then links p to them, saying so on stderr.
 	reportLinking := func(p plans.Plan) func(any, error) int {
 		return func(result any, err error) int {
-			return reportLinked(c, p, result, err, report, stderr)
+			return reportLinked(ctx, c, p, result, err, report, stderr)
 		}
 	}
 	wantPlan := func() (plans.Plan, bool) {
@@ -716,16 +724,16 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 		return p, true
 	}
 	if command == "new" || command == "status" || command == "workstream" || (command == "find" && !*hook) {
-		c.Pull()
+		c.Pull(ctx)
 	}
 	switch command {
 	case "workstream":
-		return runWorkstream(*title, *summary, *asJSON, c, positional, stdout, stderr, report)
+		return runWorkstream(ctx, *title, *summary, *asJSON, c, positional, stdout, stderr, report)
 	case "new":
-		return runNew(plans.NewOptions{Title: *title, Slug: *slug, Repos: repos, Branches: branches, Worktrees: trees,
+		return runNew(ctx, plans.NewOptions{Title: *title, Slug: *slug, Repos: repos, Branches: branches, Worktrees: trees,
 			Sessions: sessions, Harness: *harness, Parent: *parent, Part: *part, Template: *template, Workstream: stream}, c, positional, stderr, report)
 	case "log":
-		return runLog(plans.Event{Kind: *kind, Item: *item, Summary: *summary, Role: *role, Agent: *agent,
+		return runLog(ctx, plans.Event{Kind: *kind, Item: *item, Summary: *summary, Role: *role, Agent: *agent,
 			Branch: branch, Commit: *commit, Evidence: *evidence, Review: *review, Outcome: *outcome,
 			Command: *run, Dir: *runDir}, *revision, report, wantPlan)
 	case "commits":
@@ -739,7 +747,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "acknowledge":
 		return runAcknowledge(*evidence, c, positional, stderr, report)
 	case "find":
-		return runFind(*harness, *hook, *chosen, plans.FindOptions{Session: session, Worktree: worktree, Branch: branch}, c, stdin, stdout, stderr, report)
+		return runFind(ctx, *harness, *hook, *chosen, plans.FindOptions{Session: session, Worktree: worktree, Branch: branch}, c, stdin, stdout, stderr, report)
 	case "worktrees":
 		return runWorktrees(session, c, positional, given, stdout, stderr, report)
 	case "goal":
@@ -751,7 +759,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
-		return runPickup(lastValue(sessions), stdout, report, wantPlan)
+		return runPickup(ctx, lastValue(sessions), stdout, report, wantPlan)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -774,7 +782,7 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "section":
 		return runSection(*part, *text, c, positional, given, stderr, report, reportLinking)
 	case "visual":
-		return runVisual(plans.VisualOptions{Branch: branch, Caption: *caption, URL: *address}, *span, *drawing, *tape, c, positional, stderr, report)
+		return runVisual(ctx, plans.VisualOptions{Branch: branch, Caption: *caption, URL: *address}, *span, *drawing, *tape, c, positional, stderr, report)
 	case "brags":
 		return runBrags(c, positional, stderr, report)
 	case "digest", "brag":
@@ -784,25 +792,25 @@ func run(command string, args []string, stdin io.Reader, stdout, stderr io.Write
 	case "link":
 		return runLink(*why, c, positional, stderr, report)
 	case "carry":
-		return runCarry(plans.CarryOptions{Title: *title, Slug: *slug, Goal: *text, Template: *template}, c, positional, stderr, report)
+		return runCarry(ctx, plans.CarryOptions{Title: *title, Slug: *slug, Goal: *text, Template: *template}, c, positional, stderr, report)
 	case "postpone":
 		return runPostpone(*until, *unset, c, positional, stderr, report)
 	case "init":
-		return runInit(c, stderr, report)
+		return runInit(ctx, c, stderr, report)
 	case "sync":
-		return runSync(*pull, *settle, c, positional, stderr, report)
+		return runSync(ctx, *pull, *settle, c, positional, stderr, report)
 	case "own":
 		return runOwn(*agent, worktree, report, wantPlan)
 	case "set":
 		return runSet(*part, c, positional, stderr, report, reportLinking)
 	case "related":
-		return runRelated(*asJSON, c, stdout, stderr, report, wantPlan)
+		return runRelated(ctx, *asJSON, c, stdout, stderr, report, wantPlan)
 	case "unfile":
 		return runUnfile(*part, *reason, c, positional, stderr, report)
 	case "reseal":
 		return runReseal(report, wantPlan)
 	case "sign-id":
-		return runSignID(plans.SignRequest{Plan: signPlan, Session: session, Worktree: worktree, Branches: branches, Base: *signBase}, c, positional, stdout, stderr, report)
+		return runSignID(ctx, plans.SignRequest{Plan: signPlan, Session: session, Worktree: worktree, Branches: branches, Base: *signBase}, c, positional, stdout, stderr, report)
 	case "sign-result":
 		return runSignResult(*check, *wait, *timeout, c, positional, stdout, stderr, report)
 	}
@@ -831,22 +839,22 @@ func hookReport(out []byte, err error, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func statusLine(stdin io.Reader, stdout io.Writer) int {
+func statusLine(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	// Claude Code shows whatever this prints, so a failure prints
 	// nothing.
 	input := readAll(stdin)
 	if ws, ok := quota.FromClaudeStatus(input, time.Now()); ok {
-		_ = quota.Record(quota.File(), ws) // a reading not recorded waits for the next refresh
+		_ = quota.Record(quota.File(env.From(ctx)), ws) // a reading not recorded waits for the next refresh
 	}
 	var parts []string
 	if line := quota.StatusLine(input, time.Now()); line != "" {
 		parts = append(parts, line)
 	}
-	if c, err := plans.Load(); err == nil {
-		if line := c.StatusLine(input); line != "" {
+	if c, err := plans.Load(env.From(ctx)); err == nil {
+		if line := c.StatusLine(ctx, input); line != "" {
 			parts = append(parts, line)
 		}
-		if checkpointHint(c, input, time.Now()) != "" {
+		if checkpointHint(ctx, c, input, time.Now()) != "" {
 			parts = append(parts, "checkpoint · /clear")
 		}
 	}
@@ -856,10 +864,10 @@ func statusLine(stdin io.Reader, stdout io.Writer) int {
 	return 0
 }
 
-func runWorkstream(title string, summary string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
+func runWorkstream(ctx context.Context, title string, summary string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
 	switch {
 	case len(positional) == 1 && positional[0] == "new" && !asJSON:
-		return report(c.NewWorkstream(title, summary))
+		return report(c.NewWorkstream(ctx, title, summary))
 	case len(positional) == 1 && positional[0] == "list" && title == "" && summary == "":
 		ws, err := c.Workstreams()
 		if err != nil || asJSON {
@@ -874,14 +882,14 @@ func runWorkstream(title string, summary string, asJSON bool, c plans.Config, po
 	return 2
 }
 
-func runNew(o plans.NewOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
 
 	if len(o.Sessions) == 0 {
-		if h, id := plans.EnvSession(); id != "" {
+		if h, id := plans.EnvSession(env.From(ctx)); id != "" {
 			o.Sessions = []string{h + ":" + id}
 			if o.Harness == "" {
 				o.Harness = h
@@ -889,11 +897,11 @@ func runNew(o plans.NewOptions, c plans.Config, positional []string, stderr io.W
 		}
 	}
 	if len(o.Worktrees) == 0 {
-		if top, _ := checkout(); top != "" && !strings.ContainsAny(top, " \t") {
+		if top, _ := checkout(ctx); top != "" && !strings.ContainsAny(top, " \t") {
 			o.Worktrees = []string{top}
 		}
 	}
-	made, err := c.New(o, time.Now())
+	made, err := c.New(ctx, o, time.Now())
 	if made.Note != "" {
 		fmt.Fprintf(stderr, "agent-plan: %s\n", made.Note)
 	}
@@ -903,15 +911,15 @@ func runNew(o plans.NewOptions, c plans.Config, positional []string, stderr io.W
 	return report(made, err)
 }
 
-func runLog(e plans.Event, revision string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+func runLog(ctx context.Context, e plans.Event, revision string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
 	p, ok := wantPlan()
 	if !ok {
 		return 2
 	}
 
 	if revision != "" {
-		top, _ := checkout()
-		identity, err := plans.CommitIdentity(top, revision)
+		top, _ := checkout(ctx)
+		identity, err := plans.CommitIdentity(ctx, top, revision)
 		if err != nil {
 			return report(nil, err)
 		}
@@ -992,7 +1000,7 @@ func runWaiting(asJSON bool, stdout io.Writer, report func(any, error) int, want
 	return 0
 }
 
-func runFind(harness string, hook, chosen bool, o plans.FindOptions, c plans.Config, stdin io.Reader, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
+func runFind(ctx context.Context, harness string, hook, chosen bool, o plans.FindOptions, c plans.Config, stdin io.Reader, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
 	if hook {
 		h := harness
 		if h == "" {
@@ -1003,23 +1011,22 @@ func runFind(harness string, hook, chosen bool, o plans.FindOptions, c plans.Con
 			Name string `json:"hook_event_name"`
 		}
 		if json.Unmarshal(input, &event) == nil && event.Name == "SessionEnd" && h == "claude" {
-			return hookReport(nil, c.SessionEndHook(input, time.Now()), stdout, stderr)
+			return hookReport(nil, c.SessionEndHook(ctx, input, time.Now()), stdout, stderr)
 		}
-		out, err := c.SessionHook(input, h)
+		out, err := c.SessionHook(ctx, input, h)
 		return hookReport(out, err, stdout, stderr)
 	}
 	if o == (plans.FindOptions{}) {
 		session := ""
-		if h, id := plans.EnvSession(); id != "" {
+		if h, id := plans.EnvSession(env.From(ctx)); id != "" {
 			session = h + ":" + id
 		}
-		cwd, _ := os.Getwd()
-		if o = plans.Here(session, cwd); o == (plans.FindOptions{}) {
+		if o = plans.Here(ctx, session, env.From(ctx).Dir()); o == (plans.FindOptions{}) {
 			return report([]plans.Found{}, nil)
 		}
 	}
 	if chosen {
-		return report(c.Chosen(o))
+		return report(c.Chosen(ctx, o))
 	}
 	return report(c.Find(o))
 }
@@ -1114,13 +1121,13 @@ func runOpen(f plans.OpenFilter, since string, asJSON bool, c plans.Config, posi
 
 // runPickup joins this session, or the one --session names, to a plan
 // carried to it, and prints what the session starts from.
-func runPickup(session string, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+func runPickup(ctx context.Context, session string, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
 	p, ok := wantPlan()
 	if !ok {
 		return 2
 	}
 	if session == "" {
-		if h, id := plans.EnvSession(); id != "" {
+		if h, id := plans.EnvSession(env.From(ctx)); id != "" {
 			session = h + ":" + id
 		}
 	}
@@ -1273,12 +1280,12 @@ func runLink(why string, c plans.Config, positional []string, stderr io.Writer, 
 	return report(c.Link(positional[0], positional[1], why, time.Now()))
 }
 
-func runCarry(o plans.CarryOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runCarry(ctx context.Context, o plans.CarryOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 1 {
 		fmt.Fprint(stderr, "agent-plan carry: takes PLAN [--title T] [--slug S] [--text GOAL] [--template NAME]\n")
 		return 2
 	}
-	return report(c.Carry(positional[0], o, time.Now()))
+	return report(c.Carry(ctx, positional[0], o, time.Now()))
 }
 
 func runPostpone(until string, unset bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
@@ -1293,20 +1300,20 @@ func runPostpone(until string, unset bool, c plans.Config, positional []string, 
 	return report(p.Postpone(positional[1], until, time.Now()))
 }
 
-func runInit(c plans.Config, stderr io.Writer, report func(any, error) int) int {
-	r, err := c.Init()
+func runInit(ctx context.Context, c plans.Config, stderr io.Writer, report func(any, error) int) int {
+	r, err := c.Init(ctx)
 	if r.Note != "" {
 		fmt.Fprintf(stderr, "agent-plan: %s\n", r.Note)
 	}
 	return report(r, err)
 }
 
-func runSync(pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runSync(ctx context.Context, pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	return report(c.Sync(plans.SyncOptions{PullOnly: pull, Settle: settle}))
+	return report(c.Sync(ctx, plans.SyncOptions{PullOnly: pull, Settle: settle}))
 }
 
 func runOwn(agent string, worktree string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
@@ -1333,12 +1340,12 @@ func runSet(part string, c plans.Config, positional []string, stderr io.Writer, 
 	return reportLinking(p)(map[string]any{"property": name, "values": values}, nil)
 }
 
-func runRelated(asJSON bool, c plans.Config, stdout io.Writer, stderr io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+func runRelated(ctx context.Context, asJSON bool, c plans.Config, stdout io.Writer, stderr io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
 	p, ok := wantPlan()
 	if !ok {
 		return 2
 	}
-	rs, err := c.Related(p.File())
+	rs, err := c.Related(ctx, p.File())
 	if asJSON {
 		report(rs, nil)
 	} else {
@@ -1384,24 +1391,24 @@ func runReseal(report func(any, error) int, wantPlan func() (plans.Plan, bool)) 
 	return report(p.Reseal(time.Now()))
 }
 
-func runSignID(request plans.SignRequest, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
+func runSignID(ctx context.Context, request plans.SignRequest, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
 		fmt.Fprint(stderr, "agent-plan sign-id: takes [--plan PLAN] [--session ID] [--branch B]... [--worktree DIR] [--base REF]\n")
 		return 2
 	}
 	if request.Session == "" {
-		_, request.Session = plans.EnvSession()
+		_, request.Session = plans.EnvSession(env.From(ctx))
 	}
-	top, current := checkout()
+	top, current := checkout(ctx)
 	if request.Worktree != "" {
 		top = request.Worktree
-		_, current = checkoutAt(request.Worktree)
+		_, current = checkoutAt(ctx, request.Worktree)
 	}
 	if len(request.Branches) == 0 && current != "" {
 		request.Branches = multi{current}
 	}
 	request.Worktree = top
-	id, err := c.RequestSign(request, time.Now())
+	id, err := c.RequestSign(ctx, request, time.Now())
 	if err != nil {
 		return report(nil, err)
 	}
@@ -1441,7 +1448,7 @@ func runSignResult(check bool, wait bool, timeout time.Duration, c plans.Config,
 	return 0
 }
 
-func runVisual(o plans.VisualOptions, span, drawing, tape string, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runVisual(ctx context.Context, o plans.VisualOptions, span, drawing, tape string, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) < 1 || len(positional) > 2 || (span == "") != (drawing == "") {
 		fmt.Fprint(stderr, "agent-plan visual: takes PLAN --branch B --range BASE..TIP --diagram ID [--caption C], "+
 			"PLAN --branch B (--tape FILE | --url URL) --caption C, or PLAN VID --url URL\n")
@@ -1455,16 +1462,16 @@ func runVisual(o plans.VisualOptions, span, drawing, tape string, c plans.Config
 		o.Entry = positional[1]
 	}
 	if tape != "" {
-		if o.Tape, err = readTextFile(tape); err != nil {
+		if o.Tape, err = readTextFile(ctx, tape); err != nil {
 			return report(nil, err)
 		}
 	}
 	if drawing != "" {
-		top, _ := checkout()
+		top, _ := checkout(ctx)
 		if top == "" {
 			return report(nil, refusal.New("--range is resolved in the worktree agent-plan runs in, and this is none. Run `agent-plan visual` in the worktree of the reviewed change"))
 		}
-		d, err := plans.ReadDiagram(top, span, drawing)
+		d, err := plans.ReadDiagram(ctx, top, span, drawing)
 		if err != nil {
 			return report(nil, err)
 		}
@@ -1589,7 +1596,7 @@ func onlyFlag(command, allowed string, given map[string]bool, stderr io.Writer) 
 	return true
 }
 
-func commandText(command, textFile string, text, context *string, given map[string]bool, stdout, stderr io.Writer) int {
+func commandText(ctx context.Context, command, textFile string, text, context *string, given map[string]bool, stdout, stderr io.Writer) int {
 	fills, ok := map[string]string{"step": "text", "part": "text", "edit": "text", "section": "text", "digest": "text", "ask": "context",
 		"followup": "context"}[command]
 	into := map[string]*string{"text": text, "context": context}[fills]
@@ -1601,7 +1608,7 @@ func commandText(command, textFile string, text, context *string, given map[stri
 		fmt.Fprintf(stderr, "agent-plan %s: --text-file takes the place of --text and --context; give one of them\n", command)
 		return 2
 	}
-	data, err := readTextFile(textFile)
+	data, err := readTextFile(ctx, textFile)
 	if err != nil {
 		return cli.Report("agent-plan", nil, err, 0, stdout, stderr)
 	}
@@ -1609,12 +1616,12 @@ func commandText(command, textFile string, text, context *string, given map[stri
 	return 0
 }
 
-func reportLinked(c plans.Config, p plans.Plan, result any, err error, report func(any, error) int, stderr io.Writer) int {
+func reportLinked(ctx context.Context, c plans.Config, p plans.Plan, result any, err error, report func(any, error) int, stderr io.Writer) int {
 	code := report(result, err)
 	if err != nil {
 		return code
 	}
-	linked, err := c.LinkEvidence(p.File(), time.Now())
+	linked, err := c.LinkEvidence(ctx, p.File(), time.Now())
 	for _, r := range linked {
 		fmt.Fprintf(stderr, "agent-plan: linked %s to %s: %s\n", p.Name, r.Plan, strings.Join(r.Evidence, " "))
 	}

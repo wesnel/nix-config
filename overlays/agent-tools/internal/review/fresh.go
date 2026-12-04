@@ -9,15 +9,16 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	shared "github.com/wesnel/agent-tools/internal/availability"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -46,7 +47,12 @@ type span struct {
 	own bool
 	// cleanup, where set, removes what resolving r made.
 	cleanup func()
+	// env is the environment the review runs in: its context's Env.
+	env env.Env
 }
+
+// git runs git in r's Env.
+func (r *span) git() git.Where { return git.In(env.With(context.Background(), r.env)) }
 
 // release removes what resolving r made, once the review is done with it.
 func (r *span) release() {
@@ -58,38 +64,37 @@ func (r *span) release() {
 // settings are the agent settings of the clone r is in: for a pull
 // request, the operator's clone's, or none in its own bare clone.
 func (r *span) settings() (*repos.Settings, error) {
-	git.Dir = r.top
-	defer func() { git.Dir = "" }()
-	return repos.Lookup()
+	return repos.Lookup(git.At(env.With(context.Background(), r.env), r.top))
 }
 
 // resolve resolves the range given in the repository at dir, or, for "", the
-// one containing the process's directory.
-func resolve(dir, given string) (*span, error) {
+// one containing the directory of ctx's Env, in which the review runs.
+func resolve(ctx context.Context, dir, given string) (*span, error) {
 	base, tip, ok := strings.Cut(given, "..")
 	if !ok || strings.HasPrefix(tip, ".") || base == "" || tip == "" {
 		return nil, refusal.New("%q is not a range BASE..TIP; pass the range whose commits make up the change, "+
 			"such as `origin/main..HEAD`", given)
 	}
-	r := &span{given: given, top: dir}
+	r := &span{given: given, top: dir, env: env.From(ctx)}
+	g := r.git()
 	var err error
 	if r.top == "" {
-		if r.top, err = git.Toplevel(); err != nil {
+		if r.top, err = g.Toplevel(); err != nil {
 			return nil, err
 		}
 	}
-	if r.common, err = git.Run("-C", r.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
+	if r.common, err = g.Run("-C", r.top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err != nil {
 		return nil, err
 	}
 	for _, p := range []struct {
 		rev  string
 		into *string
 	}{{base, &r.base}, {tip, &r.tip}} {
-		if *p.into, err = git.Run("-C", r.top, "rev-parse", "--verify", "--end-of-options", p.rev+"^{commit}"); err != nil {
+		if *p.into, err = g.Run("-C", r.top, "rev-parse", "--verify", "--end-of-options", p.rev+"^{commit}"); err != nil {
 			return nil, err
 		}
 	}
-	if r.commits, err = git.Run("-C", r.top, "log", "--reverse", "--format=%H %s", r.base+".."+r.tip); err != nil {
+	if r.commits, err = g.Run("-C", r.top, "log", "--reverse", "--format=%H %s", r.base+".."+r.tip); err != nil {
 		return nil, err
 	}
 	if r.commits == "" {
@@ -99,49 +104,53 @@ func resolve(dir, given string) (*span, error) {
 	return r, nil
 }
 
-// readFile reads path, or stdin for "-".
-func readFile(path string, stdin io.Reader) (string, error) {
+// readFile reads path, relative to the directory of e where it is
+// relative, or stdin for "-".
+func readFile(e env.Env, path string, stdin io.Reader) (string, error) {
 	var data []byte
 	var err error
 	if path == "-" {
 		data, err = io.ReadAll(stdin)
 	} else {
-		data, err = os.ReadFile(path)
+		data, err = os.ReadFile(inDir(e, path))
 	}
 	return string(data), err
 }
 
-func generalReviewer() string {
-	if os.Getenv("CODEX_SANDBOX") != "" || os.Getenv("CODEX_THREAD_ID") != "" {
+// generalReviewer is the other family than the harness e says the caller
+// runs in.
+func generalReviewer(e env.Env) string {
+	if e.Get("CODEX_SANDBOX") != "" || e.Get("CODEX_THREAD_ID") != "" {
 		return "claude"
 	}
 	return "codex"
 }
 
-// unavailable says why Codex may not or cannot review from here, or "".
-// Its account's availability is the caller's to check.
-func unavailable() string {
-	if _, err := exec.LookPath("codex"); err != nil {
+// unavailable says why Codex may not or cannot review from here, in ctx's
+// Env, or "". Its account's availability is the caller's to check.
+func unavailable(ctx context.Context) string {
+	e := env.From(ctx)
+	if _, err := e.LookPath("codex"); err != nil {
 		return "codex is not on PATH"
 	}
-	config, err := loadDelegateConfig()
+	config, err := loadDelegateConfig(e)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("agent-tools' config %s cannot be read: %v", repos.Path(), err)
+		return fmt.Sprintf("agent-tools' config %s cannot be read: %v", repos.Path(e), err)
 	case config.Codex != nil:
 		// The provider's auth command stands in for Codex's login, which
 		// `codex login status` checks.
 		if _, err := config.Codex.args(); err != nil {
-			return fmt.Sprintf("agent-tools' config %s: %v", repos.Path(), err)
+			return fmt.Sprintf("agent-tools' config %s: %v", repos.Path(e), err)
 		}
 		return ""
 	}
 	// A review's Codex home has only this file of the user's to sign in
 	// with.
-	if _, err := codexLogin(); err != nil {
+	if _, err := codexLogin(e); err != nil {
 		return err.Error()
 	}
-	if err := exec.Command("codex", "login", "status").Run(); err != nil {
+	if err := env.Command(ctx, "codex", "login", "status").Run(); err != nil {
 		return "codex is not signed in (`codex login status` fails)"
 	}
 	return ""
@@ -313,9 +322,10 @@ type CodexReply struct {
 // confinement says. It returns an Unconfined where Codex's sandbox cannot
 // start confined to the checkout.
 func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
+	e := env.From(ctx)
 	a := c.availability
 	if a == nil {
-		a = newAvailability()
+		a = newAvailability(e)
 	}
 	if err := a.check(shared.Codex); err != nil {
 		return nil, err
@@ -325,11 +335,11 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 	if err := os.WriteFile(schema, c.Schema, 0o644); err != nil { //nolint:gosec // a JSON schema compiled into this program
 		return nil, err
 	}
-	head, codex, confined, err := codexConfinement(c)
+	head, codex, confined, err := codexConfinement(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	config, err := loadDelegateConfig()
+	config, err := loadDelegateConfig(e)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +355,7 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 	}
 
 	// A provider's auth command stands in for the login.
-	home, err := codexHome(dir, config.Codex == nil)
+	home, err := codexHome(e, dir, config.Codex == nil)
 	if err != nil {
 		return nil, err
 	}
@@ -354,11 +364,11 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 	defer cancel()
 	// Codex's sandbox does not start inside another macOS sandbox; Codex
 	// must then not run at all, rather than run its commands unconfined.
-	env := slices.DeleteFunc(gitenv.Without(os.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
-	env = append(env, "PATH="+RealDirs(os.Getenv("PATH")), "CODEX_HOME="+home)
-	probe := exec.CommandContext(ctx, codex, append(append([]string{"sandbox"}, confined...),
+	vars := slices.DeleteFunc(gitenv.Without(e.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+	vars = append(vars, "PATH="+RealDirs(e.Get("PATH")), "CODEX_HOME="+home)
+	probe := env.Command(ctx, codex, append(append([]string{"sandbox"}, confined...),
 		"-P", profile, "-C", c.Checkout, "--", "git", "rev-parse", "--verify", "HEAD")...)
-	probe.Env = env
+	probe.Env = vars
 	var probeErr bytes.Buffer
 	probe.Stderr = &probeErr
 	if out, err := probe.Output(); err != nil || strings.TrimSpace(string(out)) != head {
@@ -371,12 +381,15 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 	if model != "" {
 		args = append(args, "-m", model)
 	}
-	cmd := exec.CommandContext(ctx, codex, append(args, "-")...)
+	cmd := env.Command(ctx, codex, append(args, "-")...)
 	cmd.Dir = c.Checkout
-	cmd.Env = env
+	cmd.Env = vars
 	cmd.Stdin = strings.NewReader(c.Prompt)
-	events := &failureEvents{w: c.Log}
-	cmd.Stdout, cmd.Stderr = events, c.Log
+	// Codex's stdout and stderr are copied by goroutines of their own, and
+	// both reach c.Log, which need not be safe for concurrent writes.
+	log := &lockedWriter{w: c.Log}
+	events := &failureEvents{w: log}
+	cmd.Stdout, cmd.Stderr = events, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		stopGroup(cmd.Process.Pid, 5*time.Second)
@@ -401,13 +414,14 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 // auth.json and to auth.lock, which Codex holds while it refreshes the
 // login; Codex follows the link to replace auth.json, so a refresh reaches
 // the user's home, and the lock keeps it from racing the user's own
-// Codex. Without the user's auth.json, Codex is not run at all.
-func codexHome(dir string, login bool) (string, error) {
+// Codex. Without the user's auth.json, Codex is not run at all. e names
+// the user's home.
+func codexHome(e env.Env, dir string, login bool) (string, error) {
 	home, err := os.MkdirTemp(dir, "codex-home-")
 	if err != nil || !login {
 		return home, err
 	}
-	user, err := codexLogin()
+	user, err := codexLogin(e)
 	if err != nil {
 		return "", err
 	}
@@ -419,22 +433,22 @@ func codexHome(dir string, login bool) (string, error) {
 	return home, nil
 }
 
-// codexLogin is the user's Codex home (CODEX_HOME, else ~/.codex), as an
-// absolute path, where it holds their login, auth.json; else an error
-// naming that file.
-func codexLogin() (string, error) {
-	user := os.Getenv("CODEX_HOME")
+// codexLogin is the user's Codex home (CODEX_HOME, else ~/.codex, as e
+// gives them), as an absolute path, where it holds their login, auth.json;
+// else an error naming that file.
+func codexLogin(e env.Env) (string, error) {
+	user := e.Get("CODEX_HOME")
 	if user == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
+		h := e.Get("HOME")
+		if h == "" {
+			return "", errors.New("$HOME is not defined")
 		}
 		user = filepath.Join(h, ".codex")
 	}
-	user, err := filepath.Abs(user)
-	if err != nil {
-		return "", err
+	if !filepath.IsAbs(user) {
+		user = filepath.Join(e.Dir(), user)
 	}
+	user = filepath.Clean(user)
 	if _, err := os.Stat(filepath.Join(user, "auth.json")); err != nil { //nolint:gosec // the user's own Codex home, as their CODEX_HOME or home directory names it
 		return "", fmt.Errorf("no Codex login to review with: %w (sign in with `codex login`)", err)
 	}
@@ -454,10 +468,11 @@ func (events *failureEvents) runError(ctx context.Context, err error, a *availab
 	return fmt.Errorf("codex: %w", err)
 }
 
-func codexConfinement(c Codex) (head, codex string, confined []string, err error) {
+func codexConfinement(ctx context.Context, c Codex) (head, codex string, confined []string, err error) {
 	run := c.Git
 	if run == nil {
-		run = func(args ...string) (string, error) { return git.Run(append([]string{"-C", c.Checkout}, args...)...) }
+		g := git.In(ctx)
+		run = func(args ...string) (string, error) { return g.Run(append([]string{"-C", c.Checkout}, args...)...) }
 	}
 	head, err = run("rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -473,7 +488,7 @@ func codexConfinement(c Codex) (head, codex string, confined []string, err error
 	}
 	// Codex runs helpers in its sandbox by executing itself, from the path
 	// it was started by, so start it by a path the sandbox lets it read.
-	codex, err = exec.LookPath("codex")
+	codex, err = env.From(ctx).LookPath("codex")
 	if err == nil {
 		codex, err = filepath.EvalSymlinks(codex)
 	}
@@ -485,6 +500,18 @@ func codexConfinement(c Codex) (head, codex string, confined []string, err error
 		return "", "", nil, err
 	}
 	return head, codex, confined, nil
+}
+
+// lockedWriter writes to w one Write at a time.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // stopGroup kills the process group pgid until it is empty, or for at most
@@ -669,7 +696,7 @@ var kinds = map[string]bool{"goal-unmet": true, "bug": true, "regression": true,
 // focus, so that settling one never names a general review's.
 func validate(reply string, r *span, wt, focusName string, fc *focus) (*Output, error) {
 	blob := func(path string) ([]byte, error) {
-		return git.Bytes(nil, "-C", r.top, "cat-file", "blob", r.tip+":"+path)
+		return r.git().Bytes(nil, "-C", r.top, "cat-file", "blob", r.tip+":"+path)
 	}
 	return validateWith(reply, r.given, r.tip, blob, wt, focusName, fc)
 }

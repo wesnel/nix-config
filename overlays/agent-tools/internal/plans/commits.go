@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -26,21 +27,22 @@ func validLabel(repository string) bool {
 // is its identity, and its subject. Repository is only a label, which
 // matching ignores: origin's GitHub owner/name where it has one, else
 // localLabel's.
-func CommitIdentity(top, ref string) (Event, error) {
+func CommitIdentity(ctx context.Context, top, ref string) (Event, error) {
+	g := git.In(ctx)
 	repository := ""
-	if url, err := git.Run("-C", top, "remote", "get-url", "origin"); err == nil && repositoryPattern.MatchString(gh.Slug(url)) {
+	if url, err := g.Run("-C", top, "remote", "get-url", "origin"); err == nil && repositoryPattern.MatchString(gh.Slug(url)) {
 		repository = gh.Slug(url)
-	} else if common, err := git.Run("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+	} else if common, err := g.Run("-C", top, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
 		repository = localLabel(common)
 	}
-	revision, err := git.Run("-C", top, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	revision, err := g.Run("-C", top, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return Event{}, err
 	}
 	if !revisionPattern.MatchString(revision) {
 		return Event{}, refusal.New("git returned an invalid full revision")
 	}
-	subject, err := git.Run("-C", top, "show", "-s", "--format=%s", revision)
+	subject, err := g.Run("-C", top, "show", "-s", "--format=%s", revision)
 	return Event{Repository: repository, Revision: revision, Commit: subject, Worktree: top}, err
 }
 
@@ -203,7 +205,7 @@ func (a aliases) resolve(revision string) string {
 // RecordRewrites appends aliases to this host's located plan, once each.
 // Readable plans of every host share the aliases; mirrored logs are never
 // edited. repository is the label the events carry, if any.
-func (c Config) RecordRewrites(session, top, repository string, rewrites map[string]string, now time.Time) error {
+func (c Config) RecordRewrites(ctx context.Context, session, top, repository string, rewrites map[string]string, now time.Time) error {
 	if !validLabel(repository) {
 		return refusal.New("a rewrite's repository label, if any, is an owner/name")
 	}
@@ -250,10 +252,10 @@ func (c Config) RecordRewrites(session, top, repository string, rewrites map[str
 	if ok {
 		p = *holder
 	} else {
-		p, part, ok = c.Locate(session, top)
+		p, part, ok = c.Locate(ctx, session, top)
 	}
 	if !ok {
-		p, part, _, err = c.unplanned(session, top, now)
+		p, part, _, err = c.unplanned(ctx, session, top, now)
 		if err != nil {
 			return err
 		}

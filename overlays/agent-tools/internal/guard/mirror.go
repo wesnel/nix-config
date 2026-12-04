@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -26,9 +27,9 @@ func checkMirrorEnvironment(c call) string {
 	return ""
 }
 
-func checkMirror(in input, who role) (bool, string) {
+func checkMirror(ctx context.Context, in input, who role) (bool, string) {
 	if in.AgentID != "" {
-		if mirrorShellMutation(mirrorCommand(in), 0) {
+		if mirrorShellMutation(ctx, mirrorCommand(in), 0) {
 			return true, mirrorDenied
 		}
 	}
@@ -37,7 +38,7 @@ func checkMirror(in input, who role) (bool, string) {
 		return false, ""
 	}
 	if in.ToolName == "Artifact" {
-		protected, err := artifactMirrorScope(in.ToolInput, in.Cwd)
+		protected, err := artifactMirrorScope(ctx, in.ToolInput, in.Cwd)
 		if err != nil {
 			return true, unreadable
 		}
@@ -65,7 +66,7 @@ func checkMirror(in input, who role) (bool, string) {
 	return true, ""
 }
 
-func artifactMirrorScope(input json.RawMessage, dir string) (bool, error) {
+func artifactMirrorScope(ctx context.Context, input json.RawMessage, dir string) (bool, error) {
 	a, err := artifactScopeFields(input)
 	if err != nil {
 		return false, err
@@ -74,7 +75,7 @@ func artifactMirrorScope(input json.RawMessage, dir string) (bool, error) {
 		return false, nil
 	}
 	if file := a["file_path"]; file != "" {
-		path := physical(rawPath(file, dir))
+		path := physical(rawPath(ctx, file, dir))
 		if !filepath.IsAbs(path) {
 			return false, errors.New("relative Artifact source requires its native working directory")
 		}
@@ -112,7 +113,7 @@ func artifactMirrorScope(input json.RawMessage, dir string) (bool, error) {
 
 // RecordMirror ignores unrelated Artifact receipts and sends mirror receipts
 // to the journal. Native cwd resolves relative source paths as at pre-tool time.
-func RecordMirror(event []byte) error {
+func RecordMirror(ctx context.Context, event []byte) error {
 	var e struct {
 		Event string          `json:"hook_event_name"`
 		Tool  string          `json:"tool_name"`
@@ -123,7 +124,7 @@ func RecordMirror(event []byte) error {
 		return err
 	}
 	if e.Tool == "Artifact" && e.Event == "PostToolUse" {
-		protected, err := artifactMirrorScope(e.Input, e.Cwd)
+		protected, err := artifactMirrorScope(ctx, e.Input, e.Cwd)
 		if err != nil {
 			return err
 		}
@@ -213,13 +214,13 @@ func mirrorCommand(in input) string {
 	return ""
 }
 
-func mirrorShellMutation(command string, depth int) bool {
+func mirrorShellMutation(ctx context.Context, command string, depth int) bool {
 	if depth > maxDepth {
 		return true
 	}
 	found := false
 	v := visitor{
-		script: func(s string) string { found = found || mirrorShellMutation(s, depth+1); return "" },
+		script: func(s string) string { found = found || mirrorShellMutation(ctx, s, depth+1); return "" },
 		call: func(c call) string {
 			w := c.named().words
 			if len(w) > 1 && base(w[0]) == "plan-dash" {
@@ -233,7 +234,7 @@ func mirrorShellMutation(command string, depth int) bool {
 	}
 	for _, segment := range segments(command) {
 		if w, x := split(segment); len(w) > 0 {
-			unwrap(call{words: w, expands: x}, v)
+			unwrap(ctx, call{words: w, expands: x}, v)
 		}
 	}
 	return found

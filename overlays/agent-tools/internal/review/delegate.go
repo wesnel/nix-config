@@ -14,6 +14,7 @@ import (
 
 	shared "github.com/wesnel/agent-tools/internal/availability"
 	"github.com/wesnel/agent-tools/internal/cli"
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/record"
@@ -310,13 +311,13 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if len(args) > 0 {
 		switch args[0] {
 		case "availability":
-			return availabilityCommand(args[1:], stdout, stderr)
+			return availabilityCommand(ctx, args[1:], stdout, stderr)
 		case "ask":
 			return ask(ctx, args[1:], stdin, stdout, stderr)
 		case "show":
-			return show(args[1:], stdout, stderr)
+			return show(ctx, args[1:], stdout, stderr)
 		case "settle":
-			return settle(args[1:], stdin, stdout, stderr)
+			return settle(ctx, args[1:], stdin, stdout, stderr)
 		}
 	}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -353,12 +354,12 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	if err := checkReviewFlags(flags, reviewers, *plan, *part); err != nil {
 		return report(nil, err, 0)
 	}
-	s, err := parseSource(positional[0])
+	s, err := parseSource(ctx, positional[0])
 	if err != nil {
 		return report(nil, err, 0)
 	}
 	if s.number == 0 {
-		if err := git.CheckConfig(""); err != nil {
+		if err := git.In(ctx).CheckConfig(""); err != nil {
 			return report(nil, err, 0)
 		}
 	}
@@ -367,6 +368,9 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return report(nil, err, 0)
 	}
 	defer r.release()
+	// The rest runs in r's Env, which for a pull request reads no git
+	// configuration but the repository's.
+	ctx = env.With(ctx, r.env)
 	if err := usableSettings(r); err != nil {
 		return report(nil, err, 0)
 	}
@@ -405,14 +409,14 @@ type reviewOptions struct {
 
 func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, stdin io.Reader, stdout, stderr io.Writer) int {
 	report := func(result any, err error, code int) int { return reportRecord(result, err, code, stdout, stderr) }
-	base, path, tests, err := reviewInputs(s, r, opts, stdin, stderr)
+	base, path, tests, err := reviewInputs(ctx, s, r, opts, stdin, stderr)
 	if err != nil {
 		return report(nil, err, 0)
 	}
 	goal := opts.inputFlags()
 
 	if opts.printPrompt {
-		t := generalReviewer()
+		t := generalReviewer(r.env)
 		if len(opts.reviewers) == 1 {
 			t = opts.reviewers[0]
 		}
@@ -425,10 +429,10 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 
 	// Without --reviewer, prefer one general review by the other family.
 	explicit := len(opts.reviewers) > 0
-	scanned := routeChange(r, nil, stderr)
+	scanned := routeChange(ctx, r, nil, stderr)
 	chosen := slices.Clone([]string(opts.reviewers))
 	if !explicit {
-		chosen = []string{generalReviewer()}
+		chosen = []string{generalReviewer(r.env)}
 	}
 	chosen = slices.Compact(chosen)
 
@@ -444,7 +448,7 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 	title := s.given
 	if s.pr != nil {
 		title = s.pr.Title
-	} else if subject, err := git.Run("-C", r.top, "log", "-1", "--format=%s", r.tip); err == nil {
+	} else if subject, err := r.git().Run("-C", r.top, "log", "-1", "--format=%s", r.tip); err == nil {
 		title = subject
 	}
 	rec, written, err := writeRuns(path, s, r, title, runs, time.Now())
@@ -463,11 +467,11 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 	return report(result, nil, code)
 }
 
-func reviewInputs(s *source, r *span, opts reviewOptions, stdin io.Reader, stderr io.Writer) (inputs, string, *adequacy, error) {
+func reviewInputs(ctx context.Context, s *source, r *span, opts reviewOptions, stdin io.Reader, stderr io.Writer) (inputs, string, *adequacy, error) {
 	var err error
-	base := inputs{r: r, availability: newAvailability()}
+	base := inputs{r: r, availability: newAvailability(r.env)}
 	if opts.plan != "" {
-		if base.goal, err = planGoal(opts.plan, opts.part); err != nil {
+		if base.goal, err = planGoal(r.env, opts.plan, opts.part); err != nil {
 			return base, "", nil, err
 		}
 	} else if s.number == 0 {
@@ -475,7 +479,7 @@ func reviewInputs(s *source, r *span, opts reviewOptions, stdin io.Reader, stder
 			"pass `--plan PLAN`, with `--part P1` for a part's goal")
 	}
 	if opts.items != "" {
-		if base.items, err = readFile(opts.items, stdin); err != nil {
+		if base.items, err = readFile(r.env, opts.items, stdin); err != nil {
 			return base, "", nil, err
 		}
 	}
@@ -483,7 +487,7 @@ func reviewInputs(s *source, r *span, opts reviewOptions, stdin io.Reader, stder
 		return base, "", nil, err
 	}
 	if s.number != 0 {
-		if err := prInputs(s, &base, stderr); err != nil {
+		if err := prInputs(ctx, s, &base, stderr); err != nil {
 			return base, "", nil, err
 		}
 	}
@@ -492,7 +496,7 @@ func reviewInputs(s *source, r *span, opts reviewOptions, stdin io.Reader, stder
 			return base, "", nil, err
 		}
 	}
-	path, err := record.FindRange(s.owner, s.repo, r.base, r.tip)
+	path, err := record.FindRange(r.env, s.owner, s.repo, r.base, r.tip)
 	if err != nil {
 		return base, "", nil, err
 	}
@@ -501,7 +505,7 @@ func reviewInputs(s *source, r *span, opts reviewOptions, stdin io.Reader, stder
 	}
 	var redCheckJSON string
 	if opts.redCheckFile != "" {
-		if redCheckJSON, err = readFile(opts.redCheckFile, stdin); err != nil {
+		if redCheckJSON, err = readFile(r.env, opts.redCheckFile, stdin); err != nil {
 			return base, "", nil, err
 		}
 	}
@@ -579,7 +583,7 @@ func (base *inputs) readDescription(s *source, description string, stdin io.Read
 	var err error
 	switch {
 	case description != "":
-		if base.description, err = readFile(description, stdin); err != nil {
+		if base.description, err = readFile(base.r.env, description, stdin); err != nil {
 			return err
 		}
 		base.descriptionFrom = "the description " + description
@@ -603,8 +607,8 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 		return in, nil
 	}
 	if ty.focus == "" {
-		in.redCheck, in.adequacy = tests.text, tests.prompt(in.printed)+sharedPrompt(in.r)
-		docs, more, err := instructionDocs(in.r.top, in.r.base, in.r.tip)
+		in.redCheck, in.adequacy = tests.text, tests.prompt(in.printed)+sharedPrompt(ctx, in.r)
+		docs, more, err := instructionDocs(in.r.git(), in.r.top, in.r.base, in.r.tip)
 		if err != nil {
 			return in, err
 		}
@@ -642,7 +646,7 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 			in.focused += ups.printedSection(in.r)
 		}
 	}
-	in.focused += overlapSection(in.r)
+	in.focused += overlapSection(ctx, in.r)
 	return in, nil
 }
 
@@ -692,9 +696,10 @@ func shellWord(s string) string {
 
 // planGoal is the goal statement of plan, or of its part: the text under
 // its Goal heading, which agent-plan goal prints. plan may name a part's
-// file, which Open takes as its plan's, only together with that part.
-func planGoal(plan, part string) (string, error) {
-	c, err := plans.Load()
+// file, which Open takes as its plan's, only together with that part. The
+// plans are those of the config e names.
+func planGoal(e env.Env, plan, part string) (string, error) {
+	c, err := plans.Load(e)
 	if err != nil {
 		return "", err
 	}
@@ -720,15 +725,16 @@ func (in inputs) reverting() (string, error) {
 	return revertingSection(in.description, in.descriptionFrom)
 }
 
-// runnable says why type ty's reviewer cannot run here, or "".
-func runnable(a *availability, ty reviewerType) string {
+// runnable says why type ty's reviewer cannot run here, in ctx's Env, or
+// "".
+func runnable(ctx context.Context, a *availability, ty reviewerType) string {
 	if err := a.check(ty.provider()); err != nil {
 		return err.Error()
 	}
 	if ty.claude {
-		return claudeMissing()
+		return claudeMissing(env.From(ctx))
 	}
-	return unavailable()
+	return unavailable(ctx)
 }
 
 // runType runs type t once, and once more where its reply does not fit.
@@ -739,7 +745,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		return runDiagrams(ctx, s, r, base, model, timeout, log)
 	}
 	run := &typeRun{name: t, redCheck: ty.focus == "" && !ty.guide && tests.configured && tests.given, tipChecks: tests.tipChecks != ""}
-	if run.why = runnable(base.availability, ty); run.why != "" {
+	if run.why = runnable(ctx, base.availability, ty); run.why != "" {
 		return run
 	}
 	in, err := typeInputs(ctx, base, t, tests, log)
@@ -798,7 +804,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		}
 		remove()
 		if err == nil {
-			completeReview(out, reply, t, r, tests, in, log)
+			completeReview(ctx, out, reply, t, r, tests, in, log)
 			run.out = out
 			return run
 		}
@@ -815,7 +821,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 	return run
 }
 
-func completeReview(out *Output, reply *CodexReply, t string, r *span, tests *adequacy, in inputs, log io.Writer) {
+func completeReview(ctx context.Context, out *Output, reply *CodexReply, t string, r *span, tests *adequacy, in inputs, log io.Writer) {
 	ty := reviewerTypes[t]
 	out.Reviewer, out.Focus = t, ty.focus
 	if reply.Model != "" {
@@ -823,7 +829,7 @@ func completeReview(out *Output, reply *CodexReply, t string, r *span, tests *ad
 	}
 	if ty.focus == "" && !ty.guide {
 		tests.add(out)
-		out.Routes = routeChange(r, out, log)
+		out.Routes = routeChange(ctx, r, out, log)
 	}
 	if in.upgrades != nil {
 		in.upgrades.add(r, out)

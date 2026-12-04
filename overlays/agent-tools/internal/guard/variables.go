@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"context"
 	"maps"
 	"regexp"
 	"slices"
@@ -10,9 +11,9 @@ import (
 // unwrapEach hands v each of a segment's expansions in turn, the words of
 // one command as expansions gives them, and returns the first denial's
 // reason, or "".
-func unwrapEach(variants [][]string, expands []bool, v visitor) string {
+func unwrapEach(ctx context.Context, variants [][]string, expands []bool, v visitor) string {
 	for _, words := range variants {
-		if reason := unwrap(call{words: words, expands: expands}, v); reason != "" {
+		if reason := unwrap(ctx, call{words: words, expands: expands}, v); reason != "" {
 			return reason
 		}
 	}
@@ -39,7 +40,7 @@ type assignedValues map[string]string
 // binds without the line naming it. A line that names IFS, which decides
 // where the shell splits an unquoted $NAME, or may bind a variable out of
 // the guard's sight (bindsOutOfSight), has none.
-func leadingAssignments(text string) assignedValues {
+func leadingAssignments(ctx context.Context, text string) assignedValues {
 	known := assignedValues{}
 	if bindings(text, "IFS") > 0 || bindsOutOfSight(text) {
 		return known
@@ -50,7 +51,7 @@ func leadingAssignments(text string) assignedValues {
 	for j, w := range words {
 		name, value, _ := strings.Cut(w, "=")
 		assigned[name]++
-		if value, ok := readableValue(text, value, expands[j], quoted); ok {
+		if value, ok := readableValue(ctx, text, value, expands[j], quoted); ok {
 			known[name] = value
 		} else {
 			delete(known, name)
@@ -126,9 +127,9 @@ func bindsOutOfSight(text string) bool {
 // their place (shellPath); ok is false where the guard cannot tell it. It
 // cannot where the value names a variable the line binds or names after a
 // literal $ (quotedNames), since shellPath reads $TMPDIR and $HOME from the
-// guard's own environment, nor where it starts with ~, which split cannot
+// guard's own Env, ctx's, nor where it starts with ~, which split cannot
 // tell quoted, and so kept, from expanded.
-func readableValue(text, value string, expanded bool, quoted map[string]bool) (string, bool) {
+func readableValue(ctx context.Context, text, value string, expanded bool, quoted map[string]bool) (string, bool) {
 	if strings.HasPrefix(value, "~") {
 		return "", false
 	}
@@ -137,7 +138,7 @@ func readableValue(text, value string, expanded bool, quoted map[string]bool) (s
 			return "", false
 		}
 	}
-	value = shellPath(value, expanded)
+	value = shellPath(ctx, value, expanded)
 	return value, value != "" && !strings.ContainsAny(value, " \t\n$`*?[]~<>|&;(){}'\"\\")
 }
 
