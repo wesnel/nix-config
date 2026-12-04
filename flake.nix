@@ -2017,12 +2017,11 @@
       # dependencies the package vendors (its vendorHash).
       checks.agent-tools-lint =
         pkgs.runCommand "agent-tools-lint" {
-          nativeBuildInputs = [pkgs.go pkgs.golangci-lint pkgs.python3];
+          nativeBuildInputs = [pkgs.go pkgs.golangci-lint];
           src = pkgs.lib.fileset.toSource {
             root = ./overlays/agent-tools;
             fileset = pkgs.lib.fileset.unions [
               ./overlays/agent-tools/.golangci.yml
-              ./overlays/agent-tools/lint-tests.py
               ./overlays/agent-tools/go.mod
               ./overlays/agent-tools/go.sum
               ./overlays/agent-tools/cmd
@@ -2038,7 +2037,7 @@
           chmod -R u+w agent-tools
           cp -r $vendor agent-tools/vendor
           cd agent-tools
-          python3 lint-tests.py .golangci.yml
+          ${pkgs.lib.getExe' nixChecks "lint-policy-tests"} -config .golangci.yml
           golangci-lint run ./...
           touch $out
         '';
