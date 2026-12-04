@@ -1271,8 +1271,8 @@ func TestLog(t *testing.T) {
 }
 
 // worktrees prints the worktrees this host's plans give a session, read
-// from the plan files as they are: trash-scratch runs it before every
-// delete, which must not wait on the plans' remote, as find does.
+// from the plan files as they are: trash-scratch reads the same before
+// every delete, which must not wait on the plans' remote, as find does.
 func TestWorktrees(t *testing.T) {
 	t.Run("one path per line", func(t *testing.T) {
 		ctx, _ := setup(t)

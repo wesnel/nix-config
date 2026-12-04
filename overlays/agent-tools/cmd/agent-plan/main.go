@@ -126,7 +126,7 @@ have (see status) is refused and writes nothing.
                      per line, newest plan first, each once; nothing when
                      there are none. Main checkouts are included. A bare
                      ID is refused. Reads the plan files as they are, never
-                     pulling first, for trash-scratch
+                     pulling first, as trash-scratch does
   goal PLAN [--part P1]
                      the goal statement, the text under "** Goal"
   status PLAN [--format org|json]
