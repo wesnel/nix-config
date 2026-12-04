@@ -10,10 +10,12 @@ buildGoModule {
 
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [./go.mod ./cmd ./internal];
+    fileset = lib.fileset.unions [./go.mod ./go.sum ./cmd ./internal];
   };
 
-  vendorHash = null;
+  # github.com/BurntSushi/toml, which reads Codex's config.toml. A change
+  # of go.mod's requirements changes this hash.
+  vendorHash = "sha256-pbA/AlBz3cQYRTMnQ/qBPcinYOKokrBLNhkbRTq54gE=";
   env.CGO_ENABLED = "0";
   ldflags = ["-s" "-w"];
 
