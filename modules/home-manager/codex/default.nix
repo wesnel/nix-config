@@ -233,10 +233,12 @@ with lib; let
   # agent-pr and agent-review need the gh login or the reviewers'
   # credentials, which no command in the profile can read, approved or
   # not, so asking before them would only ask for a failure; agent-pr's
-  # and agent-review's run as agent-ops mcp's tools instead.
+  # and agent-review's run as agent-ops mcp's tools instead. agent-spawn
+  # reaches the Emacs server, which Codex's sandbox denies too; it runs as
+  # agent-ops mcp's agent_spawn.
   mirrorPrefixes = map (command: ["plan-dash" command]) llm.planMirrorCommands;
   excludedPrefixes = filter (p: !(elem p mirrorPrefixes)) (map (c: splitString " " (removeSuffix " *" c)) (
-    filter (c: !(any (p: hasPrefix p c) ["gh-read " "agent-review " "agent-pr "]))
+    filter (c: !(any (p: hasPrefix p c) ["gh-read " "agent-review " "agent-pr " "agent-spawn "]))
     config.wgn.home.llm.guard.excludedCommands
   ));
   promptRules =
@@ -649,14 +651,19 @@ in {
     # GitHub, review and plan commands the profile confines. Codex
     # starts it as a process of its own, outside that sandbox, with only
     # its core environment (HOME, PATH, TMPDIR and the like) and the
-    # variables env_vars names, a review loop's, which agent-pr holds its
-    # writes to. Named routine plan tools are preapproved; review-loop
-    # preapproves its own tools for its session. Other calls prompt. A
-    # PermissionRequest hook cannot answer those prompts.
+    # variables env_vars names: a review loop's, which agent-pr holds its
+    # writes to, and the spawn depth agent_spawn counts from. Named routine
+    # plan tools are preapproved, and agent_spawn where
+    # wgn.home.llm.agentSpawn enables it, as Claude Code runs agent-spawn
+    # without asking; review-loop preapproves its own tools for its
+    # session. Other calls prompt. A PermissionRequest hook cannot answer
+    # those prompts.
     # tool_timeout_sec covers an agent-review run of several reviewers.
     # Merged into the config.toml Codex writes, the entry replaced whole.
     (let
-      planApprovals = genAttrs config.wgn.home.llm.agentTools.routinePlanTools (_: {approval_mode = "approve";});
+      approvals =
+        genAttrs config.wgn.home.llm.agentTools.routinePlanTools (_: {approval_mode = "approve";})
+        // optionalAttrs config.wgn.home.llm.agentSpawn.enable {agent_spawn.approval_mode = "approve";};
       opsServer = {
         command = getExe' config.wgn.home.llm.agentTools "agent-ops";
         args = ["mcp"];
@@ -664,9 +671,9 @@ in {
         # absolute path: a launcher found on PATH could be one a sandboxed
         # command planted. Without it git_stage refuses (cfg.gitStage).
         env = optionalAttrs cfg.gitStage {PR_LOOP_CODEX = "${codexBin}/codex";};
-        env_vars = ["PR_LOOP_SESSION" "PR_LOOP_MODE"];
+        env_vars = ["PR_LOOP_SESSION" "PR_LOOP_MODE" "AGENT_SPAWN_DEPTH"];
         default_tools_approval_mode = "prompt";
-        tools = planApprovals;
+        tools = approvals;
         tool_timeout_sec = 7200;
       };
       servers = builtins.toJSON {agent_ops = opsServer;};
@@ -684,12 +691,12 @@ in {
           assertion =
             opsServer.default_tools_approval_mode
             == "prompt"
-            && opsServer.tools == planApprovals
+            && opsServer.tools == approvals
             && !(hooks.hooks ? PermissionRequest)
             # hasInfix takes no string naming a store path.
             && hasInfix (unsafeDiscardStringContext (escapeShellArg servers))
             (unsafeDiscardStringContext config.home.activation.codexOpsServer.data);
-          message = "wgn.home.codex: only the routine plan tool catalog is preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
+          message = "wgn.home.codex: only the routine plan tool catalog, and agent_spawn where enabled, is preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
         }
       ];
     })

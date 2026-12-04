@@ -1766,6 +1766,15 @@
           check '. as $s | ("git task-worktree *", "git-task-worktree *")
             | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
               ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # agent-spawn reaches the Emacs server, which the sandbox keeps from
+          # every other command, so it runs outside it without a prompt;
+          # emacsclient, which sends the server whatever Lisp it is given,
+          # stays inside under every name.
+          check '. as $s | "agent-spawn *"
+            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
+              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("emacsclient"))
+            | "emacsclient escapes the sandbox: \(.)"'
           # Demo digests and brag files are agent-plan's alone to write, as
           # plans are: the sandbox denies shell writes to their directories
           # and a deny rule the file tools' writes, and the commands that
@@ -2072,6 +2081,13 @@
             "$config" >/dev/null || {
             echo "agent-tools-config: plans lacks an absolute dir inside an absolute repo, or a host:" >&2
             jq .plans "$config" >&2
+            exit 1
+          }
+          # agent-spawn takes its socket and programs from here alone.
+          jq -e '.agentSpawn | [.socket, .emacsclient, .claude, .codex]
+            | all(type == "string" and startswith("/"))' "$config" >/dev/null || {
+            echo "agent-tools-config: agentSpawn lacks an absolute socket, emacsclient, claude or codex:" >&2
+            jq .agentSpawn "$config" >&2
             exit 1
           }
           export HOME=$TMPDIR/home AGENT_TOOLS_CONFIG=$TMPDIR/config.json

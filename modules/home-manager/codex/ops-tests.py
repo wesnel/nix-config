@@ -15,7 +15,7 @@ EXPECTED = {
         "visual digest brag reference link postpone carry pickup sign_id workstream_new workstream_list find status "
         "waiting acknowledge audit"
     ).split()
-}
+} | {"agent_spawn"}
 
 
 def check(config):
@@ -23,6 +23,8 @@ def check(config):
     assert server["default_tools_approval_mode"] == "prompt", server
     assert set(server["tools"]) == EXPECTED, server["tools"]
     assert all(value == {"approval_mode": "approve"} for value in server["tools"].values())
+    # Without it, a spawned Codex session's server counts from depth 0.
+    assert "AGENT_SPAWN_DEPTH" in server["env_vars"], server.get("env_vars")
 
 
 def main():
