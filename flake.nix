@@ -982,7 +982,6 @@
         assert pkgs.lib.assertMsg ((linuxPath.Path.PathChanged or null) == devbox.wgn.home.llm.plans.dir && builtins.elem "default.target" (linuxPath.Install.WantedBy or []) && (linuxTimer.Timer.OnActiveSec or null) == "5min" && (linuxTimer.Timer.OnUnitActiveSec or null) == "5min" && builtins.elem "timers.target" (linuxTimer.Install.WantedBy or []))
         "Linux plan sync needs both its enabled path watcher and periodic timer";
           pkgs.runCommand "agent-plan-sync" {
-            nativeBuildInputs = [pkgs.coreutils pkgs.gnused pkgs.gnugrep];
             activation = activation.data;
             agentPlan = pkgs.lib.getExe' ngrok.wgn.home.llm.agentTools "agent-plan";
             notesKey = ngrok.wgn.home.llm.plans.repository.key;
@@ -990,8 +989,8 @@
             inherit fixtureAgent;
             passAsFile = ["activation"];
           } ''
-            export runnerPath="$runner"
-            bash ${./modules/home-manager/llm/plan-activation-tests.sh}
+            ${pkgs.lib.getExe' nixChecks "plan-activation-tests"} -activation "$activationPath" -runner "$runner" \
+              -agent-plan "$agentPlan" -notes-key "$notesKey" -fixture-agent "$fixtureAgent"
             touch $out
           '';
 
