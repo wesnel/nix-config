@@ -438,72 +438,17 @@ with lib; let
   notesDigests = "${plans.repository.path}/digests";
   notesBrag = "${plans.repository.path}/brag";
 
-  # trash-scratch's settings are shell words: scratchBase holds each
-  # session's directory, under its project, named by the session's ID,
-  # protectedPaths are the paths the sandbox keeps from writes, and
-  # agentPlanCommand is the agent-plan that lists the session's plan
-  # worktrees from its config.json.
-  mkTrashScratch = {
-    trashCommand,
-    scratchBase ? ''"${
-        if darwin
-        then "/private/tmp"
-        else "/tmp"
-      }/claude-$(id -u)"'',
-    protectedPaths ? concatMapStringsSep " " escapeShellArg sandboxDeniedWrites,
-    agentPlanCommand ? agentPlan,
-    postCheck ? "",
-  }:
-    pkgs.writeShellApplication {
-      name = "trash-scratch";
-      runtimeInputs = [pkgs.coreutils pkgs.findutils pkgs.git];
-      derivationArgs = {inherit postCheck;};
-      text =
-        ''
-          trash_command=${escapeShellArg trashCommand}
-          scratch_base=${scratchBase}
-          protected_paths=(${protectedPaths})
-          agent_plan=${escapeShellArg agentPlanCommand}
-          case_insensitive=${boolToString darwin}
-        ''
-        + builtins.readFile ./trash-scratch.sh;
-    };
-  # flake.nix's checks.trash-scratch reads its tests from passthru.tests.
-  trashScratch = (mkTrashScratch {
+  # trash-scratch (overlays/agent-tools/cmd/trash-scratch), with its trash
+  # command and the paths it refuses compiled in, built from agentTools so
+  # that it reads the same plans config as agent-plan. Its tests run as it
+  # builds; flake.nix's checks.trash-scratch builds the ngrok Mac's.
+  trashScratch = config.wgn.home.llm.agentTools.trashScratch {
     trashCommand =
       if darwin
       then "/usr/bin/trash"
       else "${pkgs.trash-cli}/bin/trash";
-    postCheck = ": ${trashScratchTests}";
-  }).overrideAttrs (old: {passthru = (old.passthru or {}) // {tests = trashScratchTests;};});
-  trashScratchTests = let
-    # A fake, since the real one moves to the operator's Trash: it moves
-    # into the fixture's own directory instead, and reads every argument as
-    # a file, -- too, as macOS's trash does.
-    fakeTrash = pkgs.writeShellScriptBin "trash" ''
-      status=0
-      for path in "$@"; do ${pkgs.coreutils}/bin/mv -- "$path" "$TRASH_TEST_DEST/" || status=1; done
-      exit "$status"
-    '';
-    underTest = mkTrashScratch {
-      trashCommand = getExe fakeTrash;
-      scratchBase = ''"$TRASH_TEST_ROOT/scratch"'';
-      protectedPaths = ''"$TRASH_TEST_ROOT/repo/protected"'';
-      # The overlay's build, which reads the config AGENT_TOOLS_CONFIG
-      # names; agentPlan reads only the operator's. Its tests are
-      # checks.agent-tools'.
-      agentPlanCommand = getExe' (pkgs.agent-tools.overrideAttrs {doCheck = false;}) "agent-plan";
-    };
-    run = pkgs.writeShellApplication {
-      name = "trash-scratch-tests";
-      runtimeInputs = [pkgs.coreutils pkgs.git];
-      text = builtins.readFile ./trash-scratch-tests.sh;
-    };
-  in
-    pkgs.runCommand "trash-scratch-tests" {} ''
-      ${getExe run} ${getExe underTest}
-      touch $out
-    '';
+    protectedPaths = sandboxDeniedWrites;
+  };
 
   # agent-plan's subcommands that write a plan's files, its log or its lock,
   # or a digest or brag file, run outside the sandbox, which denies the plans
