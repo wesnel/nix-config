@@ -880,7 +880,7 @@
         assert pkgs.lib.assertMsg (builtins.elem "${ngrok.xdg.stateHome}/agent-tools/git-authorizations" ngrok.wgn.home.llm.sandbox.deniedReads)
         "Git authorization grants must be inaccessible to sandboxed commands";
           pkgs.runCommand "codex-rules" {
-            nativeBuildInputs = [pkgs.python3 pkgs.bash];
+            nativeBuildInputs = [pkgs.bash];
             activation = ngrok.home.activation.codexRules.data;
             opsActivation = ngrok.home.activation.codexOpsServer.data;
             statusLineActivation = ngrok.home.activation.codexStatusLine.data;
@@ -890,8 +890,8 @@
           } ''
             ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
             ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
-            python3 ${./modules/home-manager/codex/statusline-tests.py} "$statusLineActivationPath"
-            python3 ${./modules/home-manager/codex/otel-tests.py} "$otelActivationPath" "$otelUrl"
+            ${pkgs.lib.getExe' nixChecks "codex-statusline-tests"} -activation "$statusLineActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-otel-tests"} -activation "$otelActivationPath" -url "$otelUrl"
             touch $out
           '';
 
