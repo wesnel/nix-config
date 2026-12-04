@@ -1105,13 +1105,13 @@
         git = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.programs.git;
       in
         pkgs.runCommand "git-fetch-urls" {
-          nativeBuildInputs = [pkgs.git pkgs.jq];
+          nativeBuildInputs = [pkgs.git];
           includes = builtins.toJSON (builtins.filter (inc: (inc.condition or null) != null) git.includes);
           helper = git.settings.credential."https://github.com".helper;
           operatorHome = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.home.homeDirectory;
           passAsFile = ["includes"];
         } ''
-          bash ${./modules/home-manager/git/fetch-urls-tests.sh}
+          ${pkgs.lib.getExe' nixChecks "fetch-urls-tests"} -includes "$includesPath" -helper "$helper" -operator-home "$operatorHome"
           touch $out
         '';
 
