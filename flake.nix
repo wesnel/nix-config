@@ -880,7 +880,7 @@
         assert pkgs.lib.assertMsg (builtins.elem "${ngrok.xdg.stateHome}/agent-tools/git-authorizations" ngrok.wgn.home.llm.sandbox.deniedReads)
         "Git authorization grants must be inaccessible to sandboxed commands";
           pkgs.runCommand "codex-rules" {
-            nativeBuildInputs = [pkgs.python3 pkgs.bash];
+            nativeBuildInputs = [pkgs.bash];
             activation = ngrok.home.activation.codexRules.data;
             opsActivation = ngrok.home.activation.codexOpsServer.data;
             statusLineActivation = ngrok.home.activation.codexStatusLine.data;
@@ -890,8 +890,8 @@
           } ''
             ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
             ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
-            python3 ${./modules/home-manager/codex/statusline-tests.py} "$statusLineActivationPath"
-            python3 ${./modules/home-manager/codex/otel-tests.py} "$otelActivationPath" "$otelUrl"
+            ${pkgs.lib.getExe' nixChecks "codex-statusline-tests"} -activation "$statusLineActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-otel-tests"} -activation "$otelActivationPath" -url "$otelUrl"
             touch $out
           '';
 
@@ -1047,18 +1047,21 @@
 
       # The ngrok Mac's managed Lima VM: its rendered template and
       # configuration keep the invariants its isolation rests on
-      # (lima-dev-tests.py), and the pinned Lima validates the template.
+      # (lima-dev-tests, which reads the value the template is rendered
+      # from), and the pinned Lima validates the rendered template.
       checks.${darwinOnly "lima-dev-template"} = let
         hm = self.darwinConfigurations.ngrok.config.home-manager.users.wgn;
         limaDev = hm.wgn.home.mcp-proxy.limaDev;
       in
         pkgs.runCommand "lima-dev-template" {
-          nativeBuildInputs = [(pkgs.python3.withPackages (p: [p.pyyaml]))];
           inherit (limaDev) template guardConfig;
+          templateJSON = builtins.toJSON limaDev.template.value;
+          passAsFile = ["templateJSON"];
           config = limaDev.configFile;
           limactl = pkgs.lib.getExe' self.darwinConfigurations.ngrok.pkgs.lima "limactl";
         } ''
-          python ${./modules/home-manager/mcp-proxy/lima-dev-tests.py}
+          ${pkgs.lib.getExe' nixChecks "lima-dev-tests"} -template "$template" -template-json "$templateJSONPath" \
+            -config "$config" -guard-config "$guardConfig" -limactl "$limactl"
           touch $out
         '';
 
@@ -1075,14 +1078,13 @@
       in
         assert pkgs.lib.assertMsg (isolationChecks == [false]) "A debugging guest sharing the development Lima home must fail evaluation";
           pkgs.runCommand "lima-debug-template" {
-            nativeBuildInputs = [pkgs.python3 pkgs.bash];
             template = guest.template;
             templateJSON = builtins.toJSON guest.template.value;
             configJSON = guest.configFile.text;
             passAsFile = ["templateJSON" "configJSON"];
             limactl = pkgs.lib.getExe' self.darwinConfigurations.ngrok.pkgs.lima "limactl";
           } ''
-            python ${./modules/home-manager/mcp-proxy/lima-debug-tests.py} "$templateJSONPath" "$configJSONPath"
+            ${pkgs.lib.getExe' nixChecks "lima-debug-tests"} -template-json "$templateJSONPath" -config "$configJSONPath"
             HOME="$TMPDIR" "$limactl" validate "$template"
             touch $out
           '';
@@ -2015,12 +2017,11 @@
       # dependencies the package vendors (its vendorHash).
       checks.agent-tools-lint =
         pkgs.runCommand "agent-tools-lint" {
-          nativeBuildInputs = [pkgs.go pkgs.golangci-lint pkgs.python3];
+          nativeBuildInputs = [pkgs.go pkgs.golangci-lint];
           src = pkgs.lib.fileset.toSource {
             root = ./overlays/agent-tools;
             fileset = pkgs.lib.fileset.unions [
               ./overlays/agent-tools/.golangci.yml
-              ./overlays/agent-tools/lint-tests.py
               ./overlays/agent-tools/go.mod
               ./overlays/agent-tools/go.sum
               ./overlays/agent-tools/cmd
@@ -2036,7 +2037,7 @@
           chmod -R u+w agent-tools
           cp -r $vendor agent-tools/vendor
           cd agent-tools
-          python3 lint-tests.py .golangci.yml
+          ${pkgs.lib.getExe' nixChecks "lint-policy-tests"} -config .golangci.yml
           golangci-lint run ./...
           touch $out
         '';
