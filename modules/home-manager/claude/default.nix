@@ -421,14 +421,9 @@ with lib; let
       true
     '';
     underTest = mkGhRead {gh = fakeGh;};
-    run = pkgs.writeShellApplication {
-      name = "gh-read-tests";
-      runtimeInputs = [pkgs.gnugrep pkgs.coreutils pkgs.git];
-      text = builtins.readFile ./gh-read-tests.sh;
-    };
   in
-    pkgs.runCommand "gh-read-tests" {} ''
-      ${getExe run} ${getExe underTest}
+    pkgs.runCommand "gh-read-tests" {nativeBuildInputs = [pkgs.git];} ''
+      ${getExe' pkgs.nix-checks "gh-read-tests"} -gh-read ${getExe underTest}
       touch $out
     '';
 

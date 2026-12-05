@@ -604,6 +604,8 @@
       };
       # agent-tools as the overlay builds it, with no host's settings.
       agentTools = pkgs.callPackage ./overlays/agent-tools {};
+      # The programs the checks below run, as the overlay builds them.
+      nixChecks = pkgs.callPackage ./overlays/nix-checks {};
       # The name of a check of aarch64-darwin alone, and null, which Nix
       # leaves out as an attribute's name, on every other system: a check
       # that reads a darwin configuration builds that configuration's
@@ -614,6 +616,9 @@
         else null;
     in {
       formatter = pkgs.alejandra;
+
+      # For the checks run by hand: `nix shell .#nix-checks --command CHECK`.
+      packages.nix-checks = nixChecks;
 
       # agent-tools built, which runs its tests. The devbox deploys it built
       # with its own settings (homeConfigurations.devbox's
@@ -883,8 +888,8 @@
             otelUrl = ngrok.wgn.home.otel-collector.url;
             passAsFile = ["activation" "opsActivation" "statusLineActivation" "otelActivation"];
           } ''
-            python3 ${./modules/home-manager/codex/rules-tests.py} "$activationPath"
-            python3 ${./modules/home-manager/codex/ops-tests.py} "$opsActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
             python3 ${./modules/home-manager/codex/statusline-tests.py} "$statusLineActivationPath"
             python3 ${./modules/home-manager/codex/otel-tests.py} "$otelActivationPath" "$otelUrl"
             touch $out
@@ -977,7 +982,6 @@
         assert pkgs.lib.assertMsg ((linuxPath.Path.PathChanged or null) == devbox.wgn.home.llm.plans.dir && builtins.elem "default.target" (linuxPath.Install.WantedBy or []) && (linuxTimer.Timer.OnActiveSec or null) == "5min" && (linuxTimer.Timer.OnUnitActiveSec or null) == "5min" && builtins.elem "timers.target" (linuxTimer.Install.WantedBy or []))
         "Linux plan sync needs both its enabled path watcher and periodic timer";
           pkgs.runCommand "agent-plan-sync" {
-            nativeBuildInputs = [pkgs.coreutils pkgs.gnused pkgs.gnugrep];
             activation = activation.data;
             agentPlan = pkgs.lib.getExe' ngrok.wgn.home.llm.agentTools "agent-plan";
             notesKey = ngrok.wgn.home.llm.plans.repository.key;
@@ -985,8 +989,8 @@
             inherit fixtureAgent;
             passAsFile = ["activation"];
           } ''
-            export runnerPath="$runner"
-            bash ${./modules/home-manager/llm/plan-activation-tests.sh}
+            ${pkgs.lib.getExe' nixChecks "plan-activation-tests"} -activation "$activationPath" -runner "$runner" \
+              -agent-plan "$agentPlan" -notes-key "$notesKey" -fixture-agent "$fixtureAgent"
             touch $out
           '';
 
@@ -1024,7 +1028,7 @@
         package = self.darwinConfigurations.ngrok.pkgs.pdfm-mcp;
       in
         pkgs.runCommand "parallels-mcp" {
-          nativeBuildInputs = [pkgs.python3 pkgs.bash];
+          nativeBuildInputs = [pkgs.bash];
           binary = pkgs.lib.getExe package;
           inventory = ./overlays/agent-tools/internal/guard/mcp.json;
           serve = builtins.head hm.launchd.agents.mcp-proxy.config.ProgramArguments;
@@ -1033,8 +1037,11 @@
           devboxEndpoints = builtins.toJSON self.homeConfigurations.devbox.config.wgn.home.mcp-proxy.endpoints;
           agentConfig = hm.xdg.configFile."agent-tools/config.json".source;
         } ''
-          python ${./overlays/pdfm-mcp/check.py} "$binary" "$inventory" ${./overlays/agent-tools/internal/guard/testdata/tools/parallels.json}
-          python ${./modules/home-manager/mcp-proxy/parallels-tests.py}
+          ${pkgs.lib.getExe' nixChecks "pdfm-mcp-check"} -binary "$binary" -inventory "$inventory" \
+            -recorded ${./overlays/agent-tools/internal/guard/testdata/tools/parallels.json}
+          ${pkgs.lib.getExe' nixChecks "parallels-tests"} -serve "$serve" -inventory "$inventory" -binary "$binary" \
+            -devbox-endpoints "$devboxEndpoints" -agent-config "$agentConfig" \
+            -codex-activation "$codexActivation" -claude-activation "$claudeActivation"
           touch $out
         '';
 
@@ -1092,7 +1099,7 @@
           restart = pkgs.lib.getExe authorize.restart;
           inherit (authorize) plist;
         } ''
-          bash ${./modules/home-manager/mcp-proxy/restart-tests.sh}
+          ${pkgs.lib.getExe' nixChecks "mcp-proxy-restart-tests"} -restart "$restart" -plist "$plist"
           touch $out
         '';
 
@@ -1100,13 +1107,13 @@
         git = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.programs.git;
       in
         pkgs.runCommand "git-fetch-urls" {
-          nativeBuildInputs = [pkgs.git pkgs.jq];
+          nativeBuildInputs = [pkgs.git];
           includes = builtins.toJSON (builtins.filter (inc: (inc.condition or null) != null) git.includes);
           helper = git.settings.credential."https://github.com".helper;
           operatorHome = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.home.homeDirectory;
           passAsFile = ["includes"];
         } ''
-          bash ${./modules/home-manager/git/fetch-urls-tests.sh}
+          ${pkgs.lib.getExe' nixChecks "fetch-urls-tests"} -includes "$includesPath" -helper "$helper" -operator-home "$operatorHome"
           touch $out
         '';
 
