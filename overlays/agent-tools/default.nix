@@ -45,6 +45,8 @@
     # tests alone, the privatedial client and x/net's DNS messages. A change
     # of go.mod's requirements changes this hash.
     vendorHash = "sha256-FRyL3hGHjAoEbkIXKWzuZ8+cdkRVZCh5USSa4EhflQg=";
+    # Built, and tested, on its own: passthru.trashScratch.
+    excludedPackages = ["cmd/trash-scratch"];
     env.CGO_ENABLED = "0";
     ldflags =
       [
@@ -91,6 +93,8 @@
     # The managed Lima VM's guest UDP shim, for its linux/arm64 guest.
     passthru.guestShim = guestShim;
 
+    passthru.trashScratch = trashScratch;
+
     # Each focused review's contract, by route, as `agent-review --reviewer
     # ROUTE` builds it (focus.contract in internal/review): the general
     # contract up to its Checks heading, then internal/review/ROUTE.md.
@@ -120,5 +124,79 @@
     doCheck = false;
     meta.description = "The managed Lima VM's guest UDP shim, for linux/arm64";
   };
+
+  # trash-scratch, which runs outside the sandbox, with trashCommand, git,
+  # GNU realpath, which resolves the protected paths as trash-scratch.sh
+  # did, and protectedPaths, the absolute paths the sandbox keeps from
+  # writes, compiled in, so that no caller can change them; and with the
+  # host's config directory, from which it reads the plans as agent-plan
+  # does. Its tests run as it builds.
+  trashScratch = {
+    trashCommand,
+    protectedPaths,
+  }:
+    assert lib.assertMsg (!lib.any (lib.hasInfix "\n") ([trashCommand] ++ protectedPaths))
+    "trash-scratch: a trash command or protected path holds a newline, which built.go's lines cannot";
+      buildGoModule {
+        pname = "trash-scratch";
+        inherit (agent-tools) version src vendorHash;
+        subPackages = ["cmd/trash-scratch"];
+        env.CGO_ENABLED = "0";
+        ldflags = ["-s" "-w"] ++ hostLdflags;
+        # Each setting is a line of its own between newlines in the
+        # program, where the install check finds it whole, never as the
+        # start of a longer one.
+        preBuild = ''
+          cat > cmd/trash-scratch/built.go <<'EOF'
+          package main
+
+          import "strings"
+
+          const (
+            builtTrash     = ${builtins.toJSON "\n${trashCommand}\n"}
+            builtProtected = ${builtins.toJSON ("\n" + lib.concatMapStrings (p: p + "\n") protectedPaths)}
+          )
+
+          func init() {
+            trashCommand = strings.Trim(builtTrash, "\n")
+            gitProgram = ${builtins.toJSON (lib.getExe git)}
+            realpathProgram = ${builtins.toJSON (lib.getExe' coreutils "realpath")}
+            protectedPaths = strings.FieldsFunc(builtProtected, func(r rune) bool { return r == '\n' })
+          }
+          EOF
+        '';
+        # The tests run GNU realpath from PATH.
+        nativeCheckInputs = [coreutils git];
+        # The tests set their own settings, so the installed program is
+        # checked for those compiled in: it refuses a tracked file, which
+        # only its git finds tracked, after its realpath resolves the
+        # protected paths, where a build without its programs refuses every
+        # call; and it holds the trash command and every protected path,
+        # each a whole line.
+        doInstallCheck = true;
+        nativeInstallCheckInputs = [git];
+        installCheckPhase = ''
+          runHook preInstallCheck
+          git init -q "$TMPDIR/repo"
+          echo tracked >"$TMPDIR/repo/tracked"
+          git -C "$TMPDIR/repo" add tracked
+          status=0
+          (cd "$TMPDIR/repo" && "$out/bin/trash-scratch" tracked) 2>refusal || status=$?
+          if [[ $status != 2 ]] || ! grep -q 'tracked contains a tracked path' refusal; then
+            echo "trash-scratch: exit $status, not a refusal of a tracked file:" >&2
+            cat refusal >&2
+            exit 1
+          fi
+          for setting in ${lib.escapeShellArgs ([trashCommand] ++ protectedPaths)}; do
+            if ! grep -qaxF -- "$setting" "$out/bin/trash-scratch"; then
+              echo "trash-scratch: $setting is not compiled in" >&2
+              exit 1
+            fi
+          done
+          runHook postInstallCheck
+        '';
+        meta.mainProgram = "trash-scratch";
+        meta.description = "trash-scratch: moves a sandboxed Claude Code session's untracked worktree and scratch paths to the Trash";
+      };
 in
   agent-tools
