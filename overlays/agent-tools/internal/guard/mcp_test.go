@@ -109,6 +109,14 @@ func TestMCPTools(t *testing.T) {
 		{"ops tool from Codex", []string{"--baseline"}, codex("mcp__agent_ops__agent_pr_push"), "", ""},
 		{"ops tool asks in Claude Code", []string{"--baseline"}, claude("mcp__agent_ops__agent_pr_push"), ask, "confirms each call"},
 		{"ops tool from a reviewer", []string{"--reviewer"}, codex("mcp__agent_ops__agent_pr_threads"), deny, "reviewer only reads"},
+		// agent_spawn takes the session's directory as its caller's, so the
+		// worktree it is given must be the one the session runs in.
+		{"agent_spawn from the session's directory", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{"worktree":"/w/repo/"}}`, "", ""},
+		{"agent_spawn naming another worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{"worktree":"/w/other"}}`, deny, "agent_spawn"},
+		{"agent_spawn naming no worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{}}`, deny, "agent_spawn"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
