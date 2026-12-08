@@ -282,8 +282,9 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   have no automatic alias capture. No plan metadata enters commit messages.
 - `agent-plan commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID]
   [--item ID]` prints exact associations as JSON: owning file and item,
-  repository label, original revision, resolved revision and subject.
-  Without PLAN it searches every readable host's plans; `--item` requires
+  repository label, original revision, resolved revision and subject,
+  and the session whose hook logged the commit, with its harness where
+  the plan's SESSIONS give one. Without PLAN it searches every readable host's plans; `--item` requires
   PLAN. Associations and rewrite aliases match by object ID, whatever
   label they carry, so `--revision` ignores `--repo`; without
   `--revision`, `--repo` leaves out only associations labelled with

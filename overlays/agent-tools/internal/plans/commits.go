@@ -82,6 +82,17 @@ type CommitAssociation struct {
 	Revision         string `json:"revision"`
 	OriginalRevision string `json:"original_revision"`
 	Subject          string `json:"subject"`
+	// Session is the session whose commit hook logged the commit, absent
+	// where the event names none.
+	Session *CommitSession `json:"session,omitempty"`
+}
+
+// CommitSession names a session by its harness and ID. Harness is empty
+// when the plan's SESSIONS do not list the ID with one, so a caller knows
+// no channel for it.
+type CommitSession struct {
+	Harness string `json:"harness"`
+	ID      string `json:"id"`
 }
 
 // CommitResolution follows aliases even when no plan associates the
@@ -275,6 +286,7 @@ func (p Plan) commitAssociations(o CommitOptions, aliases aliases, seen map[stri
 	if err != nil {
 		return nil, err
 	}
+	sessions := p.sessionsOf()
 	for _, e := range events {
 		if e.Revision == "" || e.OldRevision != "" || o.Item != "" && e.Item != o.Item ||
 			o.Revision == "" && o.Repository != "" && e.Repository != "" && e.Repository != o.Repository {
@@ -296,9 +308,54 @@ func (p Plan) commitAssociations(o CommitOptions, aliases aliases, seen map[stri
 			continue
 		}
 		seen[key] = true
-		out = append(out, CommitAssociation{Plan: p.Name, File: it.File, Item: e.Item, Repository: e.Repository, Revision: resolved, OriginalRevision: e.Revision, Subject: e.Commit})
+		out = append(out, CommitAssociation{Plan: p.Name, File: it.File, Item: e.Item, Repository: e.Repository, Revision: resolved, OriginalRevision: e.Revision, Subject: e.Commit,
+			Session: commitSession(e.Session, sessions(e.Item, it.Part))})
 	}
 	return out, nil
+}
+
+// sessionsOf returns a function giving the sessions that can have made an
+// item's commit: its part's SESSIONS followed by the plan's own, since a
+// part's file need not repeat its plan's sessions. part is the part whose
+// file holds the item, "" for the plan's; a part item such as P1 sits in
+// its plan's file but is its own part. It reads each file once, at its
+// first call for it, so a plan with no matching commit is read no further.
+func (p Plan) sessionsOf() func(item, part string) []string {
+	read := map[string][]string{}
+	var of func(part string) []string
+	of = func(part string) []string {
+		s, ok := read[part]
+		if !ok {
+			// An unreadable file has no sessions: the commit is still listed.
+			props, _ := planHeading(p.file(part))
+			s = strings.Fields(props["SESSIONS"])
+			if part != "" {
+				s = append(s, of("")...)
+			}
+			read[part] = s
+		}
+		return s
+	}
+	return func(item, part string) []string {
+		if partPattern.MatchString(item) {
+			part = item
+		}
+		return of(part)
+	}
+}
+
+// commitSession names the session of a committed event, given its harness
+// by the first of sessions that is the same session; nil for none.
+func commitSession(session string, sessions []string) *CommitSession {
+	if session == "" {
+		return nil
+	}
+	for _, s := range sessions {
+		if harness, id, ok := strings.Cut(s, ":"); ok && sameSession(s, session) {
+			return &CommitSession{Harness: harness, ID: id}
+		}
+	}
+	return &CommitSession{ID: session}
 }
 
 func rewriteHolder(ps []Plan, all []CommitAssociation, a aliases, rewrites map[string]string) (affected bool, holder *Plan) {
