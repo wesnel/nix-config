@@ -513,7 +513,7 @@ check has a unique nonblank `name` and a nonblank `command`. Suite flags
 leave configured named checks in place and still validate the settings;
 invalid settings, including legacy single-suite keys, must be corrected by
 the operator before running with flags. A flake check is a suite whose test
-command builds the check and whose test files are the check's own test script. For
+command builds the check and whose test files are the check's own test program. For
 example, settings in the ngrok Mac's clone of this repository, where the
 `aarch64-darwin` checks build, could name the Go tests and the
 `agent-plan-sync` check:
@@ -531,7 +531,7 @@ example, settings in the ngrok Mac's clone of this repository, where the
       "name": "agent-plan-sync",
       "test": "nix build --no-link .#checks.aarch64-darwin.agent-plan-sync",
       "build": "nix eval --raw .#checks.aarch64-darwin.agent-plan-sync.drvPath",
-      "testFiles": ["modules/home-manager/llm/plan-activation-tests.sh"]
+      "testFiles": ["overlays/nix-checks/cmd/plan-activation-tests/**"]
     }
   ],
   "checks": [
