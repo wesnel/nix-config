@@ -958,8 +958,11 @@ in {
           # Offline: its script gets TLC and Java from Nix rather than
           # installing them with mise, and its charts render with the
           # overlay's Pele rather than one installed from npm; its SKILL.md
-          # says so. Agents may invoke it on their own, so that the verify
-          # skills create-formal-verification-skill writes can hand it TLC
+          # says so. Its Lean 4 mode has no Lean from Nix and still falls
+          # back to mise for one; its SKILL.md tells agents not to run a
+          # proof then, without naming mise. Agents may invoke it on
+          # their own, so that the verify skills
+          # create-formal-verification-skill writes can hand it TLC
           # results. Each replaced text is quoted in full, so the build
           # fails when pstack changes it, or names a Pele other than the
           # overlay's.
@@ -985,18 +988,20 @@ in {
                 --set-default TLA2TOOLS ${pkgs.tlaplus.src} \
                 --set-default JAVA ${pkgs.jre_headless}/bin/java
               substituteInPlace references/render.md \
-                --replace-fail ${escapeShellArg "Render each `.mmd` file that you show with the npm package `pele@${pkgs.pele.version}`, and give the user the SVG. Install Pele once, outside the repo."} \
-                  ${escapeShellArg "Render each `.mmd` file that you show with Pele ${pkgs.pele.version}, and give the user the SVG. Pele is installed: write the render as an ES module that imports `render` from `file://${pele}/dist/pele.js`, and run it with `${pkgs.nodejs}/bin/node`. Do not install Pele from npm."} \
-                --replace-fail ${escapeShellArg "The API is at https://pele.run/api."} \
-                  ${escapeShellArg "Its options are declared in `${pele}/dist/types.d.ts` and its errors in `${pele}/dist/errors.d.ts`."} \
-                --replace-fail ${escapeShellArg "https://pele.run/theming lists them."} \
-                  ${escapeShellArg "The Theme section of `${pele}/README.md` lists those that the CSS below sets."}
+                --replace-fail ${escapeShellArg "Install the npm package `pele@${pkgs.pele.version}` once outside the repo."} \
+                  ${escapeShellArg "Pele ${pkgs.pele.version} is installed: write the render as an ES module that imports `render` from `file://${pele}/dist/pele.js`, and run it with `${pkgs.nodejs}/bin/node`. Do not install Pele from npm."} \
+                --replace-fail ${escapeShellArg "See the [Pele API](https://pele.run/api)."} \
+                  ${escapeShellArg "Pele's options are declared in `${pele}/dist/types.d.ts` and its errors in `${pele}/dist/errors.d.ts`."} \
+                --replace-fail ${escapeShellArg "as listed in the [Pele theming reference](https://pele.run/theming)."} \
+                  ${escapeShellArg "as the Theme section of `${pele}/README.md` lists."}
               substituteInPlace SKILL.md \
                 --replace-fail ${escapeShellArg "disable-model-invocation: true\n"} "" \
-                --replace-fail ${escapeShellArg "`scripts/statechart.ts` is TypeScript, so run it with a runtime that can execute TypeScript."} \
+                --replace-fail ${escapeShellArg "`scripts/statechart` runs `scripts/statechart.ts` with Node 22.18 to 22.x, Node 23.6 or later, Bun 1.1.5 or later, or Deno 2.0 or later. On native Windows, run `node --disable-warning=ExperimentalWarning <skill dir>/scripts/statechart.ts` with Node 22.18 to 22.x, or Node 23.6 or later."} \
                   ${escapeShellArg "Run `scripts/statechart`, not `scripts/statechart.ts`: it brings its own Node, TLC and Java."} \
-                --replace-fail ${escapeShellArg "The first run installs TLC and Java with mise and needs the network."} \
-                  ${escapeShellArg "It needs no network."}
+                --replace-fail ${escapeShellArg "The first TLA+ run installs TLC and Java with mise and needs network access."} \
+                  ${escapeShellArg "TLA+ runs need no network."} \
+                --replace-fail ${escapeShellArg "from the package root, then a pinned `mise` `http:lean` install for `v4.34.1`."} \
+                  ${escapeShellArg "from the package root. When neither gives one, do not run a Lean 4 proof, since the script may then download Lean, which needs the network; say that Lean is missing."}
             '';
         }
         // genAttrs [
