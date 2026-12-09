@@ -411,7 +411,9 @@ plan item it was found against, so the work stays in view after the
 thread.
 
 A bot whose `resolvesOwnThreads` is set resolves its own threads when it
-reviews again; leave those to it. A reviewer's finding has no thread: its
+reviews again; leave resolving those to it, and answer them all the same:
+`agent-pr reply --from` posts on a thread already resolved. A reviewer's
+finding has no thread: its
 outcome goes against its plan item ID and in the hand-back.
 
 ## Answering

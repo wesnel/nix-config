@@ -89,8 +89,8 @@ func TestLoopEvents(t *testing.T) {
 	})
 
 	// Each thread a reply file answers is a finding settled with the
-	// file's outcome, in the round given, so the agent need not log it;
-	// a thread already resolved, answered by nothing, is not.
+	// file's outcome, in the round given, so the agent need not log it,
+	// a thread already resolved included.
 	t.Run("a reply file settles findings", func(t *testing.T) {
 		f := fakeRepo(t)
 		p, vars := loopPlan(t, []string{f.dir}, nil)
@@ -111,7 +111,7 @@ func TestLoopEvents(t *testing.T) {
 				got = append(got, e.Item+" "+e.Review+" "+e.Outcome)
 			}
 		}
-		want := []string{p.Name + " 3.bot1 fix", p.Name + " 3.bot2 defer"}
+		want := []string{p.Name + " 3.bot1 fix", p.Name + " 3.bot2 defer", p.Name + " 3.done2 rebut"}
 		if strings.Join(got, "\n") != strings.Join(want, "\n") {
 			t.Errorf("settled:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}

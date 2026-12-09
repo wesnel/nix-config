@@ -101,7 +101,8 @@ type ReplyResult struct {
 }
 
 // ReplyAll posts each planned reply and resolves the threads marked for it,
-// skipping threads already resolved, and logs each thread it answers as a
+// replying on a thread already resolved, as a bot that resolves its own
+// threads leaves it, without resolving it again. It logs each thread it answers as a
 // finding settled in review round round, with the reply's outcome. Every
 // thread is checked before anything is posted, so one bad section leaves
 // nothing half done.
@@ -145,14 +146,9 @@ func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResul
 func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, checks []*threadCheck, tty io.ReadWriteCloser, answers *bufio.Reader) ([]ReplyResult, error) {
 	results := []ReplyResult{}
 	for i, r := range plan {
-		result := ReplyResult{Thread: r.Thread, PR: checks[i].pr}
-		if checks[i].resolved {
-			result.Resolved, result.Skipped = true, "already resolved"
-			results = append(results, result)
-			continue
-		}
+		result := ReplyResult{Thread: r.Thread, PR: checks[i].pr, Resolved: checks[i].resolved}
 		if tty != nil {
-			confirmed, err := confirmReply(tty, answers, r, checks[i].pr)
+			confirmed, err := confirmReply(tty, answers, r, checks[i])
 			if err != nil {
 				return nil, partial(results, r.Thread, "reading the answer for", err)
 			}
@@ -169,7 +165,7 @@ func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, che
 		}
 		logEvent(ctx, plans.Event{Kind: "finding-settled", Review: fmt.Sprintf("%d.%s", round, r.Thread), Outcome: r.Outcome,
 			Summary: fmt.Sprintf("thread %s on #%d", r.Thread, checks[i].pr)})
-		if r.Resolve {
+		if r.Resolve && !result.Resolved {
 			if err := resolveThread(ctx, checks[i].pr, r.Thread); err != nil {
 				return nil, partial(append(results, result), r.Thread, "resolving", err)
 			}
@@ -180,12 +176,18 @@ func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, che
 	return results, nil
 }
 
-func confirmReply(tty io.Writer, answers *bufio.Reader, r PlannedReply, pr int) (bool, error) {
+// confirmReply shows r on the operator's terminal and asks whether to post
+// it, saying it will then resolve the thread only where the thread is not
+// already resolved.
+func confirmReply(tty io.Writer, answers *bufio.Reader, r PlannedReply, check *threadCheck) (bool, error) {
 	then := ""
-	if r.Resolve {
+	switch {
+	case check.resolved:
+		then = ", on a thread already resolved"
+	case r.Resolve:
 		then = ", then resolved"
 	}
-	fmt.Fprintf(tty, "\n=== %s on #%d, answered %s%s:\n%s\n=== Post this reply? [y/N] ", r.Thread, pr, r.Outcome, then, r.Body)
+	fmt.Fprintf(tty, "\n=== %s on #%d, answered %s%s:\n%s\n=== Post this reply? [y/N] ", r.Thread, check.pr, r.Outcome, then, r.Body)
 	answer, err := answers.ReadString('\n')
 	if err != nil && answer == "" {
 		return false, err

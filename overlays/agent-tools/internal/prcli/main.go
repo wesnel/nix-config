@@ -187,8 +187,9 @@ or "=== thread THREAD OUTCOME resolve" to resolve the thread after
 replying, then the Markdown reply up to the next such line. OUTCOME is how
 the reply settles the thread: fix, rebut, defer, duplicate-of, belongs-in
 or needs-operator. Every line starting "=== thread" is a header. Every
-thread is checked before anything is posted; threads already resolved are
-skipped and reported.
+thread is checked before anything is posted. A thread already resolved
+still gets its reply, and is reported resolved without being resolved
+again.
 
 A review record that fails its structure check, which only a hand edit
 makes, refuses draft and post with exit 5; the operator fixes or
