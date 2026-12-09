@@ -81,7 +81,10 @@ without a loop mode.
     hold;
   - each decision this pull request's code rests on, from the questions
     its plan settled, as the choice and an alternative the question
-    recorded, so a reviewer can argue for that alternative.
+    recorded, so a reviewer can argue for that alternative;
+  - each spec or doc the change keeps true, the why summarized and the
+    commit whose body holds it named by short SHA, as the
+    `docs-and-comments` skill's "Keep contracts true" says.
 
   Write each as the change stands: an alternative is one not taken, never a
   step tried, and an item that review settled leaves the section or is
