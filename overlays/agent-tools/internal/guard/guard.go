@@ -634,7 +634,7 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 	case name == "gh":
 		return checkGhCall(ctx, c, who, files, dir)
 	case name == "agent-pr":
-		return checkPrLoop(ctx, words[1:], who)
+		return checkPrLoop(ctx, words[1:], c.expands[1:], who)
 	case name == "agent-ops" && who == reviewer && (len(words) < 2 || words[1] != "setup-command"):
 		return reviewerReport
 	case name == "agent-review" && who == reviewer:
@@ -1217,7 +1217,7 @@ func operatorTerminal(ctx context.Context, text string, who role) string {
 		if len(c.words) == 0 || c.expands[0] || base(c.words[0]) != "agent-pr" {
 			return nil
 		}
-		if r := checkPrLoop(ctx, c.words[1:], who); strings.HasSuffix(r, ownTerminal) {
+		if r := checkPrLoop(ctx, c.words[1:], c.expands[1:], who); strings.HasSuffix(r, ownTerminal) {
 			return []string{r}
 		}
 		return nil
@@ -1247,13 +1247,48 @@ const replyByOperator = "Outside a bots-mode review loop, posting replies to rev
 const readyByOperator = "Marking pull requests ready notifies reviewers and is the operator's decision. " +
 	"After inspecting `agent-pr merge-preview PR`, hand the operator `agent-pr ready PR`" + ownTerminal
 
+// asksUsage reports whether agent-pr's arguments, which split says the
+// shell expands where expands does, only print its usage: `-h`, `--help`
+// or `help` first, or `-h` or `--help` anywhere after the subcommand,
+// among arguments none of which is another flag. prcli.Run moves flags
+// ahead of the other arguments and parses them before it acts, so with no
+// other flag nothing can take the help flag as its value or put it after
+// `--`; with one, it does not count. Nor does it with an argument the
+// guard cannot read as agent-pr will: one the shell expands, globs or
+// brace-expands, which may become a flag, or one holding < or >, which
+// may be a redirection (`x< --help` too), whose target agent-pr never sees.
+func asksUsage(args []string, expands []bool) bool {
+	for i, a := range args {
+		if expands[i] || strings.ContainsAny(a, "*?[{<>") {
+			return false
+		}
+	}
+	help := func(a string) bool { return a == "-h" || a == "--help" }
+	if len(args) > 0 && (help(args[0]) || args[0] == "help") {
+		return true
+	}
+	if len(args) < 2 {
+		return false
+	}
+	helps := 0
+	for _, a := range args[1:] {
+		switch {
+		case help(a):
+			helps++
+		case strings.HasPrefix(a, "-") && a != "-":
+			return false
+		}
+	}
+	return helps > 0
+}
+
 // checkPrLoop keeps the decisions that are the operator's: posting to
 // people's drafts, posting replies outside a bots-mode loop,
 // merging, and accepting a CI failure as not the PR's. The loop's mode is
 // the guard's own PR_LOOP_MODE, which review-loop sets for the session
-// and its hooks.
-func checkPrLoop(ctx context.Context, args []string, who role) string {
-	if len(args) == 0 {
+// and its hooks. A request for usage passes, in any role.
+func checkPrLoop(ctx context.Context, args []string, expands []bool, who role) string {
+	if len(args) == 0 || asksUsage(args, expands) {
 		return ""
 	}
 	// The rule allowing `Bash(agent-pr *)` in a loop session matches post and

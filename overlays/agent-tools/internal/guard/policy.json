@@ -291,14 +291,15 @@
   {
     "why": "Posting the answers to people's threads is the operator's, each confirmed on their terminal.",
     "scope": "baseline",
-    "deny": ["agent-pr post 12", "agent-pr post 12 PRRT_kwDOx", "cd r && agent-pr post 12"],
-    "allow": ["agent-pr draft PRRT_kwDOx --body-file d.md --outcome fix", "grep -n 'agent-pr post' SKILL.md"]
+    "deny": ["agent-pr post 12", "agent-pr post 12 PRRT_kwDOx", "cd r && agent-pr post 12", "agent-pr post 12 -- -h"],
+    "allow": ["agent-pr draft PRRT_kwDOx --body-file d.md --outcome fix", "grep -n 'agent-pr post' SKILL.md", "agent-pr post --help",
+      "agent-pr post 12 -h"]
   },
   {
     "why": "Outside a bots-mode loop, posting replies to review threads is the operator's, each confirmed on their terminal; an agent's harness may give it a terminal of its own. The examples run with PR_LOOP_MODE empty; in a bots-mode loop the guard allows reply (testReplyInLoop).",
     "scope": "baseline",
     "deny": ["agent-pr reply --from r.md --round 1", "cd r && agent-pr reply --from - --round 2", "agent-pr reply PRRT_kwDOx --body-file r.md"],
-    "allow": ["agent-pr threads 12", "grep -n 'agent-pr reply' SKILL.md"]
+    "allow": ["agent-pr threads 12", "grep -n 'agent-pr reply' SKILL.md", "agent-pr reply -h"]
   },
   {
     "why": "pr-loop.* settings are the operator's to change.",
@@ -315,8 +316,11 @@
   {
     "why": "A reviewer only reads; whoever started it acts on its findings.",
     "scope": "reviewer",
-    "deny": ["agent-pr wait reviews", "agent-pr push", "agent-pr reply T --body-file -", "agent-ops setup .pr-loop/12", "agent-pr link 12 13"],
-    "allow": ["agent-pr threads 12", "agent-pr logs 12 test", "agent-pr status", "agent-pr stack 12", "agent-pr wait ci --timeout 3600", "agent-ops setup-command"]
+    "deny": ["agent-pr wait reviews", "agent-pr push", "agent-pr reply T --body-file -", "agent-ops setup .pr-loop/12", "agent-pr link 12 13",
+      "agent-pr resolve PRRT_x \"$(echo --bot)\" -h", "agent-pr resolve PRRT_x * -h", "agent-pr resolve PRRT_x {--bot,} -h",
+      "agent-pr wait reviews < --help", "agent-pr wait reviews x<--help", "agent-pr wait reviews x< --help", "agent-pr wait reviews x>> --help"],
+    "allow": ["agent-pr threads 12", "agent-pr logs 12 test", "agent-pr status", "agent-pr stack 12", "agent-pr wait ci --timeout 3600", "agent-ops setup-command",
+      "agent-pr push --help", "agent-pr -h", "agent-pr help", "agent-pr wait reviews --help", "agent-pr wait --help reviews"]
   },
   {
     "why": "A reviewer only reads; whoever started it changes the code.",

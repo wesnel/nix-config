@@ -148,6 +148,8 @@ func testCheckCommands(t *testing.T) {
 		{true, "Bash", "agent-pr ready 14"},
 		{false, "Bash", "agent-pr merge-preview 14"},
 		{true, "Bash", "agent-pr merge --method squash stack-top"},
+		{false, "Bash", "agent-pr merge -h"},
+		{false, "Bash", "agent-pr ready --help"},
 		{false, "Bash", "agent-pr stack 14"},
 		{true, "Bash", "claude-review-loop --bots 12"},
 		{true, "Bash", "PR_LOOP_MODE=bots agent-pr reply T --body-file -"},
