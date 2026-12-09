@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/wesnel/agent-tools/internal/history"
 )
 
 // shellArg is target, a pull request's number or branch, as an argument
@@ -77,12 +79,11 @@ func Merge(ctx context.Context, target, method string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseUnmergeable(ctx, plan); err != nil {
+		return nil, err
+	}
 	result := MergeResult{PR: plan.PR, Stack: plan.Stack, PRs: []int{}}
 	for _, pr := range plan.PRs {
-		if pr.IsDraft {
-			return nil, refuse("#%d is a draft, which GitHub does not merge; run `agent-pr ready %d`, "+
-				"then run `agent-pr merge %d` again", pr.Number, plan.PR, plan.PR)
-		}
 		result.PRs = append(result.PRs, pr.Number)
 	}
 
@@ -123,6 +124,76 @@ func Merge(ctx context.Context, target, method string) (any, error) {
 	}
 	result.Status, result.UUID = reply.Status, reply.Details.UUID
 	return result, nil
+}
+
+// refuseUnmergeable refuses plan while one of its pull requests is a draft,
+// which GitHub does not merge, then while one holds fold commits.
+func refuseUnmergeable(ctx context.Context, plan *MergePlan) error {
+	for _, pr := range plan.PRs {
+		if pr.IsDraft {
+			return refuse("#%d is a draft, which GitHub does not merge; run `agent-pr ready %d`, "+
+				"then run `agent-pr merge %d` again", pr.Number, plan.PR, plan.PR)
+		}
+	}
+	for _, pr := range plan.PRs {
+		if err := refuseFolds(ctx, plan.Repository, pr.PR); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseFolds refuses pr while GitHub has a fixup!, amend! or squash!
+// commit at its head, which merging would put on its base: they are the
+// chunks reviewers read, which `git sign-pass --push --squash` folds once
+// the stack is approved. Merge rechecks the heads after confirmation, so
+// this reads them once, before.
+func refuseFolds(ctx context.Context, slug string, pr PR) error {
+	owner, name, _ := strings.Cut(slug, "/")
+	vars := map[string]any{"owner": owner, "name": name, "number": pr.Number}
+	for {
+		var data struct {
+			Repository struct {
+				PullRequest struct {
+					HeadRefOid string
+					Commits    struct {
+						Nodes []struct {
+							Commit struct{ MessageHeadline string }
+						}
+						PageInfo struct {
+							HasNextPage bool
+							EndCursor   string
+						}
+					}
+				}
+			}
+		}
+		err := graphQL(ctx, `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+			repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+				headRefOid
+				commits(first: 100, after: $after) { nodes { commit { messageHeadline } } pageInfo { hasNextPage endCursor } }
+			} }
+		}`, vars, &data)
+		if err != nil {
+			return err
+		}
+		got := data.Repository.PullRequest
+		if got.HeadRefOid != pr.HeadRefOid {
+			return refuse("#%d's head changed while its commits were read; run `agent-pr merge-preview %d` again", pr.Number, pr.Number)
+		}
+		for _, n := range got.Commits.Nodes {
+			if kind, _ := history.Fold(n.Commit.MessageHeadline); kind != history.Kept {
+				return refuse("#%d's head still holds %q, which merging would put on %s; run `agent-pr publication-status TOP` "+
+					"in a checkout of its stack, TOP its top branch, and take the step it prints until it prints the squash, "+
+					"which needs every pull request of the stack published and approved at its head and expects each "+
+					"branch there, then `agent-pr merge` again", pr.Number, n.Commit.MessageHeadline, pr.BaseRefName)
+			}
+		}
+		if !got.Commits.PageInfo.HasNextPage {
+			return nil
+		}
+		vars["after"] = got.Commits.PageInfo.EndCursor
+	}
 }
 
 func mergeTargets(repo *Repo, prs map[string]*PR, top *PR, stack *GitHubStack) ([]*PR, string, error) {

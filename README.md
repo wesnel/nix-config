@@ -838,7 +838,8 @@ agent-pr merge 14                   # merge PR 14 and every open PR below it in 
 ```
 
 The fixups stay on the PRs as chunks for reviewers to read in order, until
-`agent-pr publication-status` hands over the squash. The loop runs `agent-pr sign-check`
+`agent-pr publication-status` hands over the squash; `agent-pr merge`
+refuses a head that still holds them. The loop runs `agent-pr sign-check`
 before it hands over, which squashes the fixups unsigned in a throwaway
 worktree and stops unless every PR would end with exactly its own commits
 and the files the loop left. `agent-pr post`

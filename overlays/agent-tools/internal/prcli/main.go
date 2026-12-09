@@ -103,7 +103,8 @@ printed on stderr and fails nothing.
   merge [--method M] [PR|BRANCH]
                               the operator's: merge the PR (default HEAD's) and every open
                               PR below it in its GitHub stack, by M (merge, the default,
-                              squash or rebase), once answered y on the terminal (see below)
+                              squash or rebase), once answered y on the terminal (see below);
+                              refused while a head holds fixup!, amend! or squash! commits
   request [--bot B] [--accept-failure CHECK] [PR...]
                               ask each bot that has not reviewed the head, once CI allows
                               and every thread it started has a reply

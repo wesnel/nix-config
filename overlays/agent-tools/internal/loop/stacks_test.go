@@ -18,6 +18,9 @@ type fakeStackPR struct {
 	head, base, author, state string
 	oid                       string
 	draft                     bool
+	// commits are the subjects of its commits, oldest first, "Add HEAD"
+	// alone where nil.
+	commits []string
 }
 
 // fakeStacks answers the GraphQL that reading stacks makes, and the REST
@@ -133,6 +136,32 @@ func (f *fakeStacks) graphQL(_ context.Context, query string, vars map[string]an
 			oid = fmt.Sprintf("%040d", number)
 		}
 		data = map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"headRefOid": oid, "mergeable": "UNKNOWN", "commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": oid}}}}}}}
+	case strings.Contains(query, "messageHeadline"):
+		// The reader asks for pages of 100 commits, GitHub's most; these
+		// hold two, so a reader that stops at the first page misses the rest.
+		if !strings.Contains(query, "commits(first: 100,") {
+			return fmt.Errorf("the commits query asks for pages other than 100 commits: %s", query)
+		}
+		number := vars["number"].(int)
+		oid := f.prs[number].oid
+		if oid == "" {
+			oid = fmt.Sprintf("%040d", number)
+		}
+		subjects := f.prs[number].commits
+		if subjects == nil {
+			subjects = []string{"Add " + f.prs[number].head}
+		}
+		from := 0
+		if after, ok := vars["after"].(string); ok {
+			from, _ = strconv.Atoi(after)
+		}
+		to := min(from+2, len(subjects))
+		nodes := []any{}
+		for _, s := range subjects[from:to] {
+			nodes = append(nodes, map[string]any{"commit": map[string]any{"messageHeadline": s}})
+		}
+		data = map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"headRefOid": oid,
+			"commits": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": to < len(subjects), "endCursor": strconv.Itoa(to)}}}}}
 	case strings.Contains(query, "stack {"):
 		number := vars["number"].(int)
 		if f.prs[number] == nil {
