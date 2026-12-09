@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,7 +42,9 @@ func notes(t *testing.T, hosts ...string) (origin string, configs map[string]Con
 		gitIn(t, root, "clone", "-q", origin, clone)
 		os.WriteFile(filepath.Join(clone, "todo.org"), []byte("* TODO x, edited on "+h+"\n"), 0o644)
 		os.WriteFile(filepath.Join(clone, "scratch.org"), []byte("untracked\n"), 0o644)
-		configs[h] = Config{Dir: filepath.Join(clone, "agents"), Host: h}
+		// A pull is bounded only against a deadlock, so a loaded host's
+		// slow git does not make it give up.
+		configs[h] = Config{Dir: filepath.Join(clone, "agents"), Host: h, pullTimeout: 10 * time.Minute}
 	}
 	return origin, configs
 }
@@ -1123,11 +1126,36 @@ func testSyncWithoutRepository(t *testing.T) {
 }
 
 // Find, status and new pull first, quietly, so another host's plans are
-// current; a pull that cannot run changes nothing.
+// current; a pull that cannot run or finish takes nothing and leaves the
+// host's own edits as they were.
 func TestPull(t *testing.T) {
 	t.Parallel()
 	t.Run("takes the other hosts' plans", testPullTakes)
 	t.Run("leaves unsent edits unstaged", testPullLeavesEditsUnstaged)
+	t.Run("gives up past its bound", testPullGivesUp)
+}
+
+// A pull that outlasts its bound gives up without taking the other host's
+// plans, which the same pull within its bound then takes.
+func testPullGivesUp(t *testing.T) {
+	t.Parallel()
+	_, hosts := notes(t, "mac", "box")
+	mac, box := hosts["mac"], hosts["box"]
+	theirs := filepath.Join(mac.Dir, filepath.Base(newPlan(t, box, "y").file("")))
+	if got, err := box.Sync(asOperator(t), SyncOptions{}); err != nil || !got.Pushed {
+		t.Fatalf("box's sync: %+v, %v", got, err)
+	}
+	bounded := mac
+	bounded.pullTimeout = time.Nanosecond
+	bounded.Pull(asOperator(t))
+	if _, err := os.Lstat(theirs); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a pull past its bound took the other host's plan: %v", err)
+	}
+	untouched(t, mac)
+	mac.Pull(asOperator(t))
+	if _, err := os.Lstat(theirs); err != nil {
+		t.Errorf("the same pull within its bound did not take the other host's plan: %v", err)
+	}
 }
 
 func testPullTakes(t *testing.T) {
@@ -1157,11 +1185,15 @@ func testPullLeavesEditsUnstaged(t *testing.T) {
 		t.Fatalf("mac's sync: %+v, %v", got, err)
 	}
 	addItems(t, x.file(""), "** Steps", "S1")
-	newPlan(t, box, "y")
+	theirs := newPlan(t, box, "y")
 	if got, err := box.Sync(asOperator(t), SyncOptions{}); err != nil || !got.Pushed {
 		t.Fatalf("box's sync: %+v, %v", got, err)
 	}
 	mac.Pull(asOperator(t))
+	// A pull that fetched nothing leaves HEAD at a stale origin/main too.
+	if _, err := os.Lstat(filepath.Join(mac.Dir, filepath.Base(theirs.file("")))); err != nil {
+		t.Fatalf("the pull did not take box's plan: %v", err)
+	}
 	if head, origin := gitIn(t, repo, "rev-parse", "HEAD"), gitIn(t, repo, "rev-parse", "origin/main"); head != origin {
 		t.Errorf("the pull did not fast-forward: HEAD %s, origin %s", head, origin)
 	}
