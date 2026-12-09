@@ -339,9 +339,13 @@ agent-review show wesnel/emacs-config#2                # the review record, as J
 agent-review settle origin/main..HEAD F3 rebut --reason-file why.md
 ```
 
-For a Codex caller the general reviewer is Claude's `adversarial-reviewer`,
-or Codex where Claude cannot run; for any other it is Codex. Both use the
-same review contract. Codex runs
+The general reviewer is of the family other than the change's author's,
+whichever harness calls: the author is the harness of the newest plan
+or part naming a branch the change is on, and the change's repository
+where it names any (its HARNESS, else its first SESSIONS entry, else its
+parent plan's), else the calling harness. For a Codex author it is Claude's
+`adversarial-reviewer`, or Codex where Claude cannot run; for a Claude
+author it is Codex. Both use the same review contract. Codex runs
 as `codex exec --json --ignore-user-config --ephemeral` in a throwaway worktree of
 the range's tip, with a `CODEX_HOME` of its own beside it that holds only links
 to your login (`auth.json` and its lock) and goes with it. None of your Codex
@@ -424,7 +428,8 @@ its structure check, which only a hand edit makes. `--print-prompt` prints a
 reviewer's prompt instead of running it. See `agent-review -h`.
 
 `agent-review ask --question FILE PATH...` selects the other family the
-same way, for a second opinion from copies of the named files alone.
+same way, by the author of the branch checked out where it runs, for a
+second opinion from copies of the named files alone.
 Add `--print-prompt` to export its contract and snapshots for a fresh
 read-only sub-agent without calling a provider.
 

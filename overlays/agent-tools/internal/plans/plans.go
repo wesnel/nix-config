@@ -717,6 +717,26 @@ type Found struct {
 	Title   string   `json:"title"`
 	State   string   `json:"status"`
 	Matched []string `json:"matched"`
+	// Drawer is what File's Plan drawer records of who works on it and
+	// where, and PlanDrawer what Plan's does: the same for a plan's own
+	// file, the zero value where Plan cannot be read. agent-plan find's
+	// JSON holds neither.
+	Drawer     Drawer `json:"-"`
+	PlanDrawer Drawer `json:"-"`
+}
+
+// Drawer is what a plan file's Plan drawer records of who works on it and
+// where: its HARNESS, its SESSIONS (each HARNESS:ID or ID) and its
+// REPOSITORIES (each OWNER/NAME).
+type Drawer struct {
+	Harness      string
+	Sessions     []string
+	Repositories []string
+}
+
+func newDrawer(props map[string]string) Drawer {
+	return Drawer{Harness: props["HARNESS"], Sessions: strings.Fields(props["SESSIONS"]),
+		Repositories: strings.Fields(props["REPOSITORIES"])}
 }
 
 // Plans are every host's plans, newest first, and the names of the plan
@@ -994,8 +1014,14 @@ func (p Plan) findFile(f string, o FindOptions, worktree string) (Found, bool) {
 	if len(matched) == 0 {
 		return Found{}, false
 	}
-	return Found{Plan: p.file(""), File: f, Part: partOf(f), Title: orgTitle(string(data)),
-		State: top.Props["STATUS"], Matched: matched}, true
+	found := Found{Plan: p.file(""), File: f, Part: partOf(f), Title: orgTitle(string(data)),
+		State: top.Props["STATUS"], Matched: matched, Drawer: newDrawer(top.Props)}
+	found.PlanDrawer = found.Drawer
+	if found.Plan != f {
+		parent, _ := planHeading(found.Plan)
+		found.PlanDrawer = newDrawer(parent)
+	}
+	return found, true
 }
 
 func (c Config) newSections(o NewOptions) (map[string][]string, error) {

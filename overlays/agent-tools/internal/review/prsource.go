@@ -43,6 +43,7 @@ type PR struct {
 	Title   string  `json:"title"`
 	Body    string  `json:"body"`
 	BaseRef string  `json:"baseRef"`
+	HeadRef string  `json:"headRef"`
 	Issues  []Issue `json:"issues"`
 	// Head is the pinned head; Base is its merge base with BaseRef.
 	Head string `json:"head"`
@@ -104,6 +105,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 				Title                   string
 				Body                    string
 				HeadRefOid              string
+				HeadRefName             string
 				BaseRefName             string
 				Author                  *login
 				ClosingIssuesReferences struct{ Nodes []Issue }
@@ -113,7 +115,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 	err = seamsOf(ctx).graphQL(ctx, `query($owner: String!, $name: String!, $number: Int!) {
 		viewer { login }
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-			url title body headRefOid baseRefName author { login }
+			url title body headRefOid headRefName baseRefName author { login }
 			closingIssuesReferences(first: 10) { nodes { number title body } }
 		} }
 	}`, map[string]any{"owner": owner, "name": repo, "number": number}, &data)
@@ -128,7 +130,7 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 		return nil, fmt.Errorf("GitHub gave %q as the head of %s#%d", p.HeadRefOid, slug, number)
 	}
 	pr := &PR{Repo: owner + "/" + repo, Number: number, URL: p.URL, Title: p.Title, Body: p.Body,
-		BaseRef: p.BaseRefName, Issues: p.ClosingIssuesReferences.Nodes, Head: p.HeadRefOid,
+		BaseRef: p.BaseRefName, HeadRef: p.HeadRefName, Issues: p.ClosingIssuesReferences.Nodes, Head: p.HeadRefOid,
 		Own: p.Author != nil && p.Author.Login != "" && strings.EqualFold(p.Author.Login, data.Viewer.Login)}
 	if pr.Issues == nil {
 		pr.Issues = []Issue{}

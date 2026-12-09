@@ -126,9 +126,16 @@ TYPEs (--reviewer, repeated):
             alone; show generates its Mermaid. A run that keeps a diagram
             replaces the record's, one with an earlier one's title keeping
             its ID.
-With no --reviewer, the general review is claude for a Codex caller
-(CODEX_SANDBOX or CODEX_THREAD_ID set), or codex where claude cannot run,
-and codex for any other caller. Only that general review runs. The route
+With no --reviewer, the general review is by the family other than the
+change's author's: claude where the newest of this host's plans naming a
+branch the change is on (a pull request's head branch, a bare branch,
+the branch checked out where work is uncommitted, else the local
+branches at TIP) has HARNESS codex,
+or else a first SESSIONS entry codex:ID; codex where it has claude. With
+no such plan, it is claude for a Codex caller (CODEX_SANDBOX or
+CODEX_THREAD_ID set) and codex for any other. Where claude is chosen so
+and cannot run, codex reviews in its place. Only that general review
+runs. The route
 scan and reviewer report candidates with reasons and commands; assess the
 concrete risk before selecting a focused review with --reviewer.
 
@@ -424,7 +431,7 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 	goal := opts.inputFlags()
 
 	if opts.printPrompt {
-		t := generalReviewer(r.env)
+		t := authorReviewer(ctx, s, r, stderr)
 		if len(opts.reviewers) == 1 {
 			t = opts.reviewers[0]
 		}
@@ -435,12 +442,13 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 		return 0
 	}
 
-	// Without --reviewer, prefer one general review by the other family.
+	// Without --reviewer, prefer one general review by the family other
+	// than the author's.
 	explicit := len(opts.reviewers) > 0
 	scanned := routeChange(ctx, r, nil, stderr)
 	chosen := slices.Clone([]string(opts.reviewers))
 	if !explicit {
-		chosen = []string{generalReviewer(r.env)}
+		chosen = []string{authorReviewer(ctx, s, r, stderr)}
 	}
 	chosen = slices.Compact(chosen)
 
@@ -547,7 +555,7 @@ func runChosen(ctx context.Context, s *source, base inputs, tests *adequacy, opt
 	var runs []*typeRun
 	for i, t := range chosen {
 		run := runType(ctx, s, r, base, t, tests, opts.model, opts.timeout, stderr)
-		// Where Claude cannot review a Codex caller's change, Codex does.
+		// Where the default Claude review cannot run, Codex reviews.
 		if i == 0 && !explicit && t == "claude" && run.out == nil && run.failures == nil && !run.refused {
 			fmt.Fprintf(stderr, "%s: the claude review could not run here: %s; codex reviews in its place\n", name, run.why)
 			t = "codex"

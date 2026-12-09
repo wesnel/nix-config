@@ -156,8 +156,8 @@ other commits once a fix lands.
    was settled, to a file, if any. The goal statement is the plan's Goal,
    or the part's.
 2. The general review runs through `agent-review`, which selects an
-   independent reviewer from the other family where available and falls
-   back as Harness choice says. Where the clone's settings have test
+   independent reviewer from the family other than the author's where
+   available and falls back as Harness choice says. Where the clone's settings have test
    suites or named checks, run
    `git -C WORKTREE red-check BASE..TIP > FILE`, FILE being
    `WORKTREE/red-check.json`, or `red-check.json` in the directory
@@ -279,17 +279,19 @@ in pr-review.
 
 ## Harness choice
 
-- The general review, through `agent-review`: prefer a model family other
-  than the author's. For a Claude author it is Codex, whose commands can read
+- The general review, through `agent-review`: the same command from either
+  harness, whoever wrote the change. agent-review picks the family other
+  than the author's, taking the author from the plan naming the change's
+  branch (its HARNESS, else its first SESSIONS entry), else from the calling
+  harness; `agent-review -h` gives the rule. For a Claude author it is Codex, whose commands can read
   only the worktree under review, the git objects behind it and the system
   files they need, with none of the operator's Codex configuration, no
   network and no writes, so a change cannot steer it into reading
-  credentials. For a Codex author (`CODEX_SANDBOX` or `CODEX_THREAD_ID`
-  set) it is Claude Code's `adversarial-reviewer`, given the same contract
-  and confined as the focused reviews are, and Codex, run fresh, where
-  Claude cannot run; disclose that same-family fallback in the hand-back.
-  `agent-review ask` picks the other family the same
-  way.
+  credentials. For a Codex author it is Claude Code's
+  `adversarial-reviewer`, given the same contract and confined as the
+  focused reviews are, and Codex, run fresh, where Claude cannot run;
+  disclose that same-family fallback in the hand-back. `agent-review ask`
+  picks the other family by the checked-out branch's author the same way.
 - The focused reviews and the walkthrough, through `agent-review`: Claude
   Code's reviewer agents, run headless with no settings, MCP server or
   CLAUDE.md of anyone's, in a sandbox of their own.

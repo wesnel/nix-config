@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -909,6 +910,31 @@ func TestFind(t *testing.T) {
 			}
 		})
 	}
+
+	// A part found carries its own drawer's harness, sessions and
+	// repositories, and its plan's.
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		p := newPlan(t, c, "x")
+		addItems(t, p.file(""), "** Distribution", "P1")
+		if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1",
+			Branches: []string{"main..part"}, Sessions: []string{"codex:def"}}, day); err != nil {
+			t.Fatal(err)
+		}
+		found, err := c.Find(FindOptions{Branch: "part"})
+		want := Found{Drawer: Drawer{Sessions: []string{"codex:def"}, Repositories: []string{}},
+			PlanDrawer: Drawer{Harness: "claude", Sessions: []string{"claude:abc"}, Repositories: []string{"o/r"}}}
+		if err != nil || len(found) != 1 || !reflect.DeepEqual(found[0].Drawer, want.Drawer) ||
+			!reflect.DeepEqual(found[0].PlanDrawer, want.PlanDrawer) {
+			t.Errorf("found %+v, %v; want %+v and %+v", found, err, want.Drawer, want.PlanDrawer)
+		}
+		found, err = c.Find(FindOptions{Branch: "loop"})
+		if err != nil || len(found) != 1 || !reflect.DeepEqual(found[0].Drawer, want.PlanDrawer) ||
+			!reflect.DeepEqual(found[0].PlanDrawer, want.PlanDrawer) {
+			t.Errorf("the plan's own file: %+v, %v", found, err)
+		}
+	})
 
 	for what, o := range map[string]FindOptions{
 		"part of a session":  {Session: "ab"},
