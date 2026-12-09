@@ -182,7 +182,7 @@ have (see status) is refused and writes nothing.
                      done, verified or abandoned; --kind keeps one kind:
                      question (a plain one, with no KIND), retro or brag
   open [--plan PLAN]... [--workstream W]... [--repo R]... [--kind OKIND]
-      [--since 'YYYY-MM-DD[ HH:MM]'] [--json]
+      [--since 'YYYY-MM-DD[ HH:MM]'] [--before 'YYYY-MM-DD[ HH:MM]'] [--json]
                      the open items of every host's plans, halted ones
                      included and marked, under a heading per workstream
                      (those of the newest plans first, then "none") and in
@@ -193,16 +193,21 @@ have (see status) is refused and writes nothing.
                      proposals, brag items awaiting approval, ready steps
                      and open follow-ups, its parts'
                      included; --kind keeps one kind, --since those asked,
-                     discovered or handed back since then (a step's time is
-                     its first event); --plan, --workstream (a title, slug
+                     discovered or handed back since then and --before
+                     those before then (a step's time is its first
+                     event); --plan, --workstream (a title, slug
                      or name) and --repo (owner/name, or the name) each keep
                      the plans
                      any of their values names, and a PLAN or W naming none
                      is refused. A plan that cannot be read is named
                      on stderr and listed as an item of kind unreadable,
-                     whatever --kind and --since keep, unless
-                     --plan, --workstream or --repo leaves it out; the
-                     exit is still 0
+                     whatever --kind, --since and --before keep, unless
+                     --plan, --workstream or --repo leaves it out. Exits 0
+                     with unreadable plans listed, and nonzero only when
+                     the listing itself fails: a refused flag, PLAN or W,
+                     an argument open takes none of (exit 2), a plans
+                     directory it cannot read, or workstream
+                     titles it cannot read, after printing the items
   pickup PLAN [--session HARNESS:ID]
                      pick PLAN up in a fresh session, as the line carry
                      prints says: add this session (from the environment,
@@ -249,6 +254,12 @@ have (see status) is refused and writes nothing.
                      answer, or with --drop as dropped, why in --answer;
                      --supersedes marks the settled question it replaces
                      SUPERSEDED; log it as decided
+  decide --drop --text-file F [--role R]
+                     drop the question each line of F names, a line being
+                     PLAN QID REASON: PLAN a file or a name of this host's
+                     plan, REASON the rest of the line; blank lines are
+                     skipped. Every line is checked first, and one naming
+                     no open question, or one twice, refuses them all
   followup PLAN --title T --found-in ID [--context T | --text-file F] [--part P1]
                      record work found while doing item ID, outside its
                      scope, as a TODO under Follow-ups with the next follow-up
@@ -484,8 +495,9 @@ if they can.
 
 Values are single lines but --text and --context, which may span lines as
 section says; list values hold no whitespace. --text-file FILE gives --text,
-or ask's and followup's --context, the text of FILE, a regular file in the
-caller's worktree or the scratch area ($TMPDIR, /tmp) and not a credential.
+ask's and followup's --context, or decide --drop its lines, the text of FILE,
+a regular file in the caller's worktree or the scratch area ($TMPDIR, /tmp)
+and not a credential.
 KIND: ` + strings.Join(plans.Kinds, ", ") + `
 QKIND: ` + strings.Join(plans.QuestionKinds, ", ") + `
 OKIND: ` + strings.Join(plans.OpenKinds, ", ") + `
@@ -750,6 +762,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		replaces = flags.String("supersedes", "", "")
 		until    = flags.String("until", "", "")
 		since    = flags.String("since", "", "")
+		before   = flags.String("before", "", "")
 		foundIn  = flags.String("found-in", "", "")
 		note     = flags.String("note", "", "")
 		why      = flags.String("why", "", "")
@@ -800,7 +813,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	if !ok {
 		return 2
 	}
-	if given["text-file"] {
+	if given["text-file"] && command != "decide" {
 		if code := commandText(ctx, command, *textFile, text, context, given, stdout, stderr); code != 0 {
 			return code
 		}
@@ -871,7 +884,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "questions":
 		return runQuestions(*kind, *all, *asJSON, *count, *waiting, stdout, report, wantPlan)
 	case "open":
-		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *asJSON, c, positional, stdout, stderr, report)
+		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
 		return runPickup(ctx, lastValue(sessions), stdout, report, wantPlan)
 	case "brief":
@@ -882,8 +895,8 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runAsk(plans.AskOptions{Part: *part, Question: *question, Priority: *priority, Context: *context,
 			Recommendation: *advice, Answer: *answer, Role: *role, Kind: *kind, Alternatives: alternatives, After: after}, report, wantPlan)
 	case "decide":
-		return runDecide(plans.DecideOptions{Answer: *answer, Drop: *drop, Supersedes: *replaces,
-			Role: *role}, c, positional, stderr, report)
+		return runDecide(ctx, plans.DecideOptions{Answer: *answer, Drop: *drop, Supersedes: *replaces,
+			Role: *role}, *textFile, given, c, positional, stderr, report)
 	case "followup":
 		return runFollowup(plans.FollowupOptions{Title: *title, FoundIn: *foundIn, Context: *context, Part: *part}, report, wantPlan)
 	case "step", "part":
@@ -1217,14 +1230,19 @@ func runQuestions(kind string, all bool, asJSON bool, count bool, waiting bool, 
 	return 0
 }
 
-func runOpen(f plans.OpenFilter, since string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
+func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
 	var err error
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, "agent-plan open: takes [--plan PLAN]... [--workstream W]... [--repo R]... [--kind KIND] [--since TIME] [--json], and no PLAN of its own\n")
+		fmt.Fprint(stderr, "agent-plan open: takes [--plan PLAN]... [--workstream W]... [--repo R]... [--kind KIND] [--since TIME] [--before TIME] [--json], and no PLAN of its own\n")
 		return 2
 	}
 	if since != "" {
-		if f.Since, err = plans.ParseSince(since, time.Local); err != nil {
+		if f.Since, err = plans.ParseTime("--since", since, time.Local); err != nil {
+			return report(nil, err)
+		}
+	}
+	if before != "" {
+		if f.Before, err = plans.ParseTime("--before", before, time.Local); err != nil {
 			return report(nil, err)
 		}
 	}
@@ -1307,7 +1325,10 @@ func runAsk(o plans.AskOptions, report func(any, error) int, wantPlan func() (pl
 		time.Now()))
 }
 
-func runDecide(o plans.DecideOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runDecide(ctx context.Context, o plans.DecideOptions, textFile string, given map[string]bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+	if given["text-file"] {
+		return runDropFile(ctx, textFile, o, given, c, positional, stderr, report)
+	}
 	if len(positional) != 2 {
 		fmt.Fprint(stderr, "agent-plan decide: takes PLAN QID --answer TEXT\n")
 		return 2
@@ -1317,6 +1338,28 @@ func runDecide(o plans.DecideOptions, c plans.Config, positional []string, stder
 		return report(nil, err)
 	}
 	return report(p.Decide(positional[1], o, time.Now()))
+}
+
+// runDropFile drops each question the file names, a "PLAN QID REASON" a
+// line, for decide --drop --text-file FILE. It reads o.Drop, not whether
+// --drop was given, so --drop=false refuses rather than drops.
+func runDropFile(ctx context.Context, file string, o plans.DecideOptions, given map[string]bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 0 || !o.Drop || given["answer"] || given["supersedes"] {
+		fmt.Fprint(stderr, "agent-plan decide: --text-file takes --drop and no PLAN, QID, --answer or --supersedes: each line of the file is PLAN QID REASON\n")
+		return 2
+	}
+	text, err := readTextFile(ctx, file)
+	if err != nil {
+		return report(nil, err)
+	}
+	decided, err := c.DropQuestions(text, o.Role, time.Now())
+	if err != nil {
+		// report prints nothing on an error, so name what is done already.
+		for _, d := range decided {
+			fmt.Fprintf(stderr, "agent-plan: %s of %s was dropped before the failure\n", d.Question, d.File)
+		}
+	}
+	return report(decided, err)
 }
 
 func runFollowup(o plans.FollowupOptions, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {

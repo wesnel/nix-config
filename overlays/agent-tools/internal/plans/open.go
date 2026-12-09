@@ -54,8 +54,9 @@ type OpenItem struct {
 }
 
 // OpenFilter keeps the items of Kind, or of every kind for "", whose
-// time is at or after Since, or all for the zero time, in the plans that
-// each of Plans, Workstreams and Repos keeps, or all for an empty one.
+// time is at or after Since and before Before, each the zero time to keep
+// all, in the plans that each of Plans, Workstreams and Repos keeps, or
+// all for an empty one.
 // Plans keeps the plans it names (agent-plan's PLAN: a file or a name),
 // Workstreams those in a workstream it names (a title, slug or name, as
 // agent-plan workstream list gives), and Repos those whose REPOSITORIES
@@ -64,20 +65,21 @@ type OpenItem struct {
 type OpenFilter struct {
 	Kind        string
 	Since       time.Time
+	Before      time.Time
 	Plans       []string
 	Workstreams []string
 	Repos       []string
 }
 
-// ParseSince reads a --since value, a day as 2006-01-02 or a time as
-// 2006-01-02 15:04, in loc.
-func ParseSince(s string, loc *time.Location) (time.Time, error) {
+// ParseTime reads the value s of the flag named flag, such as "--since",
+// a day as 2006-01-02 or a time as 2006-01-02 15:04, in loc.
+func ParseTime(flag, s string, loc *time.Location) (time.Time, error) {
 	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02"} {
 		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
 			return t, nil
 		}
 	}
-	return time.Time{}, refusal.New("%q is not a day or a time. Pass `--since 'YYYY-MM-DD'` or `--since 'YYYY-MM-DD HH:MM'`", s)
+	return time.Time{}, refusal.New("%q is not a day or a time. Pass `%s 'YYYY-MM-DD'` or `%s 'YYYY-MM-DD HH:MM'`", s, flag, flag)
 }
 
 // logTime is the layout of a log event's time.
@@ -379,7 +381,8 @@ func (f OpenFilter) includes(it OpenItem, loc *time.Location) bool {
 		return false
 	}
 	at, err := time.ParseInLocation(logTime, it.Time, loc)
-	return f.Since.IsZero() || err == nil && !at.Before(f.Since)
+	return (f.Since.IsZero() || err == nil && !at.Before(f.Since)) &&
+		(f.Before.IsZero() || err == nil && at.Before(f.Before))
 }
 
 // eventTimes looks up an item's first event of kind, or any kind for "";

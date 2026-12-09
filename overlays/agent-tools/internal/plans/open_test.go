@@ -212,6 +212,28 @@ func TestOpenItems(t *testing.T) {
 		}
 	})
 
+	// Before keeps the items whose time is before it, and with Since
+	// those between the two.
+	t.Run("before", func(t *testing.T) {
+		c, p, _ := openFixture(t)
+		for _, f := range []OpenFilter{{Before: day.Add(24 * time.Hour)}, {Since: day, Before: day.Add(time.Minute)}} {
+			items, err := c.OpenItems(f, later)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := shown(items)
+			want := []string{p.Name + " question Q1", p.Name + " question P1.Q1", p.Name + " step S1", p.Name + " follow-up P1.F1"}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("%+v:\n%s\nwant\n%s", f, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		}
+		if items, _ := c.OpenItems(OpenFilter{Before: day}, later); len(items) != 0 {
+			t.Errorf("before the first item: %v", shown(items))
+		}
+	})
+
 	// A plan that cannot be read, whether its items cannot be read or
 	// Open refuses its file, is listed as an unreadable item, not an
 	// error, whatever the kind and time kept, and the others are still

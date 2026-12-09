@@ -689,6 +689,64 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
+	// decide --drop --text-file drops each "PLAN QID REASON" line of the
+	// file, and takes no PLAN, QID or --answer of its own.
+	t.Run("decide drop from a file", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := withQuestions(t)
+		name := strings.TrimSuffix(filepath.Base(plan), ".org")
+		file := filepath.Join(t.TempDir(), "drop.txt")
+		os.WriteFile(file, []byte(name+" Q1 stale since the merge\n"+plan+" Q2 moot\n"), 0o644)
+		for _, args := range [][]string{
+			{"decide", "--text-file", file},
+			{"decide", "--drop=false", "--text-file", file},
+			{"decide", plan, "Q1", "--drop", "--text-file", file},
+			{"decide", "--drop", "--answer", "x", "--text-file", file},
+			{"decide", "--drop", "--supersedes", "Q1", "--text-file", file},
+		} {
+			if code, out, errs := agentPlan(ctx, t, "", args...); code != 2 {
+				t.Errorf("%v: %d %s %s", args, code, out, errs)
+			}
+		}
+		code, out, errs := agentPlan(ctx, t, "", "decide", "--drop", "--text-file", file, "--role", "subagent")
+		if code != 0 || strings.Count(out, `"state": "DROPPED"`) != 2 || !strings.Contains(out, `"answer": "stale since the merge"`) {
+			t.Errorf("decide --drop --text-file: %d %s %s", code, out, errs)
+		}
+		if code, out, _ = agentPlan(ctx, t, "", "questions", plan, "--all"); code != 0 || out != "No open questions.\n" {
+			t.Errorf("questions left: %d %q", code, out)
+		}
+	})
+
+	// A drop that fails after the check, here on a log it cannot write,
+	// names on stderr the questions dropped before it.
+	t.Run("decide drop from a file fails midway", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := withQuestions(t)
+		code, out, errs := agentPlan(ctx, t, "", "new", "--title", "Other", "--slug", "other")
+		if code != 0 {
+			t.Fatalf("new: %s", errs)
+		}
+		var made plans.Created
+		json.Unmarshal([]byte(out), &made)
+		other := made.File
+		if code, _, errs := agentPlan(ctx, t, "", "ask", other, "--question", "Keep it?", "--recommendation", "no"); code != 0 {
+			t.Fatalf("ask: %s", errs)
+		}
+		log := strings.TrimSuffix(other, ".org") + ".log.org"
+		if err := os.Chmod(log, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(log, 0o644) })
+		file := filepath.Join(t.TempDir(), "drop.txt")
+		if err := os.WriteFile(file, []byte(plan+" Q1 stale\n"+other+" Q1 moot\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs = agentPlan(ctx, t, "", "decide", "--drop", "--text-file", file)
+		if code == 0 || !strings.Contains(errs, "Q1 of "+plan+" was dropped") || strings.Contains(errs, "of "+other+" was dropped") {
+			t.Errorf("decide --drop --text-file: %d %s %s", code, out, errs)
+		}
+	})
+
 	t.Run("decide and ask", func(t *testing.T) {
 		t.Parallel()
 		ctx, plan := withQuestions(t)
@@ -803,6 +861,18 @@ func TestCommands(t *testing.T) {
 		code, out, _ = agentPlan(ctx, t, "", "open", "--since", "2099-01-01 09:00")
 		if code != 0 || out != "No open items.\n" {
 			t.Errorf("open --since a later time: %d %q", code, out)
+		}
+		code, out, _ = agentPlan(ctx, t, "", "open", "--before", "2000-01-01")
+		if code != 0 || out != "No open items.\n" {
+			t.Errorf("open --before an earlier day: %d %q", code, out)
+		}
+		code, out, _ = agentPlan(ctx, t, "", "open", "--kind", "follow-up", "--before", "2099-01-01 09:00")
+		if code != 0 || !strings.HasSuffix(out, "] :: Cache the parse\n") {
+			t.Errorf("open --before a later time: %d %q", code, out)
+		}
+		code, _, errs = agentPlan(ctx, t, "", "open", "--before", "yesterday")
+		if code != 2 || !strings.Contains(errs, "--before") {
+			t.Errorf("open --before yesterday: %d %s", code, errs)
 		}
 		for _, args := range [][]string{{"open", "--kind", "bug"}, {"open", "--since", "yesterday"}, {"open", plan}} {
 			if code, out, errs := agentPlan(ctx, t, "", args...); code != 2 {

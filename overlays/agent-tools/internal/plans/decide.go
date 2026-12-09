@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,11 +37,8 @@ func (p Plan) Decide(qid string, o DecideOptions, now time.Time) (Decided, error
 	if err := p.checkOwn(); err != nil {
 		return Decided{}, err
 	}
-	o.Answer = strings.TrimSpace(o.Answer)
-	if o.Answer == "" {
-		return Decided{}, refusal.New("a decision needs the operator's answer, or why the question is dropped. Pass it with `--answer 'one line'`")
-	}
-	if err := checkLine("answer", o.Answer); err != nil {
+	var err error
+	if o.Answer, err = decisionAnswer(o.Answer); err != nil {
 		return Decided{}, err
 	}
 	if o.Drop && o.Supersedes != "" {
@@ -51,14 +49,14 @@ func (p Plan) Decide(qid string, o DecideOptions, now time.Time) (Decided, error
 		state = kwDropped
 	}
 	var d Decided
-	err := p.withLock(func(l *lockedPlan) error {
+	err = p.withLock(func(l *lockedPlan) error {
 		items, err := p.items()
 		if err != nil {
 			return err
 		}
-		q, ok := items[qid]
-		if !ok || !questionID.MatchString(qid) || q.Keyword == "" || q.Done {
-			return refusal.New("%q is not an open question of %s. Use an ID `agent-plan questions %s --all --waiting` lists", qid, p.Name, p.file(""))
+		q, err := p.openQuestion(items, qid)
+		if err != nil {
+			return err
 		}
 		target, err := p.supersededQuestion(o.Supersedes, items)
 		if err != nil {
@@ -81,6 +79,97 @@ func (p Plan) Decide(qid string, o DecideOptions, now time.Time) (Decided, error
 		return err
 	})
 	return d, err
+}
+
+// openQuestion is the open question qid of items, p's.
+func (p Plan) openQuestion(items map[string]item, qid string) (item, error) {
+	q, ok := items[qid]
+	if !ok || !questionID.MatchString(qid) || q.Keyword == "" || q.Done {
+		return item{}, refusal.New("%q is not an open question of %s. Use an ID `agent-plan questions %s --all --waiting` lists", qid, p.Name, p.file(""))
+	}
+	return q, nil
+}
+
+// dropLine is a line of DropQuestions' text: PLAN, QID and the reason.
+var dropLine = regexp.MustCompile(`^\s*(\S+)\s+(\S+)\s+(\S.*?)\s*$`)
+
+// DropQuestions drops the question each line of text names, as Decide with
+// Drop does, logged with role. A line is "PLAN QID REASON": PLAN a file or
+// a name of this host's plan, and REASON, the rest of the line, why. Blank
+// lines are skipped. Every line is checked before any question is dropped,
+// so one naming no open question, or a question twice, refuses them all;
+// a plan another writer changes between the check and the drop can still
+// fail its Decide after earlier ones, which are returned with the error.
+func (c Config) DropQuestions(text, role string, now time.Time) ([]Decided, error) {
+	type drop struct {
+		p           Plan
+		qid, reason string
+	}
+	var drops []drop
+	seen := map[string]bool{}
+	for n, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		m := dropLine.FindStringSubmatch(line)
+		if m == nil {
+			return nil, refusal.New("line %d, %q, is not PLAN QID REASON. Write each question to drop on a line of its own as `PLAN QID why it is dropped`", n+1, line)
+		}
+		p, err := c.droppable(m[1], m[2], m[3])
+		if err == nil && seen[p.Name+" "+m[2]] {
+			err = refusal.New("%s %s is named twice. Keep one `%s %s REASON` line", p.Name, m[2], m[1], m[2])
+		}
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", n+1, err)
+		}
+		seen[p.Name+" "+m[2]] = true
+		drops = append(drops, drop{p, m[2], m[3]})
+	}
+	if len(drops) == 0 {
+		return nil, refusal.New("the file names no question to drop. Write each on a line of its own as `PLAN QID why it is dropped`")
+	}
+	out := []Decided{}
+	for _, d := range drops {
+		decided, err := d.p.Decide(d.qid, DecideOptions{Answer: d.reason, Drop: true, Role: role}, now)
+		if err != nil {
+			return out, fmt.Errorf("%s %s: %w", d.p.Name, d.qid, err)
+		}
+		out = append(out, decided)
+	}
+	return out, nil
+}
+
+// droppable opens the plan name names, this host's, and checks that qid
+// is an open question in it and reason a valid answer.
+func (c Config) droppable(name, qid, reason string) (Plan, error) {
+	p, err := c.Open(name)
+	if err != nil {
+		return p, err
+	}
+	if err := p.checkOwn(); err != nil {
+		return p, err
+	}
+	items, err := p.items()
+	if err != nil {
+		return p, err
+	}
+	if _, err := p.openQuestion(items, qid); err != nil {
+		return p, err
+	}
+	_, err = decisionAnswer(reason)
+	return p, err
+}
+
+// decisionAnswer is answer trimmed of Unicode whitespace, as Decide stores
+// it, refused when nothing is left or it is not one line. DropQuestions
+// checks each reason with it before dropping any, so a reason Decide would
+// refuse refuses the whole batch.
+func decisionAnswer(answer string) (string, error) {
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return "", refusal.New("a decision needs the operator's answer, or why the question is dropped. Pass it with `--answer 'one line'`")
+	}
+	return answer, checkLine("answer", answer)
 }
 
 // settle is lines with the question whose ID is id settled as state, with
