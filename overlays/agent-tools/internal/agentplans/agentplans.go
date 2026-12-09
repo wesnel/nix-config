@@ -67,6 +67,10 @@ const Capabilities = `{"db":{"rules":[{"path":"","read":"owner","write":"owner"}
 // writing.
 func SpaceStateFile(e env.Env) string { return filepath.Join(Dir(e), "space.json") }
 
+// RefreshStateFile is where plan-dash refresh keeps what it last reported, so
+// that it reports only a change. Removing it makes the next refresh report.
+func RefreshStateFile(e env.Env) string { return filepath.Join(Dir(e), "refresh.json") }
+
 // MaxSnapshot is the most bytes of HTML a published plan page may hold: the
 // Space create_page_visualization tool's limit on its html, which the
 // Claude mirrors keep too.

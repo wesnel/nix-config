@@ -29,7 +29,7 @@ func TestMirrorCLI(t *testing.T) {
 		mirrorReadsProcess(t, ctx)
 		var out, errout bytes.Buffer
 		code := run(ctx, []string{"refresh"}, &out, &errout)
-		if code != 0 || !strings.Contains(out.String(), `"status": "unconfigured"`) {
+		if code != 0 || !strings.Contains(out.String(), `"status":"unconfigured"`) {
 			t.Fatalf("refresh exit %d: %s %s", code, out.String(), errout.String())
 		}
 	})
