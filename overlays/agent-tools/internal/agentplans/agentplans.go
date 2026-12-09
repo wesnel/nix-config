@@ -67,6 +67,11 @@ const Capabilities = `{"db":{"rules":[{"path":"","read":"owner","write":"owner"}
 // writing.
 func SpaceStateFile(e env.Env) string { return filepath.Join(Dir(e), "space.json") }
 
+// MaxSnapshot is the most bytes of HTML a published plan page may hold: the
+// Space create_page_visualization tool's limit on its html, which the
+// Claude mirrors keep too.
+const MaxSnapshot = 256 << 10
+
 // Session is the session's working directory, which holds its settings.
 func Session(e env.Env) string { return filepath.Join(Dir(e), "session") }
 

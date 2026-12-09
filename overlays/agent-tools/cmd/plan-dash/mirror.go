@@ -201,5 +201,12 @@ func refresh(ctx context.Context, stdout, stderr io.Writer) int {
 	defer cancel()
 	p := space.Publisher{Dial: space.Codex(agentplans.Dir(env.From(ctx))), StateFile: agentplans.SpaceStateFile(env.From(ctx)), Dir: agentplans.Dir(env.From(ctx)), Revision: export.MirrorRevision(html)}
 	result, err := p.Publish(ctx, targets.SpacePage, html)
-	return cli.Report("plan-dash", result, err, 0, stdout, stderr)
+	return cli.Report("plan-dash", refreshResult{result, len(html)}, err, 0, stdout, stderr)
+}
+
+// refreshResult is what refresh did, with the size of the HTML it published
+// or found already published; Bytes is 0 where it rendered none.
+type refreshResult struct {
+	space.Result
+	Bytes int `json:"bytes,omitempty"`
 }

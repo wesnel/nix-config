@@ -136,7 +136,7 @@ func PrepareMirror(session, plan, title, revision string, html []byte) (Mirror, 
 	if err := currentSession(session); err != nil {
 		return m, err
 	}
-	if plan == "" || title == "" || revision == "" || len(title) > 512 || len(html) == 0 || len(html) > 256<<10 || !utf8.Valid(html) {
+	if plan == "" || title == "" || revision == "" || len(title) > 512 || len(html) == 0 || len(html) > MaxSnapshot || !utf8.Valid(html) {
 		return m, errors.New("mirror requires a plan, title, revision and bounded UTF-8 snapshot")
 	}
 	err := mirrorLock(session, func() error {
@@ -597,7 +597,7 @@ func PrepareAggregate(session, revision string, html []byte) (Mirror, error) {
 	if err := currentSession(session); err != nil {
 		return m, err
 	}
-	if revision == "" || len(html) == 0 || len(html) > 256<<10 || !utf8.Valid(html) {
+	if revision == "" || len(html) == 0 || len(html) > MaxSnapshot || !utf8.Valid(html) {
 		return m, errors.New("invalid aggregate snapshot")
 	}
 	err := mirrorLock("aggregate", func() error {
