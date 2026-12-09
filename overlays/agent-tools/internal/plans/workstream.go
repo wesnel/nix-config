@@ -190,11 +190,13 @@ func (c Config) workstreamBySlug(slug string) (Workstream, bool, error) {
 	return Workstream{}, false, err
 }
 
-// workstreamNamed is the workstream name names: its slug, its name
-// (workstream-<slug>.<host>) or its file in the plans directory.
+// workstreamNamed is the workstream name names: its title exactly as
+// workstream list prints it, its slug, its name (workstream-<slug>.<host>)
+// or its file in the plans directory. A name or file names its one
+// workstream even where another's title or slug equals it.
 func (c Config) workstreamNamed(name string) (Workstream, error) {
 	listed := func() error {
-		return refusal.New("%q names no workstream. Pass one `agent-plan workstream list` lists, by its slug or name, or make it with `agent-plan workstream new --title T`", name)
+		return refusal.New("%q names no workstream. Pass one `agent-plan workstream list` lists, by its title, slug or name, or make it with `agent-plan workstream new --title T`", name)
 	}
 	ws, err := c.Workstreams()
 	if err != nil {
@@ -202,15 +204,24 @@ func (c Config) workstreamNamed(name string) (Workstream, error) {
 	}
 	base := strings.TrimSuffix(filepath.Base(name), ".org")
 	if strings.Contains(name, "/") {
+		// A path outside the plans directory names no file, though it
+		// may still be a title, such as "CI/CD".
 		dir, err := filepath.EvalSymlinks(filepath.Dir(name))
 		root, rerr := filepath.EvalSymlinks(c.Dir)
 		if err != nil || rerr != nil || dir != root {
-			return Workstream{}, listed()
+			base = ""
+		}
+	}
+	// A name is one file's, so it wins over any slug or title: the
+	// refusal below tells the operator to pass one.
+	for _, w := range ws {
+		if w.Name == base {
+			return w, nil
 		}
 	}
 	var found []Workstream
 	for _, w := range ws {
-		if w.Name == base || w.Slug == name {
+		if w.Slug == name || w.Title == name {
 			found = append(found, w)
 		}
 	}
@@ -224,7 +235,7 @@ func (c Config) workstreamNamed(name string) (Workstream, error) {
 	for _, w := range found {
 		names = append(names, w.Name)
 	}
-	return Workstream{}, refusal.New("%q names a workstream of each of several hosts: %s. Pass one by its name, as `--workstream %s`", name, strings.Join(names, ", "), names[0])
+	return Workstream{}, refusal.New("%q names several workstreams, by title, slug or name: %s. Pass one by its name, as `--workstream %s`", name, strings.Join(names, ", "), names[0])
 }
 
 // WorkstreamRef is the workstream a plan's WORKSTREAM property links to:

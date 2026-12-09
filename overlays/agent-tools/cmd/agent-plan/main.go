@@ -43,8 +43,9 @@ have (see status) is refused and writes nothing.
                      templates/NAME.org in the plans' repository, or
                      else NAME.org in plans.templates, the built-in ones.
                      The plan's WORKSTREAM, an id: link, names the
-                     workstream --workstream names (a slug or name that
-                     workstream list prints, or its file); without it,
+                     workstream --workstream names (a title, as
+                     workstream list prints it, a slug or name, or its
+                     file); without it,
                      that of the newest plan, any host's, whose branch
                      BRANCH or BASE is (main and master aside), or none
   new --parent PLAN --part P1 --title T [...]
@@ -160,8 +161,8 @@ have (see status) is refused and writes nothing.
                      (planning, reviewing-plan, working, reviewing,
                      handed-back or halted), SKILLS, REPOSITORIES, SESSIONS
                      and HARNESS are set the same way, with no log event
-                     WORKSTREAM takes one slug, name or file from workstream
-                     list, or no value to clear it; the plan alone owns it,
+                     WORKSTREAM takes one title, slug, name or file from
+                     workstream list, or no value to clear it; the plan alone owns it,
                      so --part is refused. Its first property event starts
                      tracking; repeated assignments of the same identity
                      preserve its label and add no further event
@@ -190,7 +191,7 @@ have (see status) is refused and writes nothing.
                      and open follow-ups, its parts'
                      included; --kind keeps one kind, --since those asked,
                      discovered or handed back since then (a step's time is
-                     its first event); --plan, --workstream (a slug or name)
+                     its first event); --plan, --workstream (a title, slug or name)
                      and --repo (owner/name, or the name) each keep the plans
                      any of their values names, and a PLAN or W naming none
                      is refused. A plan that cannot be read is named

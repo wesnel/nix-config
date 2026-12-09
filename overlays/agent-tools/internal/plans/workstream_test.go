@@ -316,6 +316,84 @@ func TestPlanWorkstream(t *testing.T) {
 	})
 }
 
+// new, set and open --workstream all resolve through workstreamNamed, so
+// each form workstream list prints is checked here once.
+func TestWorkstreamNamed(t *testing.T) {
+	t.Parallel()
+	c := testConfig(t)
+	w, err := c.NewWorkstream(testCtx(t), "Agent tooling", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.NewWorkstream(testCtx(t), "Other work", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The subtests run one at a time: several add a workstream file to
+	// c.Dir for their duration, which would change what a sibling resolves.
+	for _, tc := range []struct{ form, name string }{
+		{"title", "Agent tooling"}, {"slug", w.Slug}, {"name", w.Name}, {"file", w.File},
+	} {
+		t.Run(tc.form, func(t *testing.T) {
+			got, err := c.workstreamNamed(tc.name)
+			if err != nil || got.ID != w.ID {
+				t.Fatalf("%q resolved to %+v: %v", tc.name, got, err)
+			}
+		})
+	}
+	t.Run("title with a slash", func(t *testing.T) {
+		cicd, err := c.NewWorkstream(testCtx(t), "CI/CD", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.workstreamNamed("CI/CD"); err != nil || got.ID != cicd.ID {
+			t.Fatalf("resolved to %+v: %v", got, err)
+		}
+		_, err = c.workstreamNamed(filepath.Join(t.TempDir(), filepath.Base(w.File)))
+		isRefusal(t, "file outside the plans directory", err)
+	})
+	t.Run("title in another case", func(t *testing.T) {
+		_, err := c.workstreamNamed("agent tooling")
+		isRefusal(t, "title in another case", err)
+	})
+	t.Run("title of several hosts", func(t *testing.T) {
+		file := filepath.Join(c.Dir, "workstream-agent-tooling.mac.org")
+		if err := os.WriteFile(file, []byte(fileText(t, w.File)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(file) })
+		_, err := c.workstreamNamed("Agent tooling")
+		isRefusal(t, "ambiguous title", err)
+		if !strings.Contains(err.Error(), "several workstreams") {
+			t.Fatalf("not refused as ambiguous: %v", err)
+		}
+	})
+	// One host's workstream titled as another's slug is no clash of hosts.
+	t.Run("title of one slug on one host", func(t *testing.T) {
+		file := filepath.Join(c.Dir, "workstream-infra."+c.Host+".org")
+		if err := os.WriteFile(file, []byte(":PROPERTIES:\n:ID: 0a6c4a8e-6f0e-4b8a-9d55-3e2a1c7b9f10\n:END:\n#+title: "+w.Slug+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(file) })
+		_, err := c.workstreamNamed(w.Slug)
+		isRefusal(t, "title of a slug", err)
+		if !strings.Contains(err.Error(), "several workstreams") || strings.Contains(err.Error(), "hosts") {
+			t.Fatalf("not refused as naming several workstreams: %v", err)
+		}
+	})
+	// A name is one file's, so a workstream titled as another's name does
+	// not make that name ambiguous.
+	t.Run("title of a name", func(t *testing.T) {
+		file := filepath.Join(c.Dir, "workstream-named."+c.Host+".org")
+		if err := os.WriteFile(file, []byte(":PROPERTIES:\n:ID: 5f2b7c1e-3d4a-4e8b-a1c9-7e6d5b4a3c21\n:END:\n#+title: "+w.Name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Remove(file) })
+		if got, err := c.workstreamNamed(w.Name); err != nil || got.ID != w.ID {
+			t.Fatalf("resolved to %+v: %v", got, err)
+		}
+	})
+}
+
 // Workstreams lists every host's workstreams, and nothing else in the
 // plans directory.
 func TestWorkstreams(t *testing.T) {
