@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -86,6 +88,105 @@ func TestPost(t *testing.T) {
 	t.Run("files a worktree at a scratch path", testPostFilesWorktreeInScratch)
 	t.Run("hands over the pull-requests skill", testPostPullRequests)
 	t.Run("hands over the retro skill", testPostRetro)
+	t.Run("names the fix for a refused worktree write", testPostWorktreeRefusal)
+}
+
+// A Bash call that fails because the sandbox refused git a write under the
+// repository's .git/worktrees/NAME, Claude Code's PostToolUseFailure, is
+// followed by the line that names the fix, with the main checkout and the
+// worktree's path, which the worktree's name alone does not give; any other
+// failure prints nothing.
+func testPostWorktreeRefusal(t *testing.T) {
+	t.Parallel()
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	main, linked := filepath.Join(root, "main"), filepath.Join(root, "elsewhere", "task")
+	os.Mkdir(main, 0o755)
+	gitIn(t, main, "init", "-q", "-b", "main")
+	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
+	gitIn(t, main, "worktree", "add", "-q", "-b", "task", linked)
+	gitDir := main + "/.git/worktrees/task"
+	// git quotes a lock's path, so a space in the main checkout's path is
+	// part of it.
+	spaced, spacedLinked := filepath.Join(root, "My Repo"), filepath.Join(root, "elsewhere", "spaced")
+	os.Mkdir(spaced, 0o755)
+	gitIn(t, spaced, "init", "-q", "-b", "main")
+	gitIn(t, spaced, "commit", "-q", "--allow-empty", "-m", "base")
+	gitIn(t, spaced, "worktree", "add", "-q", "-b", "task", spacedLinked)
+	// Its gitdir file holds a path relative to its git directory.
+	relative := filepath.Join(root, "elsewhere", "relative")
+	gitIn(t, main, "worktree", "add", "-q", "--relative-paths", "-b", "relative", relative)
+	// The session's directory is neither the main checkout nor the worktree,
+	// so the hint's paths come from the error and the gitdir file alone.
+	failed := func(command, errText string) string {
+		event, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": root, "hook_event_name": "PostToolUseFailure",
+			"tool_name": "Bash", "tool_input": map[string]string{"command": command}, "tool_use_id": "toolu_1",
+			"error": errText, "is_interrupt": false, "duration_ms": 12})
+		return string(event)
+	}
+	hintFor := func(main, linked string) string {
+		// Quoted, so a main checkout with a space in its path pastes as one word.
+		return "Run `cd '" + main + "'` as a command of its own, then EnterWorktree with path " + linked +
+			", then run the git command again"
+	}
+	hint := hintFor(main, linked)
+	for _, c := range []struct {
+		name, event, want string
+	}{
+		{"index lock", failed("git -C "+linked+" add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
+		{"index lock under a main checkout with a space", failed("git add file",
+			"Exit code 128\nfatal: Unable to create '"+spaced+"/.git/worktrees/spaced/index.lock': Operation not permitted"),
+			hintFor(spaced, spacedLinked)},
+		{"index lock of a worktree with a relative gitdir", failed("git add file",
+			"Exit code 128\nfatal: Unable to create '"+main+"/.git/worktrees/relative/index.lock': Operation not permitted"),
+			hintFor(main, relative)},
+		{"rebase state after other output", failed("git -c commit.gpgsign=false rebase --autosquash main",
+			"Exit code 1\nwarning: something first\nerror: could not create temporary "+gitDir+"/rebase-merge: Operation not permitted"), hint},
+		{"git behind a redirection and env", failed("< /dev/null env git add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
+		{"git in an inline shell", failed("bash -c 'git add file'",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
+		{"ref lock", failed("git commit -m x",
+			"Exit code 128\nfatal: cannot lock ref 'HEAD': Unable to create '"+gitDir+"/HEAD.lock': Operation not permitted"), hint},
+		{"unrelated failure", failed("go test ./...", "Exit code 1\n--- FAIL: TestX\nFAIL"), ""},
+		{"refusal in the main checkout's git dir", failed("git add file",
+			"Exit code 128\nfatal: Unable to create '"+main+"/.git/index.lock': Operation not permitted"), ""},
+		{"refusal outside any git dir", failed("touch /etc/x", "Exit code 1\ntouch: /etc/x: Operation not permitted"), ""},
+		{"a command that runs no git", failed("touch "+gitDir+"/x",
+			"Exit code 1\ntouch: "+gitDir+"/x: Operation not permitted"), ""},
+		{"another error under the worktree's git dir", failed("git add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': File exists."), ""},
+		{"a worktree git does not know", failed("git worktree add ../x",
+			"Exit code 128\nfatal: could not create directory of '"+main+"/.git/worktrees/x': Operation not permitted"), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			if code := mainIn(guardCtx(t), []string{"--post"}, strings.NewReader(c.event), &out, io.Discard); code != 0 {
+				t.Errorf("exit %d", code)
+			}
+			if c.want == "" {
+				if out.Len() != 0 {
+					t.Errorf("printed %s", out.String())
+				}
+				return
+			}
+			var got struct {
+				Specific struct {
+					Event   string `json:"hookEventName"`
+					Context string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatalf("%v: %q", err, out.String())
+			}
+			if got.Specific.Event != "PostToolUseFailure" || strings.Contains(got.Specific.Context, "\n") ||
+				!strings.Contains(got.Specific.Context, c.want) ||
+				!strings.Contains(got.Specific.Context, "do not hand the commit to the operator") {
+				t.Errorf("printed %s, want one PostToolUseFailure line holding %q", out.String(), c.want)
+			}
+		})
+	}
 }
 
 // A hand-back logged is followed by the line asking for the retro skill's

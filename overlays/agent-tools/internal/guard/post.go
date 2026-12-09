@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,11 +23,15 @@ import (
 // command's JSON output. After a command that opens or edits a pull
 // request, on a session's first commit, and after a command that logs a
 // hand-back or mints a sign-pass ID, as its output shows, it adds the line
-// that hands over the skill whose rules apply. Otherwise it prints nothing.
+// that hands over the skill whose rules apply. After a call that failed,
+// Claude Code's PostToolUseFailure, it adds only the line worktreeRefusal
+// gives, and only when the command runs git. Otherwise it prints nothing.
 func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	var in struct {
+		Event        string          `json:"hook_event_name"`
 		ToolInput    json.RawMessage `json:"tool_input"`
 		ToolResponse json.RawMessage `json:"tool_response"`
+		Error        string          `json:"error"`
 		Cwd          string          `json:"cwd"`
 		SessionID    string          `json:"session_id"`
 	}
@@ -36,6 +42,16 @@ func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 		Command string `json:"command"`
 	}
 	json.Unmarshal(in.ToolInput, &args)
+	if in.Event == "PostToolUseFailure" {
+		if !runsGit(ctx, args.Command, 0) {
+			return 0
+		}
+		if hint := worktreeRefusal(in.Error); hint != "" {
+			json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]string{
+				"hookEventName": in.Event, "additionalContext": hint}})
+		}
+		return 0
+	}
 	if args.Command == "" {
 		return 0
 	}
@@ -63,6 +79,56 @@ func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 		"hookEventName": "PostToolUse", "additionalContext": strings.Join(lines, "\n")}})
 	return 0
+}
+
+// worktreeRefusal reads a failed call's error text for git refused a write
+// under a linked worktree's git directory, MAIN/.git/worktrees/NAME, with
+// "Operation not permitted" after the path on the same line, as git's
+// lock and state-directory errors print it. Claude Code's sandbox lets a
+// session write there only for a worktree it entered with EnterWorktree,
+// which refuses a worktree a Bash cd made the current directory: hence the
+// cd to MAIN first. It returns the line naming the fix, or "" when no line
+// holds such a refusal or NAME is no worktree git knows, as when `git
+// worktree add` was refused, which entering cannot fix. The worktree's path
+// comes from the gitdir file git keeps for it, since NAME need not be the
+// worktree's directory's name.
+func worktreeRefusal(text string) string {
+	const marker = "/.git/worktrees/"
+	for _, line := range strings.Split(text, "\n") {
+		at := strings.Index(line, marker)
+		if at < 0 || !strings.Contains(line[at:], ": Operation not permitted") {
+			continue
+		}
+		// git quotes a lock's path, which may hold spaces; an unquoted path
+		// ends at a space.
+		main := line[strings.LastIndexAny(line[:at], " '\"")+1 : at]
+		if q := strings.LastIndexAny(line[:at], "'\""); q >= 0 && filepath.IsAbs(line[q+1:at]) &&
+			strings.IndexByte(line[at:], line[q]) >= 0 {
+			main = line[q+1 : at]
+		}
+		name := line[at+len(marker):]
+		if end := strings.IndexAny(name, "/'\": "); end >= 0 {
+			name = name[:end]
+		}
+		if !filepath.IsAbs(main) || name == "" {
+			continue
+		}
+		gitDir := filepath.Join(main, ".git", "worktrees", name)
+		dotGit, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+		if err != nil {
+			continue
+		}
+		// git writes the path relative to gitDir under worktree.useRelativePaths.
+		worktree := filepath.Dir(strings.TrimSpace(string(dotGit)))
+		if !filepath.IsAbs(worktree) {
+			worktree = filepath.Join(gitDir, worktree)
+		}
+		return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
+			"git directory only once it has entered that worktree. Run `cd %s` as a command of its own, then "+
+			"EnterWorktree with path %s, then run the git command again; do not hand the commit to the operator.",
+			gitDir, shellQuote(main), worktree)
+	}
+	return ""
 }
 
 // pullRequestRules hands over the pull request rules, which AGENTS.md keeps
@@ -111,6 +177,36 @@ func writesPullRequest(ctx context.Context, text string, depth int) bool {
 const fullRetroRules = "You just logged a hand-back. Load the `retro` skill, if it is not loaded, " +
 	"and run its full retro: a read-only sub-agent studies this session's transcript and plan log. " +
 	"Record each new papercut with `agent-plan ask PLAN --kind retro`, and list their IDs in the hand-back."
+
+// runsGit is whether a command line runs git, so that a refusal git did not
+// meet, such as a touch under a worktree's git directory, gets no hint.
+func runsGit(ctx context.Context, text string, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	found := false
+	var v visitor
+	v = visitor{
+		script: func(text string) string {
+			found = found || runsGit(ctx, text, depth+1)
+			return ""
+		},
+		call: func(c call) string {
+			// A redirection before the program, as `< /dev/null env git`.
+			if n := c.named(); len(n.words) < len(c.words) {
+				return unwrap(ctx, n, v)
+			}
+			found = found || len(c.words) > 0 && !c.expands[0] && base(c.words[0]) == "git"
+			return ""
+		},
+	}
+	for _, segment := range segments(text) {
+		if words, expands := split(segment); len(words) > 0 {
+			unwrap(ctx, call{words: words, expands: expands}, v)
+		}
+	}
+	return found
+}
 
 // retroRules hands over the retro skill when a session mints a sign-pass ID,
 // the moment its papercuts go into the plan and the hand-back.
