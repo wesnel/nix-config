@@ -183,10 +183,11 @@ have (see status) is refused and writes nothing.
                      question (a plain one, with no KIND), retro or brag
   open [--plan PLAN]... [--workstream W]... [--repo R]... [--kind OKIND]
       [--since 'YYYY-MM-DD[ HH:MM]'] [--json]
-                     the open items of every plan of this host, halted ones
+                     the open items of every host's plans, halted ones
                      included and marked, under a heading per workstream
                      (those of the newest plans first, then "none") and in
-                     it per plan, newest plan first: what waits on
+                     it per plan, naming its host, newest plan first (each
+                     JSON item has its "host"): what waits on
                      the operator (a hand-back's command, a sign-pass not
                      yet run), the questions they can answer now, retro
                      proposals, brag items awaiting approval, ready steps
@@ -198,7 +199,10 @@ have (see status) is refused and writes nothing.
                      the plans
                      any of their values names, and a PLAN or W naming none
                      is refused. A plan that cannot be read is named
-                     on stderr, and the exit is 1, after the rest
+                     on stderr and listed as an item of kind unreadable,
+                     whatever --kind and --since keep, unless
+                     --plan, --workstream or --repo leaves it out; the
+                     exit is still 0
   pickup PLAN [--session HARNESS:ID]
                      pick PLAN up in a fresh session, as the line carry
                      prints says: add this session (from the environment,
@@ -1232,6 +1236,11 @@ func runOpen(f plans.OpenFilter, since string, asJSON bool, c plans.Config, posi
 		report(items, nil)
 	} else {
 		io.WriteString(stdout, plans.OpenItemsOrg(items))
+	}
+	for _, it := range items {
+		if it.Kind == plans.Unreadable {
+			fmt.Fprintf(stderr, "agent-plan: %s is listed as unreadable: %s\n", it.Plan, it.Title)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-plan: %s\n", err)

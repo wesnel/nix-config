@@ -782,8 +782,8 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
-	// open lists the open items of every plan of this host, by kind and
-	// since a time.
+	// open lists the open items of every host's plans, by kind and since a
+	// time.
 	t.Run("open", func(t *testing.T) {
 		t.Parallel()
 		ctx, plan := sessionPlan(t)
@@ -792,12 +792,12 @@ func TestCommands(t *testing.T) {
 		}
 		name := strings.TrimSuffix(filepath.Base(plan), ".org")
 		code, out, errs := agentPlan(ctx, t, "", "open", "--kind", "follow-up")
-		if code != 0 || !strings.HasPrefix(out, "* none\n** Add the loop ("+name+")\n- follow-up F1 [") ||
+		if code != 0 || !strings.HasPrefix(out, "* none\n** Add the loop ("+name+") on box\n- follow-up F1 [") ||
 			!strings.HasSuffix(out, "] :: Cache the parse\n") || strings.Count(out, "\n") != 3 {
 			t.Errorf("open --kind follow-up: %d %q %s", code, out, errs)
 		}
 		code, out, _ = agentPlan(ctx, t, "", "open", "--json")
-		if code != 0 || !strings.Contains(out, `"kind": "follow-up"`) || !strings.Contains(out, `"kind": "step"`) {
+		if code != 0 || !strings.Contains(out, `"kind": "follow-up"`) || !strings.Contains(out, `"kind": "step"`) || !strings.Contains(out, `"host": "box"`) {
 			t.Errorf("open --json: %d %s", code, out)
 		}
 		code, out, _ = agentPlan(ctx, t, "", "open", "--since", "2099-01-01 09:00")
@@ -808,6 +808,19 @@ func TestCommands(t *testing.T) {
 			if code, out, errs := agentPlan(ctx, t, "", args...); code != 2 {
 				t.Errorf("%v: %d %s %s", args, code, out, errs)
 			}
+		}
+		// A plan Open refuses, here another host's whose log has not
+		// synced, is listed and named on stderr, and open still exits 0.
+		data, err := os.ReadFile(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(plan), "20200101000000-unsynced.mac.org"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs = agentPlan(ctx, t, "", "open", "--json")
+		if code != 0 || !strings.Contains(out, `"plan": "20200101000000-unsynced.mac"`) || !strings.Contains(errs, "20200101000000-unsynced.mac") {
+			t.Errorf("open --json with an unsynced plan: %d %s %s", code, out, errs)
 		}
 	})
 

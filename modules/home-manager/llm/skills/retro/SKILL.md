@@ -136,7 +136,7 @@ the investigation needed to choose a fix rather than inventing one.
 The status line counts the proposals the operator can answer now apart
 from the plan's questions, as "N papercuts · /retro". At hand-back,
 include the proposals already recorded and any newly discovered papercuts.
-`agent-plan open --kind retro` lists those answerable now across this
+`agent-plan open --kind retro` lists those answerable now across every
 host's plans; one waiting on an `AFTER` item is in neither.
 
 ## /retro
