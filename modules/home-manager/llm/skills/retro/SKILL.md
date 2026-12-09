@@ -14,12 +14,36 @@ Papercuts are observed annoyances or opportunities to improve the workflow,
 even when the task succeeds. Capture them proactively as they occur, while
 the evidence is at hand, using Report below. Recording one does not wait
 for a failed task, a review finding or the hand-back. Use the incident's
-evidence for immediate capture; the wider reading below is for a full retro.
+evidence for immediate capture; the wider reading is for a full retro.
 
-## Read for a full retro
+## Full retro
 
-- The plan: `agent-plan status PLAN` and its log, for `blocked` and
-  `abandoned` events, steps done more than once, stale steps, commits no
+A full retro runs when logging `handed-back` brings its reminder, once per
+hand-back, and when the operator asks for a retro; minting a sign-pass ID
+asks only to record papercuts. A new read-only sub-agent does the reading (Claude Code's
+`Explore` agent; Codex's `explorer` role, started with `fork_turns:
+"none"`), so the transcript stays out of your context and the reader
+brings no account of its own to it.
+
+1. Start it with PLAN, the session's transcript path and the memory
+   directories below, this skill's path, and the instruction: read the
+   sources below, searching the transcript (for refusals, errors, retries
+   and the operator's messages) and reading only the lines around each hit,
+   never the whole file; classify each slip or papercut as "Each slip or
+   papercut" says; return each as a proposed question with its
+   recommendation and its context, most costly first; file nothing.
+2. For each proposal it returns, look for one already open in the plan's
+   questions and `agent-plan open --kind retro`. Refer to that ID where one
+   covers it; file the rest with `agent-plan ask PLAN --kind retro`, as
+   Report says.
+
+Done when every proposal it returned has an ID, its own or an earlier one's.
+
+### What it reads
+
+- The plan: PLAN's file, each part's file (`.P1.org`, `.P2.org` and so
+  on) and the log, the `.log.org` file beside them, read as files (`agent-plan status` syncs the notes repository), for `blocked`
+  and `abandoned` events, steps done more than once, stale steps, commits no
   step records, and findings settled `fix`.
 - The session's transcript, where the harness keeps one (Claude Code's
   `~/.claude/projects/<project>/<session>.jsonl`, Codex's
@@ -117,7 +141,8 @@ host's plans; one waiting on an `AFTER` item is in neither.
 
 ## /retro
 
-When the operator types /retro, present the plan's open proposals: follow
+When the operator types /retro, run a full retro, then present the plan's
+open proposals: follow
 the `questions` skill with `retro` as its one KIND. In Claude Code, where
 that skill only the operator can load, read
 `~/.claude/skills/questions/SKILL.md` and follow it.

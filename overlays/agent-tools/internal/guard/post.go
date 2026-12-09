@@ -51,7 +51,10 @@ func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 	if writesPullRequest(ctx, args.Command, 0) {
 		lines = append(lines, pullRequestRules)
 	}
-	if ran := handsBack(ctx, args.Command, 0); ran["log"] && loggedHandBack(texts) || ran["sign-id"] && mintedSignID(texts) {
+	switch ran := handsBack(ctx, args.Command, 0); {
+	case ran["log"] && loggedHandBack(texts):
+		lines = append(lines, fullRetroRules)
+	case ran["sign-id"] && mintedSignID(texts):
 		lines = append(lines, retroRules)
 	}
 	if len(lines) == 0 {
@@ -102,9 +105,16 @@ func writesPullRequest(ctx context.Context, text string, depth int) bool {
 	return found
 }
 
-// retroRules hands over the retro skill when a session hands its work back,
+// fullRetroRules asks for the retro skill's full retro when a session logs
+// its hand-back. It starts a sub-agent, so only handed-back, logged once per
+// hand-back, asks for it: a sign-pass ID comes before the same hand-back.
+const fullRetroRules = "You just logged a hand-back. Load the `retro` skill, if it is not loaded, " +
+	"and run its full retro: a read-only sub-agent studies this session's transcript and plan log. " +
+	"Record each new papercut with `agent-plan ask PLAN --kind retro`, and list their IDs in the hand-back."
+
+// retroRules hands over the retro skill when a session mints a sign-pass ID,
 // the moment its papercuts go into the plan and the hand-back.
-const retroRules = "You just logged a hand-back or minted a sign-pass ID. Load the `retro` skill, if it is not loaded, " +
+const retroRules = "You just minted a sign-pass ID. Load the `retro` skill, if it is not loaded, " +
 	"record each papercut of this session with `agent-plan ask PLAN --kind retro`, and list their IDs in the hand-back."
 
 // handsBack is what a command line runs that hands work back, each once:
