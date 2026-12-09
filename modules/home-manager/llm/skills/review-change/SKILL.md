@@ -215,8 +215,8 @@ range or command configuration needs fresh evidence.
 `security` reviews what the change lets someone do;
 `compat` reviews what outlives the commit (stored state, flags, output
 others parse, config keys and options, what another host or branch reads),
-and checks the pull request description's `## Reverting` section against
-the code, so it also takes `--description FILE`, the description as the
+and checks the pull request description's `## Rollout and reverting`
+section against the code, so it also takes `--description FILE`, the description as the
 `pull-requests` skill has you write it; for a pull request it reads the
 pull request's own unless `--description` names another. `upgrade`
 reviews what the change's version bumps (lock files, Nix pins, CI

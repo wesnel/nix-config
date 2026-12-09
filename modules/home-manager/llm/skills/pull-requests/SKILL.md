@@ -88,15 +88,19 @@ without a loop mode.
 
   Write each as the change stands: an alternative is one not taken, never a
   step tried, and an item that review settled leaves the section or is
-  restated as it now stands. What backing the change out does goes under
-  `## Reverting`, and what was checked goes in the validation section.
-- Under `## Reverting`, say whether the change is easy to back out (a
-  two-way door) or not (a one-way door: a migration, a stored format, a
-  published interface), what it could break if it is wrong, and what
-  reverting its commits leaves behind: data written in a new format,
-  settings people made for it, state on other hosts. A compat review
-  (the `review-change` skill's focused reviews) checks this section
-  against the code, and refuses a description without it.
+  restated as it now stands. How the change reaches users and what backing
+  it out does go under `## Rollout and reverting`, and what was checked
+  goes in the validation section.
+- Under `## Rollout and reverting`, say how the change reaches its users
+  (behind which flag, in what deploy order), how to tell once it is out
+  that it works (the metric or log line to watch, and what a bad reading
+  looks like), whether it is easy to back out (a two-way door) or not (a
+  one-way door: a migration, a stored format, a published interface), what
+  it could break if it is wrong, and what reverting its commits leaves
+  behind: data written in a new format, settings people made for it, state
+  on other hosts. A compat review (the `review-change` skill's focused
+  reviews) checks this section against the code, and refuses a description
+  without it.
 - Under `## Qualities`, only when the change moves a quality its plan's
   Goal budgets, give each one's budget and its numbers before and after,
   copied from the plan's log, with the command that measured them; with

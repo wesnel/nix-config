@@ -378,7 +378,7 @@ chunk cites listed as dropped.
 The compat review (`--reviewer compat`) reviews what outlives the commit:
 stored state, flags, output other programs parse, config keys and options,
 and what another host or branch reads. It checks the pull request
-description's `## Reverting` section against the code, from
+description's `## Rollout and reverting` section against the code, from
 `--description FILE` or a pull request's own, and does not run without one.
 
 The upgrade review (`--reviewer upgrade`) reviews a change's version bumps

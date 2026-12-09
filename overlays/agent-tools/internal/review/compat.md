@@ -19,7 +19,7 @@ Each finding has one kind:
   data one side writes that the other cannot read, or reads wrongly; a
   flag, option, key, field, kind or interface renamed or removed while
   something still uses it, with no alias or migration; a default changed
-  under people who never set it; a "Reverting" section that is untrue.
+  under people who never set it; a "Rollout and reverting" section that is untrue.
   Its evidence names the writer, the reader and the versions on each
   side.
 - `bug`, `regression`, `untested` and `untrue-doc`, as the general review
@@ -46,10 +46,13 @@ whether it gave a finding or not:
 - `other-readers`: what another host, another branch or another program
   reads from this one, such as a peer over SSH or Emacs reading plan
   files: whether it breaks while the two run different versions.
-- `reverting`: the Reverting section below: whether reverting the change's
-  commits restores the old behaviour, what it leaves behind (data written
-  in the new format, settings people made for it, state on other hosts),
-  and whether the section says so. A finding that the section is untrue
+- `reverting`: the Rollout and reverting section below: whether the
+  rollout it describes (a flag, a deploy order) matches the code, whether
+  the code emits the metric or log line it says to watch and whether its
+  bad reading would show this change failing, whether
+  reverting the change's commits restores the old behaviour, what it
+  leaves behind (data written in the new format, settings people made for
+  it, state on other hosts), and whether the section says so. A finding that the section is untrue
   cites the line of the change that makes it so.
 - `orphans`: what the change leaves with no reader or no writer: a field
   written that nothing reads, an option or flag nothing uses, a kind

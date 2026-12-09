@@ -249,8 +249,8 @@ type inputs struct {
 	instructions string
 	where        string
 	// contract is a focused review's instructions, in place of Contract,
-	// and focused the sections it adds: threat notes, the Reverting
-	// section and overlapping branches.
+	// and focused the sections it adds: threat notes, the Rollout and
+	// reverting section and overlapping branches.
 	contract, focused string
 	// description is the pull request description, and descriptionFrom
 	// what it is, for a refusal to name; "" where none was given.
