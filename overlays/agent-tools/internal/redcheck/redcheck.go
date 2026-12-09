@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,7 +67,7 @@ var Messages = map[string]string{
 	FailsWithChange:           "the tests fail with the change",
 	FailsToBuildWithoutChange: "the tests fail to build without the change, which is weaker evidence than a failed assertion",
 	FailsWithoutChange:        "the tests fail without the change, but with no build command given that may be only a failure to build; pass --build or configure one",
-	NoTestFiles:               "no test files changed",
+	NoTestFiles:               "no test files changed, or the commit deletes every test file of each suite whose commands hold {packages}",
 	NoCodeChange:              "only test files changed, so there is no change for them to test",
 }
 
@@ -86,7 +87,10 @@ func Exit(verdict string) int {
 type Suite struct {
 	// Name says which suite a result is of; it is unique among the suites.
 	Name string `json:"name"`
-	// Test is the test command, run with sh at the top of the checkout.
+	// Test is the test command, run with sh at the top of the checkout. A
+	// check replaces each Packages in it and in Build with the directories
+	// of the suite's test files the commit changes, so tests elsewhere that
+	// fail either way leave the verdict alone.
 	Test string `json:"test"`
 	// Build, if set, is run where Test fails without the change, to tell a
 	// build failure from a failed assertion.
@@ -99,6 +103,47 @@ type Suite struct {
 	// parent's code, split by the file's extension (splitters), and
 	// refuses an extension it cannot split.
 	InlineTestFiles []string `json:"inlineTestFiles,omitempty"`
+}
+
+// Packages is the placeholder in a suite's Test and Build for the
+// directories of its test files a commit changes and does not delete: each
+// once, sorted, as ./DIR relative to the top of the checkout or . for the
+// top itself, each quoted for sh, so Packages stands outside any quotes in
+// the command. A file under a directory named testdata stands for the
+// directory above the outermost one, the Go package that reads it. The
+// paths are from the top, so a command that first changes directory cannot
+// use them. A commit that deletes every test file of a suite whose commands
+// hold Packages gets no verdict from that suite, which would otherwise run
+// its commands with no directories.
+const Packages = "{packages}"
+
+func (s Suite) usesPackages() bool {
+	return strings.Contains(s.Test, Packages) || strings.Contains(s.Build, Packages)
+}
+
+// withPackages is s with each Packages in its commands replaced by the
+// directories of files, paths relative to the top of the checkout.
+func (s Suite) withPackages(files []string) Suite {
+	dirs := make([]string, 0, len(files))
+	for _, f := range files {
+		d := path.Dir(f)
+		if parts := strings.Split(d, "/"); slices.Contains(parts, "testdata") {
+			d = path.Join(".", path.Join(parts[:slices.Index(parts, "testdata")]...))
+		}
+		if d != "." {
+			d = "./" + d
+		}
+		dirs = append(dirs, d)
+	}
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	for i, d := range dirs {
+		dirs[i] = "'" + strings.ReplaceAll(d, "'", `'\''`) + "'"
+	}
+	list := strings.Join(dirs, " ")
+	s.Test = strings.ReplaceAll(s.Test, Packages, list)
+	s.Build = strings.ReplaceAll(s.Build, Packages, list)
+	return s
 }
 
 // NamedCheck runs once at the reviewed tip, independently of test suites.
@@ -471,7 +516,7 @@ func checkCommit(ctx context.Context, top, common, commit string, opts Options) 
 	}
 	parent := strings.Fields(parents)[0]
 
-	changed, err := changedFiles(w, top, parent, commit, nil)
+	changed, err := changedFiles(w, top, parent, commit, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +529,7 @@ func checkCommit(ctx context.Context, top, common, commit string, opts Options) 
 	code := codeChanged(changed, selections)
 	for i, suite := range opts.Suites {
 		tests := selections[i].paths()
-		if len(tests) == 0 {
+		if len(tests) == 0 || suite.usesPackages() && len(selections[i].kept()) == 0 {
 			continue
 		}
 		sc := &SuiteCheck{Suite: suite.Name, TestFiles: tests, Verdict: NoCodeChange}
@@ -528,6 +573,7 @@ func codeChanged(changed []string, selections []*testSelection) bool {
 func runSuite(ctx context.Context, top, common, parent, commit string, suite Suite, tests *testSelection,
 	check *SuiteCheck, opts Options) error {
 	label := short(commit) + ": " + suite.Name
+	suite = suite.withPackages(tests.kept())
 	w := git.In(ctx)
 
 	wt, err := addWorktree(w, top, common, parent)
@@ -579,9 +625,14 @@ func runSuite(ctx context.Context, top, common, parent, commit string, suite Sui
 }
 
 // changedFiles lists the paths that differ between from and to, limited to
-// pathspecs when there are any, with w's git.
-func changedFiles(w git.Where, top, from, to string, pathspecs []string) ([]string, error) {
-	args := []string{"-C", top, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", from, to}
+// pathspecs when there are any and to the changes filter selects when it is
+// set (git diff's --diff-filter, such as D for deletions), with w's git.
+func changedFiles(w git.Where, top, from, to, filter string, pathspecs []string) ([]string, error) {
+	args := []string{"-C", top, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
+	if filter != "" {
+		args = append(args, "--diff-filter="+filter)
+	}
+	args = append(args, from, to)
 	if pathspecs != nil {
 		args = append(append(args, "--"), pathspecs...)
 	}

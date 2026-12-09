@@ -47,14 +47,17 @@ func InlineTests(path string, source []byte) ([]byte, error) {
 // testSelection is what a suite tests in one commit: the test files it
 // takes whole, the inline test files whose tests changed, each with its
 // projection, and for each inline test file the commit changes, whether
-// its production code changed.
+// its production code changed. Deleted are the whole test files the commit
+// deletes; an inline test file is never one.
 type testSelection struct {
-	whole, inline []string
-	projected     map[string][]byte
-	inlineCode    map[string]bool
+	whole, inline, deleted []string
+	projected              map[string][]byte
+	inlineCode             map[string]bool
 }
 
-func selectedFiles(w git.Where, top, parent, commit string, globs []string) ([]string, error) {
+// selectedFiles are the files globs select that commit changes from parent,
+// as filter selects them (changedFiles).
+func selectedFiles(w git.Where, top, parent, commit, filter string, globs []string) ([]string, error) {
 	if len(globs) == 0 {
 		return nil, nil
 	}
@@ -62,21 +65,25 @@ func selectedFiles(w git.Where, top, parent, commit string, globs []string) ([]s
 	for i, glob := range globs {
 		paths[i] = ":(glob)" + glob
 	}
-	return changedFiles(w, top, parent, commit, paths)
+	return changedFiles(w, top, parent, commit, filter, paths)
 }
 
 // selectTests is what suite tests in commit, whose parent is parent, with
 // w's git.
 func selectTests(w git.Where, top, parent, commit string, suite Suite) (*testSelection, error) {
-	whole, err := selectedFiles(w, top, parent, commit, suite.TestFiles)
+	whole, err := selectedFiles(w, top, parent, commit, "", suite.TestFiles)
 	if err != nil {
 		return nil, err
 	}
-	inline, err := selectedFiles(w, top, parent, commit, suite.InlineTestFiles)
+	deleted, err := selectedFiles(w, top, parent, commit, "D", suite.TestFiles)
 	if err != nil {
 		return nil, err
 	}
-	selection := &testSelection{whole: whole, projected: map[string][]byte{}, inlineCode: map[string]bool{}}
+	inline, err := selectedFiles(w, top, parent, commit, "", suite.InlineTestFiles)
+	if err != nil {
+		return nil, err
+	}
+	selection := &testSelection{whole: whole, deleted: deleted, projected: map[string][]byte{}, inlineCode: map[string]bool{}}
 	for _, path := range inline {
 		if slices.Contains(whole, path) {
 			return nil, refusal.New("suite %q selects %s in both testFiles and inlineTestFiles; select it in only one", suite.Name, path)
@@ -195,4 +202,9 @@ func (s *testSelection) paths() []string {
 	paths := append(slices.Clone(s.whole), s.inline...)
 	slices.SortFunc(paths, strings.Compare)
 	return paths
+}
+
+// kept are the paths the commit changes and does not delete.
+func (s *testSelection) kept() []string {
+	return slices.DeleteFunc(s.paths(), func(p string) bool { return slices.Contains(s.deleted, p) })
 }

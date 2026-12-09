@@ -476,7 +476,8 @@ and runs red-check on it there.
 Checks that the tests a commit adds or changes test it, rather than taking
 an agent's word that they failed first. A repository's tests are a list of
 suites, each a test command, an optional build command and the globs of its
-test files. A commit runs each suite whose test files it changes: in a
+test files. A commit runs each suite whose test files it changes, but for
+one whose commands hold `{packages}` when it deletes them all: in a
 throwaway worktree under `.git/red-check/`, removed afterwards, the suite's
 test command runs at the commit's parent plus only that suite's test files,
 where it must fail, then at the commit, where it must pass:
@@ -514,7 +515,19 @@ object in `.git/info/agents.json` under the clone's common git directory
 tracked, with the keys `setup`, `suites`, `checks`, `routes` and
 `threatNotes` that `internal/repos` describes. Each suite has a `name` of its own, a `test`
 command, and `testFiles` or `inlineTestFiles` globs, or both, and may have
-a `build` command; the settings are refused at load otherwise. Each named
+a `build` command; the settings are refused at load otherwise. `{packages}`
+in a suite's `test` or `build` command, or in `--test` or `--build`, stands
+for the directories of the suite's test files the commit changes and does
+not delete, each once, as `./DIR` from the top of the checkout or `.` for
+the top, quoted for `sh`: `go test {packages}` leaves tests elsewhere that
+fail either way out of the verdict. Being quoted already, `{packages}`
+stands outside any quotes in the command. A file under a `testdata` directory
+stands for the directory above the outermost `testdata`, the Go package
+that reads it. The paths are from the top of the checkout, so a suite
+whose commands first change directory, as the `agent-tools` suite below
+does, cannot use `{packages}`. A commit that deletes every test file of a
+suite whose commands hold `{packages}` gets no verdict from that suite.
+Each named
 check has a unique nonblank `name` and a nonblank `command`. Suite flags
 leave configured named checks in place and still validate the settings;
 invalid settings must be corrected by the operator before running with

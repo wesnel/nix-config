@@ -26,7 +26,8 @@ const usage = `usage: git red-check [--test CMD (--test-files GLOB | --inline-te
        git red-check -h
 
 Checks that the tests a commit changes test the commit. A commit runs each
-test suite whose test files it changes: in a throwaway worktree at the
+test suite whose test files it changes, but for one whose commands hold
+{packages} when it deletes them all: in a throwaway worktree at the
 commit's parent plus only that suite's tests, the suite's test command
 must fail; at the commit itself, it must pass. REV defaults to HEAD; a range
 checks each non-merge commit in it against its own parent.
@@ -53,6 +54,17 @@ checks each non-merge commit in it against its own parent.
 
 Every changed path that no suite takes as a test file, and every inline
 test file whose code outside its tests changed, is the change.
+
+{packages} in a suite's test or build command stands for the directories
+of the suite's test files the commit changes and does not delete, each
+once, as ./DIR from the top of the checkout or . for the top, quoted for
+sh, e.g. --test 'go test {packages}': tests elsewhere that fail either way
+then leave the verdict alone. Being quoted already, {packages} stands
+outside any quotes in the command. A file under a testdata directory
+stands for the directory above the outermost testdata, the Go package that
+reads it. The paths are from the top, so a command that first changes
+directory cannot use them. A commit that deletes every test file of a
+suite whose commands hold {packages} gets no verdict from that suite.
 
 The suites come from "suites" in the clone's agent settings,
 .git/info/agents.json in its common git directory, which the operator
