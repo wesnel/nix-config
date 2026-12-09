@@ -583,7 +583,7 @@ missing.
 ``` sh
 agent-plan find --branch BRANCH          # plans for a branch on this host
 agent-plan status PLAN                   # what is done, verified and left, and drift, as Org
-agent-plan questions PLAN --all          # open questions, each with its recommendation
+agent-plan questions PLAN --all          # open questions, each with its recommendation; --kind retro for papercuts
 agent-plan link PLAN OTHER --why TEXT    # an org-roam link to a related plan, under Related
 ```
 

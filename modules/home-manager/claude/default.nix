@@ -988,7 +988,8 @@ in {
         ];
 
         # How many open questions the session's plan has, from its files
-        # alone, which the `questions` skill asks the operator.
+        # alone, which the `questions` skill asks the operator, and apart
+        # from them its retro proposals, which /retro presents.
         # Context and quota too; the rerun drops a window once it resets,
         # and shows when a checkpoint's cache has gone cold.
         statusLine = {

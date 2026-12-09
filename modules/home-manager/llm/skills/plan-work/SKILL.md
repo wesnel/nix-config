@@ -436,6 +436,9 @@ presents them to the operator and records each answer with
   `request_user_input_async` is offered, which queues it without stopping
   the work.
 
+Retro proposals (`--kind retro`) are the `retro` skill's: /retro presents
+them, and /questions leaves them out.
+
 `agent-plan decide PLAN Q1 --answer 'ANSWER'` settles a question in place
 and logs `decided`; `--supersedes Q2` marks the earlier decision this one
 replaces.

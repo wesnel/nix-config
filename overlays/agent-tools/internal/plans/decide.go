@@ -109,9 +109,11 @@ func settle(lines []string, id, state, answer, decidedBy, supersedes string, now
 // StatusLine is the status line for the plan Locate finds for the session
 // its input names and the worktree its cwd is in, the worktree alone as
 // Emacs's mode line sends: how many open
-// questions of that plan the operator can answer now, or nothing. It reads
-// only this host's plan files and git, never the network, and says nothing
-// on any error.
+// questions of that plan the operator can answer now, which the questions
+// skill presents, and apart from them how many retro proposals
+// (papercuts), which the retro skill presents, or nothing. It reads only
+// this host's plan files and git, never the network, and says nothing on
+// any error.
 func (c Config) StatusLine(ctx context.Context, input []byte) string {
 	var in struct {
 		SessionID string `json:"session_id"`
@@ -130,14 +132,33 @@ func (c Config) StatusLine(ctx context.Context, input []byte) string {
 		return ""
 	}
 	qs, err := p.Questions(true)
-	qs = Askable(qs)
-	switch {
-	case err != nil || len(qs) == 0:
+	if err != nil {
 		return ""
-	case len(qs) == 1:
-		return "1 open question · /questions"
 	}
-	return fmt.Sprintf("%d open questions · /questions", len(qs))
+	questions, papercuts := 0, 0
+	for _, q := range Askable(qs) {
+		if q.OpenKind() == "retro" {
+			papercuts++
+		} else {
+			questions++
+		}
+	}
+	segments := []string{}
+	if questions > 0 {
+		segments = append(segments, counted(questions, "open question")+" · /questions")
+	}
+	if papercuts > 0 {
+		segments = append(segments, counted(papercuts, "papercut")+" · /retro")
+	}
+	return strings.Join(segments, " · ")
+}
+
+// counted is n and noun, in the plural unless n is 1.
+func counted(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 func (p Plan) supersededQuestion(id string, items map[string]item) (item, error) {

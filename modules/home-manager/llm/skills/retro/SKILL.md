@@ -109,7 +109,15 @@ class, and what the change would prevent or save. Keep observed facts
 separate from a suspected cause; when the cause is uncertain, recommend
 the investigation needed to choose a fix rather than inventing one.
 
-The operator answers these as any other question, through the `questions`
-skill. At hand-back, include the proposals already recorded and any newly
-discovered papercuts. `agent-plan open --kind retro` lists those still open
-across this host's plans.
+The status line counts the proposals the operator can answer now apart
+from the plan's questions, as "N papercuts · /retro". At hand-back,
+include the proposals already recorded and any newly discovered papercuts.
+`agent-plan open --kind retro` lists those answerable now across this
+host's plans; one waiting on an `AFTER` item is in neither.
+
+## /retro
+
+When the operator types /retro, present the plan's open proposals: follow
+the `questions` skill with `retro` as its one KIND. In Claude Code, where
+that skill only the operator can load, read
+`~/.claude/skills/questions/SKILL.md` and follow it.
