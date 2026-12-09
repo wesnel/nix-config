@@ -9,6 +9,10 @@ with lib; let
 
   llm = import ../llm/lib.nix {inherit lib;};
 
+  # Without it, the auto-mode classifier refuses a message to another
+  # session as unsanctioned communication.
+  sessionMessages = "A session messages, as AGENTS.md says, the other top-level sessions on its host that made its own plan's pull requests' commits or that it started with `agent-spawn`, and answers once each `message:` another session sent it under that rule; that exchange is the operator's work.";
+
   # The role agents (llm.agentFiles): the sub-agents the
   # coordinate-subagents skill starts, linked into ~/.claude/agents, and the
   # headless reviewers agent-review runs from review-agents.json. A
@@ -809,6 +813,9 @@ in {
           "Running a command with NGROK_ENV set to prod or stage, however it is set."
         ];
 
+        # A review loop's --settings list adds to this one.
+        autoMode.environment = ["$defaults" sessionMessages];
+
         # Every session's commands, a review loop's included.
         sandbox = hostSandbox;
 
@@ -1029,6 +1036,10 @@ in {
           in
             all (p: elem p d) ["${h}/.ssh" "${h}/.gnupg" "${h}/.config/gh"];
           message = "wgn.home.claude: the host sandbox no longer denies ~/.ssh, ~/.gnupg or ~/.config/gh";
+        }
+        {
+          assertion = elem sessionMessages (cfg.settings.autoMode.environment or []);
+          message = "wgn.home.claude: autoMode.environment no longer sanctions messages between a plan's sessions";
         }
       ];
 
