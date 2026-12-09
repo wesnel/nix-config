@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
@@ -71,7 +72,7 @@ func artifactMirrorScope(ctx context.Context, input json.RawMessage, dir string)
 	if err != nil {
 		return false, err
 	}
-	if a["command"] == "read" {
+	if a["action"] == "read" {
 		return false, nil
 	}
 	if file := a["file_path"]; file != "" {
@@ -147,6 +148,21 @@ func artifactURLKey(u *url.URL) string {
 	return id
 }
 
+// artifactScopeKeys are matched exactly, as the Artifact tool reads them.
+var artifactScopeKeys = []string{"action", "url", "file_path"}
+
+// artifactCaseVariant reports whether key differs from one of
+// artifactScopeKeys only in case. Such a key is refused: the tool ignores it,
+// so honouring it would let {"Action":"read"} exempt a publish.
+func artifactCaseVariant(key string) bool {
+	for _, scoped := range artifactScopeKeys {
+		if key != scoped && (strings.EqualFold(key, scoped) || strings.ToLower(key) == scoped) {
+			return true
+		}
+	}
+	return false
+}
+
 func artifactScopeFields(input json.RawMessage) (map[string]string, error) {
 	bad := errors.New("unreadable Artifact fields")
 	if !json.Valid(input) {
@@ -171,8 +187,10 @@ func artifactScopeFields(input json.RawMessage) (map[string]string, error) {
 		if d.Decode(&raw) != nil {
 			return nil, bad
 		}
-		key = strings.ToLower(key)
-		if key != "command" && key != "url" && key != "file_path" {
+		if artifactCaseVariant(key) {
+			return nil, bad
+		}
+		if !slices.Contains(artifactScopeKeys, key) {
 			continue
 		}
 		if _, duplicate := fields[key]; duplicate {

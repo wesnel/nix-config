@@ -103,7 +103,7 @@ func TestAggregateOwner(t *testing.T) {
 		t.Fatal("other owner released")
 	}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "one")
-	in, _ := json.Marshal(map[string]any{"command": "publish", "url": agg.Page, "file_path": agg.File, "capabilities": map[string]any{}})
+	in, _ := json.Marshal(map[string]any{"url": agg.Page, "file_path": agg.File, "capabilities": map[string]any{}})
 	if err := BeginMirror("claude:one", "Artifact", "publish", in); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestAggregateOwner(t *testing.T) {
 	if _, err := PrepareAggregate("claude:one", "replacement", []byte("replacement")); err == nil {
 		t.Fatal("pending aggregate overwritten")
 	}
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(in), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/aggregate"}})
+	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(in), "tool_response": artifactReceipt(agg.File, "https://claude.ai/artifact/aggregate")})
 	if err := RecordMirror(event); err != nil {
 		t.Fatal(err)
 	}
@@ -131,43 +131,82 @@ func TestAggregateOwner(t *testing.T) {
 	}
 }
 
+// artifactReceipt is the structured result the Artifact tool returned for a
+// publish in Claude Code transcripts (toolUseResult), less its version fields.
+func artifactReceipt(file, url string) map[string]any {
+	return map[string]any{"url": url, "path": file, "artifact_id": "900c7103-d9ee-47e7-b8f6-9b7b84dd730b", "title": "Current plan", "updated": false, "owned": true, "audience": "owner", "seq": 1}
+}
+
 func TestMirrorArtifact(t *testing.T) {
-	mirrorHome(t, "claude", "one")
-	m, err := PrepareMirror("claude:one", "plan", "Current plan", "snapshot", []byte("snapshot"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Run("refused arguments", func(t *testing.T) {
+		mirrorHome(t, "claude", "one")
+		m, err := PrepareMirror("claude:one", "plan", "Current plan", "snapshot", []byte("snapshot"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, args := range map[string]map[string]any{
+			"arbitrary target":    {"url": "https://claude.ai/artifact/other", "file_path": m.File},
+			"arbitrary source":    {"file_path": "/tmp/unprepared.html"},
+			"database capability": {"file_path": m.File, "capabilities": map[string]any{"db": true}},
+			"legacy command":      {"command": "publish", "file_path": m.File},
+			"other action":        {"action": "delete", "file_path": m.File},
+			"free description":    {"file_path": m.File, "description": "not from the snapshot"},
+			"free label":          {"file_path": m.File, "label": "draft"},
+			"title override":      {"file_path": m.File, "title": "Current plan"},
+			"icon sentence":       {"file_path": m.File, "icon": "two words"},
+			"pin":                 {"file_path": m.File, "pin": true},
+		} {
+			t.Run(name, func(t *testing.T) {
+				in, _ := json.Marshal(args)
+				if err := BeginMirror("claude:one", "Artifact", "call", in); err == nil {
+					t.Fatal("unprepared Artifact write allowed")
+				}
+			})
+		}
+		loaded, err := LoadMirror("claude:one")
+		if err != nil || loaded.Pending != nil {
+			t.Fatalf("refused write left pending state: %+v %v", loaded, err)
+		}
+	})
 	for name, args := range map[string]map[string]any{
-		"arbitrary target":    {"command": "publish", "url": "https://claude.ai/artifact/other", "file_path": m.File},
-		"arbitrary source":    {"command": "publish", "file_path": "/tmp/unprepared.html"},
-		"database capability": {"command": "publish", "file_path": m.File, "capabilities": map[string]any{"db": true}},
+		"file alone":         {},
+		"tool's own options": {"action": "publish", "capabilities": map[string]any{}, "icon": "checklist"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			mirrorHome(t, "claude", "one")
+			m, err := PrepareMirror("claude:one", "plan", "Current plan", "snapshot", []byte("snapshot"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			args["file_path"] = m.File
 			in, _ := json.Marshal(args)
-			if err := BeginMirror("claude:one", "Artifact", "call", in); err == nil {
-				t.Fatal("unprepared Artifact write allowed")
+			if err := BeginMirror("claude:one", "Artifact", "call", in); err != nil {
+				t.Fatal(err)
+			}
+			for receipt, response := range map[string]any{
+				"unknown":         map[string]any{"unknown": "success"},
+				"another file":    artifactReceipt("/tmp/other.html", "https://claude.ai/artifact/current"),
+				"not an artifact": artifactReceipt(m.File, "https://example.com/artifact/current"),
+				"tool error text": "Error: refused",
+			} {
+				event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": response})
+				if err := RecordMirror(event); err == nil {
+					t.Fatalf("%s Artifact receipt accepted", receipt)
+				}
+			}
+			loaded, err := LoadMirror("claude:one")
+			if err != nil || loaded.Pending == nil {
+				t.Fatalf("unknown outcome lost pending state: %+v %v", loaded, err)
+			}
+			event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": artifactReceipt(m.File, "https://claude.ai/artifact/current")})
+			if err := RecordMirror(event); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err = LoadMirror("claude:one")
+			if err != nil || loaded.Pending != nil || loaded.Page != "https://claude.ai/artifact/current" || loaded.PublishedHash != m.Hash {
+				t.Fatalf("published Artifact not bound: %+v %v", loaded, err)
 			}
 		})
-	}
-	in, _ := json.Marshal(map[string]any{"command": "publish", "file_path": m.File, "capabilities": map[string]any{}})
-	if err := BeginMirror("claude:one", "Artifact", "call", in); err != nil {
-		t.Fatal(err)
-	}
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": map[string]any{"unknown": "success"}})
-	if err := RecordMirror(event); err == nil {
-		t.Fatal("unknown Artifact receipt accepted")
-	}
-	loaded, err := LoadMirror("claude:one")
-	if err != nil || loaded.Pending == nil {
-		t.Fatalf("unknown outcome lost pending state: %+v %v", loaded, err)
-	}
-	event, _ = json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/current"}})
-	if err := RecordMirror(event); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err = LoadMirror("claude:one")
-	if err != nil || loaded.Pending != nil || loaded.Page != "https://claude.ai/artifact/current" {
-		t.Fatalf("published Artifact not bound: %+v %v", loaded, err)
 	}
 }
 
@@ -195,7 +234,7 @@ func TestMirrorRevision(t *testing.T) {
 				return m
 			}
 			first := prepare("revision-one", "content one; refreshed at 10:00")
-			args := map[string]any{"command": "publish", "file_path": first.File, "capabilities": map[string]any{}}
+			args := map[string]any{"file_path": first.File, "capabilities": map[string]any{}}
 			url := first.Page
 			if url != "" {
 				args["url"] = url
@@ -215,7 +254,7 @@ func TestMirrorRevision(t *testing.T) {
 			if pendingErr == nil {
 				t.Fatal("same revision bypassed pending publication")
 			}
-			event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(input), "tool_response": map[string]any{"status": "published", "url": url}})
+			event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(input), "tool_response": artifactReceipt(first.File, url)})
 			if err := RecordMirror(event); err != nil {
 				t.Fatal(err)
 			}
@@ -264,14 +303,14 @@ func TestMirrorPlanTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, _ := json.Marshal(map[string]any{"command": "publish", "file_path": first.File, "capabilities": map[string]any{}})
+	input, _ := json.Marshal(map[string]any{"file_path": first.File, "capabilities": map[string]any{}})
 	if err := BeginMirror("claude:one", "Artifact", "publish-A", input); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := PrepareMirror("claude:one", "plan-B", "Current plan", "B", []byte("plan B")); err == nil {
 		t.Fatal("pending publication allowed plan transition")
 	}
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish-A", "tool_input": json.RawMessage(input), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/current"}})
+	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish-A", "tool_input": json.RawMessage(input), "tool_response": artifactReceipt(first.File, "https://claude.ai/artifact/current")})
 	if err := RecordMirror(event); err != nil {
 		t.Fatal(err)
 	}

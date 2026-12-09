@@ -53,11 +53,15 @@ snapshot’s page, block and hash, including when replacing a view.
 
 ### Artifact
 
-Call Artifact with
-`{command: "publish", file_path: file, capabilities: {}}`.
+Call Artifact with `{file_path: file}`.
 When the snapshot has a bound or configured `page`, also supply
-`url: page`; omit it for initial session creation. The native post-tool
-hook must confirm the published URL before the binding is usable.
+`url: page`; omit it for initial session creation. The guard also admits
+`action: "publish"`, `capabilities: {}` and an `icon` of 1 to 40
+lowercase ASCII letters (`plan`, not `to-do`), and refuses every other
+argument, `title`, `description` and `label` included: the page shows
+only the prepared file. The native post-tool hook binds the page only
+from a receipt whose `url` is a claude.ai artifact URL and whose
+`path` is `file`.
 An unfamiliar receipt stays pending even if the tool appeared to succeed.
 
 The generated file is publication input. A local file or a separate static

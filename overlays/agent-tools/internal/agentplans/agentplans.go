@@ -87,6 +87,8 @@ var (
 	pageURL = regexp.MustCompile(`^https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9-]{1,100}$`)
 	// spacePage is a Space page's ID, as read_page takes it.
 	spacePage = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+	// artifactIcon is the Artifact tool's icon: one short generic word.
+	artifactIcon = regexp.MustCompile(`^[a-z]{1,40}$`)
 )
 
 // LoadTargets reads Targets from the config e names, refusing a value that

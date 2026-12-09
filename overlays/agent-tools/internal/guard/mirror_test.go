@@ -91,12 +91,12 @@ func TestArtifactMirrorScope(t *testing.T) {
 		reason, _ := judgeInput(ctx, input{ToolName: "Artifact", ToolInput: json.RawMessage(raw), SessionID: session, ToolUseID: "call", Cwd: root}, baseline)
 		return reason
 	}
-	ordinary := `{"command":"publish","url":"https://claude.ai/artifact/unrelated","file_path":"/tmp/ordinary.html"}`
-	ordinaryEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "owner", "tool_name": "Artifact", "tool_use_id": "ordinary", "tool_input": json.RawMessage(ordinary), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/unrelated"}})
+	ordinary := `{"action":"publish","url":"https://claude.ai/artifact/unrelated","file_path":"/tmp/ordinary.html"}`
+	ordinaryEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "owner", "tool_name": "Artifact", "tool_use_id": "ordinary", "tool_input": json.RawMessage(ordinary), "tool_response": map[string]any{"url": "https://claude.ai/artifact/unrelated", "path": "/tmp/ordinary.html"}})
 	if err := RecordMirror(ctx, ordinaryEvent); err != nil {
 		t.Errorf("ordinary post-tool receipt produced hook error: %v", err)
 	}
-	for _, raw := range []string{ordinary, `{"command":"list"}`, `{"command":"read"}`} {
+	for _, raw := range []string{ordinary, `{"action":"list"}`, `{"action":"read"}`} {
 		if reason := judgeArtifact(raw, "owner"); reason != "" {
 			t.Errorf("ordinary native Artifact refused: %s", reason)
 		}
@@ -108,14 +108,14 @@ func TestArtifactMirrorScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _ := json.Marshal(map[string]any{"command": "publish", "file_path": m.File, "capabilities": map[string]any{}})
+	in, _ := json.Marshal(map[string]any{"file_path": m.File, "capabilities": map[string]any{}})
 	if reason := CheckBaseline(ctx, "Artifact", in); reason == "" {
 		t.Fatal("protected snapshot allowed without native identity")
 	}
 	if reason := judgeArtifact(string(in), "owner"); reason != "" {
 		t.Fatal(reason)
 	}
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "owner", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": map[string]any{"status": "published", "url": "https://claude.ai/artifact/mirror"}})
+	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "owner", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": map[string]any{"url": "https://claude.ai/artifact/mirror", "path": m.File}})
 	if err := agentplans.RecordMirror(event); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 	if err := RecordMirror(ctx, ordinaryEvent); err != nil {
 		t.Errorf("owning a mirror blocks unrelated post-tool receipt: %v", err)
 	}
-	update, _ := json.Marshal(map[string]any{"command": "publish", "url": "https://claude.ai/artifact/mirror", "file_path": m.File, "capabilities": map[string]any{}})
+	update, _ := json.Marshal(map[string]any{"action": "publish", "url": "https://claude.ai/artifact/mirror", "file_path": m.File, "capabilities": map[string]any{}})
 	if reason := judgeArtifact(string(update), "owner"); reason != "" {
 		t.Fatalf("exact owned Artifact update refused: %s", reason)
 	}
@@ -138,26 +138,38 @@ func TestArtifactMirrorScope(t *testing.T) {
 	}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "other")
 	for _, url := range []string{"https://claude.ai/artifact/mirror", "https://claude.ai/code/artifact/mirror", "https://CLAUDE.ai/artifact/%6dirror/?x=y#z", "https://claude.ai/artifact/aggregate"} {
-		raw, _ := json.Marshal(map[string]any{"command": "publish", "url": url, "file_path": "/tmp/ordinary.html"})
+		raw, _ := json.Marshal(map[string]any{"url": url, "file_path": "/tmp/ordinary.html"})
 		if reason := judgeArtifact(string(raw), "other"); reason == "" {
 			t.Errorf("cross-session mirror target allowed: %s", url)
 		}
 		if reason := CheckBaseline(ctx, "Artifact", raw); reason == "" {
 			t.Errorf("mirror target allowed without hook identity: %s", url)
 		}
+		read, _ := json.Marshal(map[string]any{"action": "read", "url": url})
+		if reason := judgeArtifact(string(read), "other"); reason != "" {
+			t.Errorf("reading a mirror refused: %s: %s", url, reason)
+		}
+		// The tool reads the exact key "action": under any other spelling it
+		// publishes file_path to url.
+		for _, key := range []string{"Action", "ACTION", "actİon", "command", "Command"} {
+			raw, _ := json.Marshal(map[string]any{key: "read", "url": url, "file_path": "/tmp/ordinary.html"})
+			if reason := judgeArtifact(string(raw), "other"); reason == "" {
+				t.Errorf("publish under a %q read exempted: %s", key, url)
+			}
+		}
 	}
-	for _, raw := range []string{`{"command":"publish","url":42}`, `{"command":"publish","file_path":[]}`, `{"command":"publish","url":"://"}`, `{"command":"publish","url":"https://claude.ai/artifact/mirror","URL":"https://claude.ai/artifact/other"}`} {
+	for _, raw := range []string{`{"action":"publish","url":42}`, `{"action":"publish","file_path":[]}`, `{"action":"publish","url":"://"}`, `{"action":"publish","url":"https://claude.ai/artifact/mirror","URL":"https://claude.ai/artifact/other"}`, `{"action":"read","Action":"publish","url":"https://claude.ai/artifact/mirror"}`} {
 		if reason := judgeArtifact(raw, "other"); reason == "" {
 			t.Errorf("malformed target allowed: %s", raw)
 		}
 	}
 	for _, cwd := range []string{"", "relative"} {
-		event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Artifact", "cwd": cwd, "tool_input": map[string]any{"command": "publish", "file_path": "snapshot.html"}})
+		event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Artifact", "cwd": cwd, "tool_input": map[string]any{"file_path": "snapshot.html"}})
 		if err := RecordMirror(ctx, event); err == nil {
 			t.Errorf("relative post-tool source accepted cwd %q", cwd)
 		}
 	}
-	protectedEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "other", "tool_name": "Artifact", "tool_use_id": "wrong", "tool_input": map[string]any{"command": "publish", "url": "https://claude.ai/artifact/mirror", "file_path": "/tmp/other.html"}})
+	protectedEvent, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "other", "tool_name": "Artifact", "tool_use_id": "wrong", "tool_input": map[string]any{"url": "https://claude.ai/artifact/mirror", "file_path": "/tmp/other.html"}})
 	if err := RecordMirror(ctx, protectedEvent); err == nil {
 		t.Error("protected receipt mismatch ignored")
 	}
@@ -172,7 +184,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, _ := json.Marshal(map[string]any{"command": "publish", "file_path": alias})
+		raw, _ := json.Marshal(map[string]any{"file_path": alias})
 		if reason := CheckBaseline(ctx, "Artifact", raw); reason == "" {
 			t.Errorf("protected %s snapshot allowed", linkKind)
 		}
@@ -184,7 +196,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 	if reason := judgeArtifact(ordinary, "other"); reason == "" {
 		t.Error("unreadable registry treated as no protected target")
 	}
-	if reason := judgeArtifact(`{"command":"list"}`, "other"); reason != "" {
+	if reason := judgeArtifact(`{"action":"list"}`, "other"); reason != "" {
 		t.Errorf("targetless call unnecessarily reads registry: %s", reason)
 	}
 }

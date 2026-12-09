@@ -281,12 +281,21 @@ func matchVisualization(m Mirror, input json.RawMessage) error {
 	return nil
 }
 
+// matchArtifact admits only a publish of the prepared file to the bound page.
+// The tool's title, description and label would put text beside the page that
+// the prepared bytes do not hold, so they are refused; an icon is one word.
 func matchArtifact(m Mirror, input json.RawMessage) error {
-	a, err := exactInput(input, "command", "url", "file_path", "capabilities")
+	a, err := exactInput(input, "action", "url", "file_path", "capabilities", "icon")
 	if err != nil {
 		return err
 	}
-	if m.Backend != "claude" || textArg(a, "command") != "publish" || textArg(a, "url") != m.Page || textArg(a, "file_path") != m.File {
+	if _, ok := a["action"]; ok && textArg(a, "action") != "publish" {
+		return errMirrorMismatch
+	}
+	if _, ok := a["icon"]; ok && !artifactIcon.MatchString(textArg(a, "icon")) {
+		return errMirrorMismatch
+	}
+	if m.Backend != "claude" || textArg(a, "url") != m.Page || textArg(a, "file_path") != m.File {
 		return errMirrorMismatch
 	}
 	var capabilities map[string]any
@@ -403,14 +412,14 @@ func applyMirrorReceipt(m *Mirror, raw json.RawMessage) error {
 	}
 }
 
+// applyArtifactReceipt reads the Artifact tool's publish result, which names
+// the page's url and the published file's path; a refusal is plain text.
 func applyArtifactReceipt(m *Mirror, raw json.RawMessage) error {
 	var r struct {
-		Status  string          `json:"status"`
-		URL     string          `json:"url"`
-		Error   json.RawMessage `json:"error"`
-		IsError bool            `json:"isError"`
+		URL  string `json:"url"`
+		Path string `json:"path"`
 	}
-	if json.Unmarshal(raw, &r) != nil || r.IsError || present(r.Error) || r.Status != "published" || !pageURL.MatchString(r.URL) || m.Page != "" && m.Page != r.URL {
+	if json.Unmarshal(raw, &r) != nil || r.Path != m.File || !pageURL.MatchString(r.URL) || m.Page != "" && m.Page != r.URL {
 		return errMirrorReceipt
 	}
 	m.Page = r.URL
