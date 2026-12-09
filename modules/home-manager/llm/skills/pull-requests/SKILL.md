@@ -101,6 +101,13 @@ without a loop mode.
   Goal budgets, give each one's budget and its numbers before and after,
   copied from the plan's log, with the command that measured them; with
   no quality moved, leave the section out.
+- Under `## Out of scope`, list the work the change leaves for later by
+  its tickets' keys, a few words each, from the plan's follow-ups tracked
+  as the `plan-work` skill's "Follow-ups" says: the tracker holds that work.
+  Write an item out in full only where the work has no tracker, as in a
+  personal repository, whose follow-ups that section only captures; add a
+  ticket still awaiting approval by its key once it is filed. With
+  nothing left for later, leave the section out.
 - Under `## Visuals`, give reviewers a picture of what the change does or
   how its parts fit, the one that serves the operator reading the change
   locally too:
