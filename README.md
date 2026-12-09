@@ -517,8 +517,12 @@ command, and `testFiles` or `inlineTestFiles` globs, or both, and may have
 a `build` command; the settings are refused at load otherwise. Each named
 check has a unique nonblank `name` and a nonblank `command`. Suite flags
 leave configured named checks in place and still validate the settings;
-invalid settings, including legacy single-suite keys, must be corrected by
-the operator before running with flags. A flake check is a suite whose test
+invalid settings must be corrected by the operator before running with
+flags. Settings that hold `test`, `build`, `testFiles` or `rustTestFiles`
+at their top level, in place of `suites`, make the one suite the flags
+would, named `flags`, with `rustTestFiles` as its `inlineTestFiles`;
+`git red-check` and `agent-review` run with it, and `git red-check` prints
+the `suites` key to put in their place. A flake check is a suite whose test
 command builds the check and whose test files are the check's own test program. For
 example, settings in the ngrok Mac's clone of this repository, where the
 `aarch64-darwin` checks build, could name the Go tests and the

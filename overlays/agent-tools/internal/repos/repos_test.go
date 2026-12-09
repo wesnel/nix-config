@@ -16,6 +16,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
+	"github.com/wesnel/agent-tools/internal/redcheck"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -303,31 +304,103 @@ func TestThreatNotes(t *testing.T) {
 	})
 }
 
-// The old single-suite keys come back as the "suites" key to paste in
-// their place, their shell commands as written, with what that suite lacks
-// to load where it lacks anything.
-func TestOneSuite(t *testing.T) {
-	for _, c := range []struct{ name, data, want, lacks string }{
+// Settings holding test, build, testFiles or rustTestFiles in place of
+// "suites" load as the suite --test, --build, --test-files and
+// --inline-test-files make, named flags, and say what to paste in their
+// place, shell commands as written.
+// decode is what Lookup reads the file's bytes with: a sandboxed test run
+// may not write the settings file, which TestLookup's cases put.
+func TestOldSuiteKeys(t *testing.T) {
+	const file = "/repo/.git/info/agents.json"
+	for _, c := range []struct{ name, data, migration string }{
 		{"a shell command", `{"test": "cd x && go test ./... > /dev/null", "build": "a < b", "testFiles": ["x/*_test.go"]}`,
-			`"suites": [{"name":"NAME","test":"cd x && go test ./... > /dev/null","build":"a < b","testFiles":["x/*_test.go"]}]`, ""},
-		{"Rust test files", `{"test": "cargo test", "rustTestFiles": ["src/**/*.rs"]}`,
-			`"suites": [{"name":"NAME","test":"cargo test","inlineTestFiles":["src/**/*.rs"]}]`, ""},
-		{"no test file globs", `{"test": "go test ./..."}`, `"suites": [{"name":"NAME","test":"go test ./..."}]`,
-			`give it "testFiles" or "inlineTestFiles"`},
-		{"no test command", `{"testFiles": ["*_test.go"]}`, `"suites": [{"name":"NAME","test":"","testFiles":["*_test.go"]}]`,
-			`give it "test"`},
-		{"none of the keys", `{"setup": "make"}`, "", ""},
+			`"suites": [{"name":"flags","test":"cd x && go test ./... > /dev/null","build":"a < b","testFiles":["x/*_test.go"]}]`},
+		{"Rust test files", `{"test": "cargo test", "rustTestFiles": ["src/**/*.rs"], "checks": [{"name": "fmt", "command": "true"}]}`,
+			`"suites": [{"name":"flags","test":"cargo test","inlineTestFiles":["src/**/*.rs"]}]`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, lacks := oneSuite([]byte(c.data))
-			if got != c.want {
-				t.Errorf("got  %s\nwant %s", got, c.want)
+			t.Parallel()
+			s, err := decode(file, []byte(c.data))
+			if err != nil {
+				t.Fatalf("refused: %v", err)
 			}
-			switch {
-			case c.lacks == "" && lacks != nil:
-				t.Errorf("a suite that loads is refused: %v", lacks)
-			case c.lacks != "" && (lacks == nil || !strings.Contains(lacks.Error(), c.lacks)):
-				t.Errorf("does not say to %s: %v", c.lacks, lacks)
+			var flags struct{ Suites []redcheck.Suite }
+			if err := json.Unmarshal([]byte("{"+c.migration+"}"), &flags); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(s.Suites, flags.Suites, redcheck.Suite.Equal) {
+				t.Errorf("suites %+v, want %+v", s.Suites, flags.Suites)
+			}
+			if got := s.Migration(); got != c.migration {
+				t.Errorf("migration\ngot  %s\nwant %s", got, c.migration)
+			}
+		})
+	}
+
+	t.Run("none of the keys", func(t *testing.T) {
+		t.Parallel()
+		s, err := decode(file, []byte(`{"suites": [{"name": "sh", "test": "true", "testFiles": ["*.sh"]}]}`))
+		if err != nil || len(s.Suites) != 1 || s.Suites[0].Name != "sh" || s.Migration() != "" {
+			t.Errorf("settings of suites alone: %+v, %v", s, err)
+		}
+	})
+
+	// The suite the old keys make is refused as any suite is where it
+	// cannot run, and so are the old keys beside "suites", which they
+	// would replace. A key counts where it is present, whatever its value.
+	const sh = `"suites": [{"name": "sh", "test": "true", "testFiles": ["*.sh"]}]`
+	const both = `both "suites" and test, build, testFiles`
+	for _, c := range []struct {
+		name, data string
+		says       []string
+	}{
+		{"the old test key alone", `{"test": "go test ./..."}`, []string{`"flags"`, "has no test file globs"}},
+		{"an empty test key alone", `{"test": ""}`, []string{`"flags"`, "has no test command"}},
+		{"an empty testFiles key alone", `{"testFiles": []}`, []string{`"flags"`, "has no test command"}},
+		{"a test key that is not a string", `{"test": 5, "testFiles": ["*_test.go"]}`, []string{"do not read as"}},
+		{"the old keys beside suites", `{"test": "go test ./...", "testFiles": ["*_test.go"], ` + sh + `}`, []string{both}},
+		{"an empty test key beside suites", `{"test": "", ` + sh + `}`, []string{both}},
+		{"an empty build key beside suites", `{"build": "", ` + sh + `}`, []string{both}},
+		{"a null testFiles key beside suites", `{"testFiles": null, ` + sh + `}`, []string{both}},
+		{"the old keys beside no suites", `{"test": "true", "testFiles": ["*.sh"], "suites": []}`, []string{both}},
+		{"the old keys beside null suites", `{"test": "true", "testFiles": ["*.sh"], "suites": null}`, []string{both}},
+	} {
+		t.Run("refused: "+c.name, func(t *testing.T) {
+			t.Parallel()
+			s, err := decode(file, []byte(c.data))
+			var r refusal.Refusal
+			if !errors.As(err, &r) || !strings.Contains(err.Error(), file) || !refusal.SaysInstead(err.Error()) {
+				t.Fatalf("%+v, %v", s, err)
+			}
+			for _, want := range c.says {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal does not say %s: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// The settings file holds one JSON object and nothing after it, whichever
+// keys it holds.
+func TestTrailingJSON(t *testing.T) {
+	t.Parallel()
+	const file = "/repo/.git/info/agents.json"
+	for name, object := range map[string]string{
+		"the old keys": `{"test": "true", "testFiles": ["*.sh"]}`,
+		"suites":       `{"suites": [{"name": "sh", "test": "true", "testFiles": ["*.sh"]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := decode(file, []byte(object+"\n")); err != nil {
+				t.Fatalf("the object alone is refused: %v", err)
+			}
+			for _, after := range []string{` {}`, ` ]`, ` x`} {
+				s, err := decode(file, []byte(object+after))
+				var r refusal.Refusal
+				if !errors.As(err, &r) || !strings.Contains(err.Error(), file) || !refusal.SaysInstead(err.Error()) {
+					t.Errorf("followed by %q: %+v, %v", after, s, err)
+				}
 			}
 		})
 	}
@@ -500,16 +573,11 @@ func TestLookup(t *testing.T) {
 	}
 
 	// A suite red-check could not run is refused with the file, naming the
-	// suite and what it lacks; so are the keys of the one suite the
-	// settings held before they held a list, saying how to move them.
+	// suite and what it lacks.
 	for _, c := range []struct {
 		name, settings string
 		says           []string
 	}{
-		{"the old single-suite keys", `{"test": "go test ./...", "build": "go vet ./...", "testFiles": ["**/*_test.go"]}`,
-			[]string{`"suites"`, `"test":"go test ./..."`, `"build":"go vet ./..."`, `"testFiles":["**/*_test.go"]`}},
-		{"the old test key alone", `{"test": "go test ./..."}`,
-			[]string{`"suites"`, `as printed, test suite 1, "NAME", has no test file globs; give it "testFiles" or "inlineTestFiles"`}},
 		{"a suite without a name", `{"suites": [{"test": "true", "testFiles": ["*.sh"]}]}`,
 			[]string{"suite 1", "no name"}},
 		{"a suite without a test command", `{"suites": [{"name": "sh", "testFiles": ["*.sh"]}]}`,

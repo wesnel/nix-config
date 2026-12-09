@@ -30,7 +30,9 @@ import (
 )
 
 // Settings are how agents prepare, build and test one clone, as its
-// settings file holds them: a JSON object of these keys and no others.
+// settings file holds them: a JSON object of these keys and no others,
+// but for test, build, testFiles and rustTestFiles, which load as one
+// suite in place of "suites" (oldKeys).
 type Settings struct {
 	// Setup prepares a fresh checkout, such as generating files the
 	// repository does not commit. `agent-ops setup [PATH]` runs it with sh in
@@ -57,11 +59,16 @@ type Settings struct {
 	// them the security checklist alone applies.
 	ThreatNotes string `json:"threatNotes,omitempty"`
 
-	file string
+	file      string
+	migration string
 }
 
 // File is the settings file s was read from, or would be read from.
 func (s *Settings) File() string { return s.file }
+
+// Migration is the "suites" key to put in place of test, build, testFiles
+// and rustTestFiles where the settings hold those keys, or "".
+func (s *Settings) Migration() string { return s.migration }
 
 // notesFile reports whether threat notes name a file: an absolute path
 // with no whitespace. Notes holding any are the notes themselves.
@@ -193,28 +200,57 @@ func Lookup(ctx context.Context) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Settings{file: file}
 	data, err := readSettings(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
+		return &Settings{file: file}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	s, err := decode(file, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNotes(ctx, s); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// decode reads data, the settings file's contents, refusing what Lookup
+// refuses but threat notes inside the repository, which need git.
+func decode(file string, data []byte) (*Settings, error) {
+	s := &Settings{file: file}
+	var old oldKeys
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(s); err != nil {
-		if suites, refused := oneSuite(data); suites != "" {
-			also := ""
-			if refused != nil {
-				also = "; as printed, " + refused.Error()
-			}
-			return nil, refusal.New("the agent settings %s hold test, build, testFiles or rustTestFiles, the keys of the one test suite "+
-				"they held before they held a list; ask the operator to replace those keys with %s, NAME a name for the "+
-				"suite%s", file, suites, also)
-		}
+	if err := dec.Decode(&struct {
+		*Settings
+		*oldKeys
+	}{s, &old}); err != nil {
 		return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes and "+
 			"threatNotes (%v); ask the operator to fix them", file, err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, refusal.New("the agent settings %s hold more after their JSON object; "+
+			"ask the operator to leave only the object", file)
+	}
+	if old.held() {
+		// "suites" counts where present, as the old keys do, though null
+		// leaves s.Suites nil. data has decoded whole, so this cannot fail.
+		var suites struct {
+			Suites json.RawMessage `json:"suites"`
+		}
+		_ = json.Unmarshal(data, &suites)
+		if suites.Suites != nil {
+			return nil, refusal.New("the agent settings %s hold both \"suites\" and test, build, testFiles or rustTestFiles, "+
+				"which hold one suite in place of \"suites\"; ask the operator to move those keys into \"suites\"", file)
+		}
+		var err error
+		if s.Suites, s.migration, err = old.suite(); err != nil {
+			return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes and "+
+				"threatNotes (%v); ask the operator to fix them", file, err)
+		}
 	}
 	if len(s.Suites) > 0 {
 		if err := redcheck.CheckSuites(s.Suites); err != nil {
@@ -229,43 +265,51 @@ func Lookup(ctx context.Context) (*Settings, error) {
 			return nil, refusal.New("the routes in %s: %v", file, err)
 		}
 	}
-	if err := checkNotes(ctx, s); err != nil {
-		return nil, err
-	}
 	return s, nil
 }
 
-// oneSuite is the "suites" key that holds the one test suite whose keys,
-// test, build, testFiles and rustTestFiles, the settings data hold at its
-// top level, as the settings held it before they held a list, with
-// rustTestFiles as the suite's inlineTestFiles; "" where they hold none of
-// those keys. The error is redcheck.CheckSuites' refusal of that suite, which
-// says what it lacks, or nil where it would load.
-func oneSuite(data []byte) (string, error) {
-	var keys map[string]json.RawMessage
-	if json.Unmarshal(data, &keys) != nil {
-		return "", nil
+// oldKeys are test, build, testFiles and rustTestFiles at the settings' top
+// level, which hold one suite in place of "suites"; rustTestFiles are that
+// suite's inlineTestFiles. Each is kept raw, so that a key present with an
+// empty or null value still counts as held.
+type oldKeys struct {
+	Test          json.RawMessage `json:"test"`
+	Build         json.RawMessage `json:"build"`
+	TestFiles     json.RawMessage `json:"testFiles"`
+	RustTestFiles json.RawMessage `json:"rustTestFiles"`
+}
+
+// FlagsSuite names the suite git red-check's suite flags make, which the
+// old keys load as, so red-check JSON from either matches the settings
+// agent-review reads.
+const FlagsSuite = "flags"
+
+func (k oldKeys) held() bool {
+	return k.Test != nil || k.Build != nil || k.TestFiles != nil || k.RustTestFiles != nil
+}
+
+// suite is the one suite the keys hold, and the "suites" key to paste in
+// their place, or an error where a key's value is not of its type.
+func (k oldKeys) suite() ([]redcheck.Suite, string, error) {
+	suite := redcheck.Suite{Name: FlagsSuite}
+	for _, key := range []struct {
+		raw  json.RawMessage
+		into any
+	}{{k.Test, &suite.Test}, {k.Build, &suite.Build}, {k.TestFiles, &suite.TestFiles}, {k.RustTestFiles, &suite.InlineTestFiles}} {
+		if key.raw == nil {
+			continue
+		}
+		if err := json.Unmarshal(key.raw, key.into); err != nil {
+			return nil, "", err
+		}
 	}
-	held := false
-	for _, k := range []string{"test", "build", "testFiles", "rustTestFiles"} {
-		_, ok := keys[k]
-		held = held || ok
-	}
-	if !held {
-		return "", nil
-	}
-	// A value of another type is left out: the operator rewrites it anyway.
-	suite := redcheck.Suite{Name: "NAME"}
-	_ = json.Unmarshal(keys["test"], &suite.Test)
-	_ = json.Unmarshal(keys["build"], &suite.Build)
-	_ = json.Unmarshal(keys["testFiles"], &suite.TestFiles)
-	_ = json.Unmarshal(keys["rustTestFiles"], &suite.InlineTestFiles)
+	suites := []redcheck.Suite{suite}
 	// Shell commands as written, not with &, < and > escaped.
 	var out strings.Builder
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode([]redcheck.Suite{suite})
-	return `"suites": ` + strings.TrimSuffix(out.String(), "\n"), redcheck.CheckSuites([]redcheck.Suite{suite})
+	_ = enc.Encode(suites)
+	return suites, `"suites": ` + strings.TrimSuffix(out.String(), "\n"), nil
 }
 
 // readSettings reads the settings file, opened without following a link,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -57,7 +58,11 @@ The suites come from "suites" in the clone's agent settings,
 .git/info/agents.json in its common git directory, which the operator
 writes, and never from the repository. --test, --test-files,
 --inline-test-files and --build make one suite, named flags, in their
-place, and need --test and test file globs both. Named checks come from
+place, and need --test and test file globs both. Settings that hold
+"test", "build", "testFiles" or "rustTestFiles" at their top level, in
+place of "suites", make that same suite, rustTestFiles as
+--inline-test-files, and git red-check prints the "suites" key to put in
+their place. Named checks come from
 "checks": [{"name":"lint","command":"make lint"}] in the same protected
 settings. Each runs once at resolved TIP in its own fresh checkout, even
 after another check fails. Suite flags do not override checks or bypass
@@ -105,10 +110,7 @@ type args struct {
 
 func main() {
 	a := parse(os.Args[1:])
-	if err := git.In(context.Background()).CheckConfig(""); err != nil {
-		os.Exit(cli.Report("git-red-check", nil, err, 0, os.Stdout, os.Stderr))
-	}
-	settings, err := repos.Lookup(context.Background())
+	settings, err := loadSettings(context.Background(), os.Stderr)
 	if err != nil {
 		os.Exit(cli.Report("git-red-check", nil, err, 0, os.Stdout, os.Stderr))
 	}
@@ -127,6 +129,25 @@ func main() {
 		printVerdicts(result, a.rev)
 	}
 	os.Exit(cli.Report("git-red-check", result, err, code, os.Stdout, os.Stderr))
+}
+
+// loadSettings checks the repository's config and loads the clone's
+// settings, saying on stderr what to put in place of the old single-suite
+// keys where the settings hold them, even when suite flags replace the
+// suites.
+func loadSettings(ctx context.Context, stderr io.Writer) (*repos.Settings, error) {
+	if err := git.In(ctx).CheckConfig(""); err != nil {
+		return nil, err
+	}
+	settings, err := repos.Lookup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if m := settings.Migration(); m != "" {
+		fmt.Fprintf(stderr, "git-red-check: %s holds test, build, testFiles or rustTestFiles in place of \"suites\"; "+
+			"ask the operator to replace them with %s\n", settings.File(), m)
+	}
+	return settings, nil
 }
 
 // parse reads the command line, exiting on -h or a usage error. Flags may
@@ -187,7 +208,7 @@ func (a args) suites(lookup func() (*repos.Settings, error)) ([]redcheck.Suite, 
 		return nil, refusal.New("--test and --test-files or --inline-test-files make one suite in place of the configured ones, " +
 			"so each needs the other; pass both, as `--test CMD --test-files GLOB`, or neither to run the configured suites")
 	}
-	return []redcheck.Suite{{Name: "flags", Test: a.test, Build: a.build, TestFiles: a.testFiles, InlineTestFiles: a.inlineFiles}}, nil
+	return []redcheck.Suite{{Name: repos.FlagsSuite, Test: a.test, Build: a.build, TestFiles: a.testFiles, InlineTestFiles: a.inlineFiles}}, nil
 }
 
 // printVerdicts says on stderr why each commit, or each suite of one,
