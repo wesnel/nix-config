@@ -74,5 +74,10 @@ func TestHelp(t *testing.T) {
 		if !strings.Contains(out, "\nOKIND: ") || strings.Contains(out, "\nQKIND: ") {
 			t.Fatalf("open's help lacks OKIND or holds QKIND:\n%s", out)
 		}
+		// edit's --kind takes a question's kind, not an event's.
+		_, out, _ = agentPlan(ctx, t, "", "edit", "--help")
+		if !strings.Contains(out, "\nQKIND: ") || strings.Contains(out, "\nKIND: ") {
+			t.Fatalf("edit's help lacks QKIND or holds KIND:\n%s", out)
+		}
 	})
 }

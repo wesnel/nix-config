@@ -66,7 +66,7 @@ func recordOpened(ctx context.Context, branch, url string) {
 			fmt.Fprintf(os.Stderr, "agent-pr: plans naming %s are not linked to %s: %v\n", url, p.File(), err)
 		}
 	}
-	if _, err := p.Record(part, plans.Event{Kind: "pushed", Branch: branch, Summary: "opened " + url}, now); err != nil {
+	if _, err := p.Record(part, plans.OpenedPullRequest(branch, url), now); err != nil {
 		fmt.Fprintf(os.Stderr, "agent-pr: the push that opened %s is not logged in %s: %v\n", url, p.File(), err)
 	}
 }

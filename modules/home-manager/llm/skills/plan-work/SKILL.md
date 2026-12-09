@@ -314,7 +314,15 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   it never settles a newer command. A sandbox cannot name a hand-back.
 - `agent-plan audit --json` reads every host's local plans without syncing
   or writing. Its diagnostics separate supported legacy form, invalid
-  historical reference summaries, real drift and unreadable plans. Exit 0
+  historical reference summaries, real drift and unreadable plans. Of
+  this host's plans it also warns on a working or planning plan once
+  every branch has its own pull request or hand-back and all are merged
+  (`finished-open`), and on a question with no kind whose title starts
+  "Retro:" or "Add a review check", the retro skill's titles, in a plan
+  not carried on (`unmarked-retro`), each with the command that settles
+  it; a retro proposal titled otherwise is not caught. A plan with
+  a branch it cannot judge (no clone, no branch, a git failure) is
+  `merge-undetermined`, which names why and carries no command. Exit 0
   means the scan completed, including findings; an enumeration failure
   exits nonzero. Inspect drift with `agent-plan status PLAN`; a current
   property assignment belongs through `set`. Report historical findings

@@ -125,9 +125,10 @@ existing proposal first; refer to its ID instead of filing the same issue
 again at hand-back or on a repeated occurrence.
 
 Write each new proposal into the plan with `agent-plan ask --kind retro`
-as it occurs; in a full retro, start with the most costly issue. Put the
-exact change (file and wording, command behaviour, or rule with examples)
-in the recommendation. In the context record the attempted task, observed
+as it occurs; a proposal asked without it is marked with `agent-plan edit
+PLAN QID --kind retro`, which `agent-plan audit` names. In a full retro,
+start with the most costly issue. Put the exact change (file and wording,
+command behaviour, or rule with examples) in the recommendation. In the context record the attempted task, observed
 friction and its evidence (log event, transcript line or finding), its
 class, and what the change would prevent or save. Keep observed facts
 separate from a suspected cause; when the cause is uncertain, recommend

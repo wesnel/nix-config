@@ -269,17 +269,24 @@ func (p Plan) namedIDs() ([]string, error) {
 // nil leaves it as it is, and an empty Text removes the text.
 type EditOptions struct {
 	Title, Text *string
+	// Kind, alone, marks a question that has no KIND with it; only retro
+	// may be given afterwards.
+	Kind string
 }
 
 // EditEntry changes the title or text of step, part or follow-up id in
 // place, keeping its keyword, priority, tags, planning line, drawers and
-// the headings under it, and logs it as planned.
+// the headings under it, or with Kind gives question id that KIND, and
+// logs it as planned.
 func (p Plan) EditEntry(id string, o EditOptions, now time.Time) (Recorded, error) {
 	if err := p.checkOwn(); err != nil {
 		return Recorded{}, err
 	}
 	if err := p.checkOpen(); err != nil {
 		return Recorded{}, err
+	}
+	if o.Kind != "" {
+		return p.markQuestion(id, o, now)
 	}
 	switch {
 	case questionID.MatchString(id):
@@ -325,6 +332,48 @@ func (p Plan) EditEntry(id string, o EditOptions, now time.Time) (Recorded, erro
 			summary = "text edited"
 		}
 		e, err := l.log(Event{Kind: "planned", Item: id, Summary: summary}, now)
+		r = Recorded{ID: id, File: it.File, Event: e}
+		return err
+	})
+	return r, err
+}
+
+// markQuestion gives question id, open or settled, the KIND o.Kind, which
+// must be retro: a brag item is asked as one, since its answer is the
+// operator's approval.
+func (p Plan) markQuestion(id string, o EditOptions, now time.Time) (Recorded, error) {
+	switch {
+	case o.Title != nil || o.Text != nil:
+		return Recorded{}, refusal.New("--kind marks a question and changes nothing else. Pass `--kind %s` without --title or --text", o.Kind)
+	case !questionID.MatchString(id):
+		return Recorded{}, refusal.New("%q is not a question, and only a question has a kind. Pass a question's ID that `agent-plan questions %s --all` lists", id, p.file(""))
+	case o.Kind != "retro":
+		return Recorded{}, refusal.New("only a retro is marked after it is asked. Pass `--kind retro`, or ask a brag item with `agent-plan ask --kind brag`")
+	}
+	var r Recorded
+	err := p.withLock(func(l *lockedPlan) error {
+		items, err := p.items()
+		if err != nil {
+			return err
+		}
+		it, ok := items[id]
+		switch {
+		case !ok:
+			return refusal.New("%q is not an item of %s. Use an ID `agent-plan questions %s --all` lists", id, p.Name, p.file(""))
+		case it.Props["KIND"] != "":
+			return refusal.New("%s is already of kind %s. Leave it as it is, or report it for the operator", id, it.Props["KIND"])
+		}
+		err = l.edit(it.File, func(lines []string) ([]string, error) {
+			at := headingWithID(lines, id)
+			if at < 0 {
+				return nil, fmt.Errorf("%s is no longer in %s", id, it.File)
+			}
+			return setProperty(lines, at, "KIND", o.Kind), nil
+		})
+		if err != nil {
+			return err
+		}
+		e, err := l.log(Event{Kind: "planned", Item: id, Summary: "kind set to " + o.Kind}, now)
 		r = Recorded{ID: id, File: it.File, Event: e}
 		return err
 	})

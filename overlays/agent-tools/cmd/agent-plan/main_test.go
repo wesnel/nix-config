@@ -689,6 +689,25 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("edit marks a retro", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := withQuestions(t)
+		for _, args := range [][]string{
+			{"edit", plan, "Q1", "--kind", "brag"},
+			{"edit", plan, "Q1", "--kind", "retro", "--title", "x"},
+		} {
+			if code, _, errs := agentPlan(ctx, t, "", args...); code == 0 {
+				t.Errorf("%v: exit 0 %s", args, errs)
+			}
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "edit", plan, "Q1", "--kind", "retro"); code != 0 || !strings.Contains(out, `"id": "Q1"`) {
+			t.Fatalf("edit --kind: %d %s %s", code, out, errs)
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "questions", plan); code != 0 || !strings.Contains(out, " retro") {
+			t.Errorf("questions after marking: %d %s %s", code, out, errs)
+		}
+	})
+
 	// decide --drop --text-file drops each "PLAN QID REASON" line of the
 	// file, and takes no PLAN, QID or --answer of its own.
 	t.Run("decide drop from a file", func(t *testing.T) {
@@ -696,7 +715,9 @@ func TestCommands(t *testing.T) {
 		ctx, plan := withQuestions(t)
 		name := strings.TrimSuffix(filepath.Base(plan), ".org")
 		file := filepath.Join(t.TempDir(), "drop.txt")
-		os.WriteFile(file, []byte(name+" Q1 stale since the merge\n"+plan+" Q2 moot\n"), 0o644)
+		if err := os.WriteFile(file, []byte(name+" Q1 stale since the merge\n"+plan+" Q2 moot\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		for _, args := range [][]string{
 			{"decide", "--text-file", file},
 			{"decide", "--drop=false", "--text-file", file},

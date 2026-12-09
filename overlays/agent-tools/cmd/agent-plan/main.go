@@ -105,6 +105,17 @@ have (see status) is refused and writes nothing.
   audit [--json]     read all hosts' local plans without syncing or writing.
                      Typed diagnostics distinguish informational legacy form,
                      invalid historical references, drift and unreadable plans.
+                     Of this host's plans it also warns on a working or
+                     planning plan each of whose branches has a pull
+                     request or hand-back of its own and is in origin/HEAD
+                     of a clone its WORKTREES name that has the branch
+                     (finished-open, with the set that settles it; or
+                     merge-undetermined, naming why and with no command,
+                     when for any branch no such clone is found or git
+                     fails), and on a question titled "Retro:" or "Add
+                     a review check" with no KIND in a plan not carried
+                     (unmarked-retro), with the edit --kind retro that
+                     marks it.
                      Exit 0 means the scan completed, including any findings;
                      an enumeration failure exits nonzero. Inspect drift with
                      status PLAN; preserve historical events as recorded
@@ -278,6 +289,10 @@ have (see status) is refused and writes nothing.
                      follow-up ID in place, keeping its keyword, tags,
                      drawers and the headings under it; an empty --text
                      removes the text. Log it as planned
+  edit PLAN QID --kind retro
+                     mark question QID, open or settled, that has no QKIND
+                     as a retro proposal, as ask --kind retro would have;
+                     log it as planned
   after PLAN ID ID... | after PLAN ID --clear
                      set the AFTER of step, part or question ID to the IDs
                      it waits for, or with --clear none; log it as planned
@@ -870,7 +885,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "waiting":
 		return runWaiting(*asJSON, stdout, report, wantPlan)
 	case "audit":
-		return runAudit(*asJSON, c, positional, stdout, stderr, report)
+		return runAudit(ctx, *asJSON, c, positional, stdout, stderr, report)
 	case "acknowledge":
 		return runAcknowledge(*evidence, c, positional, stderr, report)
 	case "find":
@@ -903,7 +918,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runStep(command, plans.EntryOptions{Section: "Steps", Part: *part, Title: *title, Text: *text, After: after,
 			Repo: lastValue(repos), Branch: branch, Worktree: worktree}, len(repos), len(repos)+len(branches)+len(trees), stderr, wantPlan, reportLinking)
 	case "edit":
-		return runEdit(title, text, c, positional, given, stderr, report, reportLinking)
+		return runEdit(title, text, *kind, c, positional, given, stderr, report, reportLinking)
 	case "after":
 		return runAfter(*unset, c, positional, stderr, report)
 	case "section":
@@ -1082,12 +1097,12 @@ func runResolveCommit(revision string, repos multi, c plans.Config, positional [
 	return report(c.ResolveCommit(lastValue(repos), revision))
 }
 
-func runAudit(asJSON bool, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+func runAudit(ctx context.Context, asJSON bool, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
 		fmt.Fprintln(stderr, "agent-plan audit: scans all plans; takes only --json")
 		return 2
 	}
-	result, err := c.Audit()
+	result, err := c.Audit(ctx)
 	if err != nil || asJSON {
 		return report(result, err)
 	}
@@ -1390,16 +1405,16 @@ func runStep(command string, o plans.EntryOptions, repoCount, locationCount int,
 	return reportLinking(p)(p.AddEntry(o, time.Now()))
 }
 
-func runEdit(title *string, text *string, c plans.Config, positional []string, given map[string]bool, stderr io.Writer, report func(any, error) int, reportLinking func(plans.Plan) func(any, error) int) int {
+func runEdit(title *string, text *string, kind string, c plans.Config, positional []string, given map[string]bool, stderr io.Writer, report func(any, error) int, reportLinking func(plans.Plan) func(any, error) int) int {
 	if len(positional) != 2 {
-		fmt.Fprint(stderr, "agent-plan edit: takes PLAN ID [--title T] [--text TEXT]\n")
+		fmt.Fprint(stderr, "agent-plan edit: takes PLAN ID [--title T] [--text TEXT], or PLAN QID --kind retro\n")
 		return 2
 	}
 	p, err := c.Open(positional[0])
 	if err != nil {
 		return report(nil, err)
 	}
-	var o plans.EditOptions
+	o := plans.EditOptions{Kind: kind}
 	if given["title"] {
 		o.Title = title
 	}
