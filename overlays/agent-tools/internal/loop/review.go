@@ -339,6 +339,17 @@ func checkRequestCI(number int, ci *CI, accepted map[string]bool) error {
 			"review. If a failure is shown not to be this PR's, waiving it is the operator's call: put the evidence in "+
 			"the report, with `agent-pr request --accept-failure NAME %d` for them to run", number, strings.Join(own, ", "), number)
 	}
+	var cancelled []string
+	for _, c := range ci.Cancelled {
+		if !accepted[c.Name] {
+			cancelled = append(cancelled, c.Name)
+		}
+	}
+	if len(cancelled) > 0 {
+		return refuse("CI on #%d did not finish: the latest run of %s was cancelled. Rerunning it is the operator's "+
+			"call: name the check in the report, with `agent-pr request --accept-failure NAME %d` for them to run "+
+			"if they ask for review without it", number, strings.Join(cancelled, ", "), number)
+	}
 	return nil
 }
 
