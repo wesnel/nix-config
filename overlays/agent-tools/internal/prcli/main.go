@@ -49,7 +49,8 @@ review record and push refuses: the operator reads the fixups and drafts,
 pushes with git sign-pass --push and posts with agent-pr post. request and
 reply refuse outside a bots-mode loop, and draft outside a people-mode one;
 reply --from runs outside one only on the operator's terminal, showing each
-reply and posting it once the operator answers y.
+reply and posting it once the operator answers y, on a person's thread as
+well as a bot's.
 
 Each push, reply, resolve and wait ci's result is logged in the plan of the
 session that runs it: the plan naming the harness's session or this
@@ -124,8 +125,10 @@ printed on stderr and fails nothing.
 reply and resolve take only a thread whose every comment is a configured
 bot's (its login pattern, on an account GitHub types Bot) or the
 authenticated user's, on an open PR by the authenticated user in this
-repository; a thread read in part is refused. A person's thread is answered
-with draft in a people-mode loop, and posted by the operator.
+repository; a thread read in part is refused. reply --from on the
+operator's terminal also takes a person's thread. Otherwise a person's
+thread is answered with draft in a people-mode loop, and posted by the
+operator.
 
 post reads each draft of the PR's review record once, prints it to
 /dev/tty, and posts exactly those bytes when the operator answers y there;

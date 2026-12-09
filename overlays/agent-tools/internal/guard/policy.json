@@ -295,7 +295,7 @@
     "allow": ["agent-pr draft PRRT_kwDOx --body-file d.md --outcome fix", "grep -n 'agent-pr post' SKILL.md"]
   },
   {
-    "why": "Outside a bots-mode loop, posting replies to bot threads is the operator's, each confirmed on their terminal; an agent's harness may give it a terminal of its own. The examples run with PR_LOOP_MODE empty; in a bots-mode loop the guard allows reply (testReplyInLoop).",
+    "why": "Outside a bots-mode loop, posting replies to review threads is the operator's, each confirmed on their terminal; an agent's harness may give it a terminal of its own. The examples run with PR_LOOP_MODE empty; in a bots-mode loop the guard allows reply (testReplyInLoop).",
     "scope": "baseline",
     "deny": ["agent-pr reply --from r.md --round 1", "cd r && agent-pr reply --from - --round 2", "agent-pr reply PRRT_kwDOx --body-file r.md"],
     "allow": ["agent-pr threads 12", "grep -n 'agent-pr reply' SKILL.md"]

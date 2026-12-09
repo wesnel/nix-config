@@ -137,6 +137,28 @@ func TestReplyAll(t *testing.T) {
 		}
 	})
 
+	// On the operator's terminal each reply is the operator's own, so a
+	// person's thread is answered too; a PR not the operator's is not.
+	t.Run("a person's thread, on the operator's terminal", func(t *testing.T) {
+		t.Parallel()
+		f := fakeRepo(t)
+		ctx := f.ctx
+		useTTY(&ctx, "y\n")
+		results, err := ReplyAll(ctx, []PlannedReply{{Thread: "human1", Outcome: "rebut", Body: "It is checked above."}}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 1 || results[0] != (ReplyResult{Thread: "human1", PR: 1, URL: "https://x/human1"}) ||
+			f.replies["human1"] != "It is checked above." {
+			t.Errorf("results %+v, posted %v", results, f.replies)
+		}
+		ctx = f.ctx
+		useTTY(&ctx, "y\n")
+		if _, err := ReplyAll(ctx, []PlannedReply{{Thread: "theirs", Outcome: "fix", Body: "b"}}, 1); !refused(err) || f.replies["theirs"] != "" {
+			t.Errorf("replied on a PR not the operator's: %v, %v", err, f.replies)
+		}
+	})
+
 	t.Run("a round below 1", func(t *testing.T) {
 		f := fakeRepo(t)
 		if _, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 0); !refused(err) || len(f.replies) != 0 {

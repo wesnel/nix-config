@@ -439,9 +439,10 @@ outcome goes against its plan item ID and in the hand-back.
   `=== thread THREAD OUTCOME` line, or `=== thread THREAD OUTCOME resolve`
   where the outcome resolves, OUTCOME as Triage names it, then the reply.
   `agent-pr reply --from FILE --round N`, N the bot review round the
-  replies answer, posts them and logs each thread as `finding-settled`;
-  it takes only threads whose every comment is a configured bot's or the
-  operator's. In a bots-mode loop (`review-loop --bots`), run it once the
+  replies answer, posts them and logs each thread as `finding-settled`.
+  In a bots-mode loop it takes only threads whose every comment is a
+  configured bot's or the operator's; on the operator's terminal it takes
+  a person's thread too. In a bots-mode loop (`review-loop --bots`), run it once the
   fixes are pushed. Outside one, it posts only from the operator's
   terminal, confirming each reply: put the file in the worktree and hand
   the operator that command, run in the worktree.
@@ -473,5 +474,7 @@ outcome goes against its plan item ID and in the hand-back.
   --outcome OUTCOME`, and commit the fixups. Push nothing and post
   nothing: the operator reads the fixups and drafts, pushes with `git
   sign-pass --push`, and posts with `agent-pr post` from a terminal.
-  Outside people mode, a person's thread goes in the hand-back with its
-  proposed answer.
+  Outside people mode, write its reply in a reply file as for a bot's
+  thread, for the operator to post from their terminal. In a bots-mode
+  loop, which posts to bot threads alone, keep that reply in a file of its
+  own and name it in the hand-back.

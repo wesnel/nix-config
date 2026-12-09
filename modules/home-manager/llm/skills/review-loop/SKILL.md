@@ -131,9 +131,13 @@ next one starts at step 1.
    in a later round. Decide each bot thread's outcome, and each finding
    in a body, as the `review-change` skill's Triage says, against the code.
    A body finding has no thread to reply in or resolve: a fix is a fixup
-   like any other, and its outcome goes in the hand-back. A thread a person
-   commented in goes in the hand-back with its proposed answer: in bots
-   mode the loop answers bots alone.
+   like any other, and its outcome goes in the hand-back. In bots mode the
+   loop answers bots alone: write the reply to a thread a person commented
+   in to a reply file of its own, and hand the operator two plain lines
+   for their own terminal, neither a `!` line nor joined to another
+   command: `cd WORKTREE`, the PR's worktree, then
+   `agent-pr reply --from FILE --round N`, FILE that reply file's absolute
+   path and N this round's number.
 5. **Fix.** One fixup per review item or CI failure, in the PR's worktree,
    with the relevant tests and linters run, and a drafted reply per thread
    in the format `agent-pr reply --from` reads. A reply is read by people

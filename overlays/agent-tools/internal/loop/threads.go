@@ -242,11 +242,14 @@ func prFile(ctx context.Context, repo *Repo, number int) (string, error) {
 	return record.PRFile(env.From(ctx), owner, name, number)
 }
 
-// threadPolicy decides which review threads may be answered: only those on
-// an open PR by the authenticated user in this repository whose every
-// comment is a configured bot's or the user's. A person's thread is the
-// operator's to answer, through a people-mode loop's drafts and
-// `agent-pr post`.
+// threadPolicy decides which review threads may be answered. Its read
+// allows any thread on an open PR by the authenticated user in this
+// repository, a person's included: it serves the routes the operator
+// confirms on their terminal, `agent-pr post` and `agent-pr reply --from`.
+// Its check allows, of those, only threads whose every comment is a
+// configured bot's or the user's: it serves the routes an agent takes,
+// Resolve, and Reply and `agent-pr reply --from` with no terminal, which
+// run only in a bots-mode loop.
 type threadPolicy struct {
 	repo    *Repo
 	bots    []*Bot
@@ -328,7 +331,8 @@ func (p *threadPolicy) check(ctx context.Context, id string) (*threadCheck, erro
 		if c.Author != p.repo.Viewer && !isBot(p.bots, c) {
 			return nil, refuse("%s on #%d has a comment by %s, who is neither a configured review bot nor %s, and a person's "+
 				"thread is the operator's to answer; in a people-mode loop draft the answer with `agent-pr draft`, and "+
-				"otherwise put it in the report", id, thread.pr, c.Author, p.repo.Viewer)
+				"otherwise put it in a reply file for the operator to post with `agent-pr reply --from` from their own terminal",
+				id, thread.pr, c.Author, p.repo.Viewer)
 		}
 	}
 	return thread, nil

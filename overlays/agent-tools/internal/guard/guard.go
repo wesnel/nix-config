@@ -1209,14 +1209,14 @@ const mergeByOperator = "Merging is the operator's, confirmed on their terminal,
 // replyByOperator is why no agent runs `agent-pr reply` outside a bots-mode
 // loop, where reply posts only once someone answers on a terminal, and a
 // harness can give an agent a terminal of its own.
-const replyByOperator = "Outside a bots-mode review loop, posting replies to bot threads is the operator's, each confirmed on their terminal. " +
+const replyByOperator = "Outside a bots-mode review loop, posting replies to review threads is the operator's, each confirmed on their terminal. " +
 	"Put the reply file in the worktree, and say in the report that it waits for `agent-pr reply --from FILE --round N` there."
 
 const readyByOperator = "Marking pull requests ready notifies reviewers and is the operator's decision. " +
 	"Hand the operator `agent-pr ready PR` after inspecting `agent-pr merge-preview PR`."
 
 // checkPrLoop keeps the decisions that are the operator's: posting to
-// people's threads, posting to bot threads outside a bots-mode loop,
+// people's drafts, posting replies outside a bots-mode loop,
 // merging, and accepting a CI failure as not the PR's. The loop's mode is
 // the guard's own PR_LOOP_MODE, which review-loop sets for the session
 // and its hooks.

@@ -107,9 +107,10 @@ type ReplyResult struct {
 // thread is checked before anything is posted, so one bad section leaves
 // nothing half done.
 //
-// It runs in a bots-mode loop, or outside one on the operator's terminal,
-// where it shows each reply and posts it only once the operator answers y,
-// as Post does; an agent, which cannot open /dev/tty, is refused there.
+// It runs in a bots-mode loop, on bot threads alone, or outside one on the
+// operator's terminal, where it shows each reply and posts it only once the
+// operator answers y, as Post does, on a person's thread too; an agent,
+// which cannot open /dev/tty, is refused there.
 func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResult, error) {
 	if round < 1 {
 		return nil, refuse("pass the review round these replies answer as `--round N`, counting from 1")
@@ -133,7 +134,11 @@ func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResul
 	if err != nil {
 		return nil, err
 	}
-	checks, err := policy.checkAll(ctx, plan)
+	vet := policy.check
+	if tty != nil {
+		vet = policy.read
+	}
+	checks, err := checkAll(ctx, plan, vet)
 	if err != nil {
 		return nil, err
 	}
@@ -195,12 +200,14 @@ func confirmReply(tty io.Writer, answers *bufio.Reader, r PlannedReply, check *t
 	return strings.TrimSpace(answer) == "y", nil
 }
 
-func (policy *threadPolicy) checkAll(ctx context.Context, plan []PlannedReply) ([]*threadCheck, error) {
+// checkAll vets each planned reply's thread, refusing the whole plan if any
+// fails.
+func checkAll(ctx context.Context, plan []PlannedReply, vet func(context.Context, string) (*threadCheck, error)) ([]*threadCheck, error) {
 	checks := make([]*threadCheck, len(plan))
 	var problems []string
 	allRefused := true
 	for i, r := range plan {
-		check, err := policy.check(ctx, r.Thread)
+		check, err := vet(ctx, r.Thread)
 		if err != nil {
 			var refusal Refusal
 			allRefused = allRefused && errors.As(err, &refusal)
