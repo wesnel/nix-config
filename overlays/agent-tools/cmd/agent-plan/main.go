@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,8 +193,9 @@ have (see status) is refused and writes nothing.
                      and open follow-ups, its parts'
                      included; --kind keeps one kind, --since those asked,
                      discovered or handed back since then (a step's time is
-                     its first event); --plan, --workstream (a title, slug or name)
-                     and --repo (owner/name, or the name) each keep the plans
+                     its first event); --plan, --workstream (a title, slug
+                     or name) and --repo (owner/name, or the name) each keep
+                     the plans
                      any of their values names, and a PLAN or W naming none
                      is refused. A plan that cannot be read is named
                      on stderr, and the exit is 1, after the rest
@@ -474,6 +477,7 @@ have (see status) is refused and writes nothing.
 
 find, status, new and workstream first take the other hosts' plans, quietly,
 if they can.
+
 Values are single lines but --text and --context, which may span lines as
 section says; list values hold no whitespace. --text-file FILE gives --text,
 or ask's and followup's --context, the text of FILE, a regular file in the
@@ -533,6 +537,11 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
+	if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+		// Here, not in parse, for the commands below that take no flags.
+		fmt.Fprint(stdout, commandUsage(args[0]))
+		return 0
+	}
 	if args[0] == "quota-stop" {
 		// Before plans.Load: it runs before every tool call.
 		return quotaStop(e, args[1:], stdin, stdout, stderr)
@@ -569,12 +578,81 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return run(ctx, args[0], args[1:], stdin, stdout, stderr)
 }
 
+// commandUsage is command's entries of usage, each a line indented by two
+// spaces that starts with command and the lines indented further under it,
+// then the notes after the last entry that apply: a paragraph naming
+// command or, where the entries take --text or --context, --text, and each
+// list line such as "OKIND: ..." whose name the entries hold. A command
+// with no entry gets all of usage. command may name a subcommand, as
+// "workstream list" does: its entries are that subcommand's, and the notes
+// those naming the command.
+func commandUsage(command string) string {
+	lines := strings.Split(usage, "\n")
+	entry := regexp.MustCompile(`^  ` + regexp.QuoteMeta(command) + `( |$)`)
+	var picked []string
+	in, last := false, 0
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "   "):
+			last = i
+		case strings.HasPrefix(line, "  "):
+			in, last = entry.MatchString(line), i
+		default:
+			in = false
+		}
+		if in {
+			picked = append(picked, line)
+		}
+	}
+	if len(picked) == 0 {
+		return usage
+	}
+	entries := strings.Join(picked, "\n")
+	names := regexp.MustCompile(`\b[A-Z]+\b`).FindAllString(entries, -1)
+	takesText := strings.Contains(entries, "--text") || strings.Contains(entries, "--context")
+	named := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.Fields(command)[0]) + `\b`)
+	list := regexp.MustCompile(`^([A-Z]+): `)
+	out := []string{entries}
+	var paragraph, lists []string
+	flush := func() {
+		text := strings.Join(paragraph, "\n")
+		if text != "" && (named.MatchString(text) || takesText && strings.Contains(text, "--text")) {
+			out = append(out, "", text)
+		}
+		paragraph = nil
+	}
+	for _, line := range lines[last+1:] {
+		m := list.FindStringSubmatch(line)
+		switch {
+		case line == "":
+			flush()
+		case m == nil:
+			paragraph = append(paragraph, line)
+		default:
+			flush()
+			if slices.Contains(names, m[1]) {
+				lists = append(lists, line)
+			}
+		}
+	}
+	flush()
+	if len(lists) > 0 {
+		out = append(append(out, ""), lists...)
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
 // parse parses flags wherever they fall among the positional arguments,
-// which it returns.
-func parse(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]string, int, bool) {
+// which it returns, printing command's usage for --help or a bad flag:
+// workstream's subcommand's alone, where its first positional argument
+// names one.
+func parse(command string, flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]string, int, bool) {
+	if sub := firstPositional(flags, args); command == "workstream" && (sub == "new" || sub == "list") {
+		command += " " + sub
+	}
 	var positional []string
 	for {
-		if code, ok := cli.Parse(flags, args, usage, stdout, stderr); !ok {
+		if code, ok := cli.Parse(flags, args, commandUsage(command), stdout, stderr); !ok {
 			return nil, code, false
 		}
 		rest := flags.Args()
@@ -583,6 +661,32 @@ func parse(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]stri
 		}
 		positional, args = append(positional, rest[0]), rest[1:]
 	}
+}
+
+// firstPositional is the first of args that is neither a flag of flags
+// nor the value a flag before it takes, or "".
+func firstPositional(flags *flag.FlagSet, args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return arg
+		}
+		name := strings.TrimLeft(arg, "-")
+		f := flags.Lookup(name)
+		if strings.Contains(name, "=") || f == nil {
+			continue
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+			i++
+		}
+	}
+	return ""
 }
 
 // checkout is the top level and branch of the worktree the directory of
@@ -683,7 +787,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	flags.Var(&branches, "branch", "")
 	flags.Var(&trees, "worktree", "")
 	flags.Var(&sessions, "session", "")
-	positional, code, ok := parse(flags, args, stdout, stderr)
+	positional, code, ok := parse(command, flags, args, stdout, stderr)
 	if !ok {
 		return code
 	}
@@ -890,7 +994,7 @@ func runWorkstream(ctx context.Context, title string, summary string, asJSON boo
 
 func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, commandUsage("new"))
 		return 2
 	}
 
@@ -1327,7 +1431,7 @@ func runInit(ctx context.Context, c plans.Config, stderr io.Writer, report func(
 
 func runSync(ctx context.Context, pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, commandUsage("sync"))
 		return 2
 	}
 	return report(c.Sync(ctx, plans.SyncOptions{PullOnly: pull, Settle: settle}))
