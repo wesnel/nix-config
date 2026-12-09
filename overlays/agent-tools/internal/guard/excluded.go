@@ -102,15 +102,23 @@ const plainGh = "`gh` runs in the sandbox, which hides its login, so it cannot r
 	"and repositories, and says which when it refuses one. Make changes on GitHub with `agent-pr`, or put them in " +
 	"your report for the operator."
 
-// checkPlainGh refuses a Claude Code command line that runs one of gh's
-// reads (ghReadOnly), where the sandbox excludes gh-read. It runs after
+// ghReadRuns is what gh-read runs: the case at the top of mkGhRead in
+// modules/home-manager/claude/default.nix. Change the two together; a
+// read only one names is sent to a gh-read that refuses it, or left to
+// fail in the sandbox while gh-read could run it.
+var ghReadRuns = map[string]bool{"pr view": true, "pr list": true, "pr diff": true, "pr checks": true,
+	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true}
+
+// checkPlainGh refuses a Claude Code command line that runs one of the
+// reads gh-read runs (ghReadRuns), where the sandbox excludes gh-read.
+// Any other gh read is left to fail, or not, as it would. It runs after
 // the other rules, so a gh write meets its own refusal first.
 func checkPlainGh(ctx context.Context, text string) string {
 	if !slices.ContainsFunc(excludedPatterns(ctx), func(p []string) bool { return slices.Equal(p, []string{"gh-read"}) }) {
 		return ""
 	}
 	gh := firstCall(ctx, text, 0, func(c call) []string {
-		if len(c.words) < 3 || c.expands[0] || base(c.words[0]) != "gh" || !ghReadOnly[c.words[1]+" "+c.words[2]] {
+		if len(c.words) < 3 || c.expands[0] || base(c.words[0]) != "gh" || !ghReadRuns[c.words[1]+" "+c.words[2]] {
 			return nil
 		}
 		return c.words[:1]
