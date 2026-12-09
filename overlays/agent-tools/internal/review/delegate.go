@@ -571,7 +571,11 @@ func reportUnavailable(s *source, t, goal string, run *typeRun, stderr io.Writer
 		return
 	}
 	reader := "a sub-agent that only reads"
-	if agent := reviewerTypes[t].agent; agent != "" {
+	if agent := reviewerTypes[t].agent; generalReviewer(s.env) == "claude" {
+		// A Codex agent runs in its parent's sandbox whatever its role
+		// sets, so no Codex role holds a reviewer to reading.
+		reader = "a default `spawn_agent` whose task says it only reads,"
+	} else if agent != "" {
 		reader = "a new `" + agent + "` sub-agent"
 	}
 	fmt.Fprintf(stderr, "%s: the %s review could not run here: %s. Instead start %s on what `agent-review --print-prompt "+

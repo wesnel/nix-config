@@ -108,9 +108,12 @@ with lib; let
 
   # The role agents Claude Code starts (llm.agentFiles), as Codex roles:
   # ~/.codex/agents/NAME.toml, which spawn_agent's agent_type names. Codex
-  # takes a role's prompt and effort but no tools or hooks of its own, so a
-  # reviewer's role does not keep it to reading. Codex preloads no skills,
-  # so the prompt names those its agent file lists.
+  # takes a role's prompt and effort but no tools or hooks of its own, and a
+  # spawned agent runs in its parent's sandbox whatever sandbox_mode its
+  # role sets, so no role can hold an agent to reading. The reviewers, whose
+  # agent files set `tools`, are left out: Codex sessions run them headless
+  # through agent-review's Claude (`agent-review --reviewer TYPE`). Codex
+  # preloads no skills, so the prompt names those its agent file lists.
   roles = mapAttrs' (name: a:
     nameValuePair ".codex/agents/${name}.toml" {
       source = (pkgs.formats.toml {}).generate "codex-role-${name}.toml" ({
@@ -121,7 +124,7 @@ with lib; let
             + a.prompt;
         }
         // optionalAttrs (a.field "effort" != null) {model_reasoning_effort = a.field "effort";});
-    }) (llm.agentFiles pkgs (getExe' config.wgn.home.llm.agentTools "agent-ops"));
+    }) (filterAttrs (_: a: a.field "tools" == null) (llm.agentFiles pkgs (getExe' config.wgn.home.llm.agentTools "agent-ops")));
 
   plans = config.wgn.home.llm.plans;
   sandboxLists = config.wgn.home.llm.sandbox;

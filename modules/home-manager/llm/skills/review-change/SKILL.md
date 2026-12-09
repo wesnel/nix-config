@@ -221,9 +221,9 @@ cost more, and whether each budget's command runs the changed path; it
 measures nothing, so its findings say what a run would show. Each runs
 headless as its route's own agent type, `ROUTE-reviewer`
 (`security-reviewer`, `compat-reviewer`, `upgrade-reviewer`,
-`perf-reviewer`); where agent-review cannot run it (exit 4),
-`agent-review --print-prompt --reviewer ROUTE` with the same files prints
-the prompt for a new sub-agent of that type, which stderr names. Settle
+`perf-reviewer`); where agent-review cannot run it (exit 4), run the
+prompt `agent-review --print-prompt --reviewer ROUTE` prints with the
+same files as Harness choice says for `notRun`. Settle
 each finding as Triage says. Verify fixes under the same selection and
 allowance as Fresh review loop.
 
@@ -295,9 +295,11 @@ in pr-review.
   `agent-review availability --clear claude` (or `codex`).
 - Each review in `notRun` (exit 4): run `agent-review --print-prompt
   --reviewer TYPE` with the same plan, range and files, including
-  `--red-check FILE` for configured checks, and give what it
-  prints to a new read-only sub-agent of the agent type stderr names, with
-  none of your own reasoning; for `agent-review ask`, add `--print-prompt`
+  `--red-check FILE` for configured checks, and give what it prints, with
+  none of your own reasoning, to the sub-agent stderr names: in Claude
+  Code a new one of the reviewer agent type it names; in Codex, whose
+  roles cannot hold a reviewer to reading, a default `spawn_agent` whose
+  task says it only reads. For `agent-review ask`, add `--print-prompt`
   to the same command. A diagram's prompt holds a drawing task and a
   critique task, each for a sub-agent of its own. Name each such review,
   and the harness it ran in, in the hand-back.
