@@ -268,10 +268,13 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
 - For a step completed by a commit, run `log --revision REF` in its
   worktree. It resolves the full commit ID, the commit's identity in any
   repository, and derives the subject; `--kind done` and `verified` take
-  it. Its `REPOSITORY` is only a label, which matching ignores: origin's
-  GitHub owner/name, else `local/` and the base name of the repository's
-  main checkout, the same from each of its worktrees, each character an
-  owner/name does not take replaced by `-`. A supplied `--commit` must match that subject. The commit
+  it. Its `REPOSITORY` is a label: origin's GitHub owner/name, else
+  `local/` and the base name of the repository's main checkout, the same
+  from each of its worktrees, each character an owner/name does not take
+  replaced by `-`. Matching a commit by its revision ignores the label;
+  `status` compares it when a linked plan's done event names a fixup's
+  target, where two different labels do not match and an empty one
+  matches any. A supplied `--commit` must match that subject. The commit
   hook records the same exact identity for the plan or part.
   `--commit SUBJECT` alone is a subject-only record, useful for existing
   logs but not exact navigation.
@@ -339,7 +342,10 @@ verified, abandoned nor carried), those done but not `verified`, those
 carried, the parts ready to start, the steps ready now, what still
 waits on an `:AFTER:` item, keyword, property and structure drift, steps
 started with nothing logged for a day, and commits no `done` event names
-(a `fixup!`, `amend!` or `squash!` commit counts as the one it names). Log
+(a `fixup!`, `amend!` or `squash!` commit counts as itself or as the one
+it names, which a plan this one links under Related or was carried from
+may record instead, by a done event whose `REPOSITORY` label is the
+fixup's or is empty on either). Log
 `done` with `--revision REF` in the worktree for each listed commit that
 completes a step, or say why none does. A legacy subject-only event can
 still be accounted for with `--commit SUBJECT`.

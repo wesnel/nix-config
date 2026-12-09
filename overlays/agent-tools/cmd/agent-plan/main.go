@@ -73,9 +73,11 @@ have (see status) is refused and writes nothing.
                      runs next, in the absolute --dir if given. --revision
                      records an exact commit, by its full object ID in the
                      current worktree, deriving the subject. Its repository
-                     label, which matching ignores, is origin's GitHub
-                     owner/name, else local/ and the name of the
-                     repository's main checkout.
+                     label is origin's GitHub owner/name, else local/ and
+                     the name of the repository's main checkout. Matching
+                     by revision ignores it; status compares it for a
+                     linked plan's done event naming a fixup's target:
+                     different labels do not match, an empty one matches.
                      Applies to done and verified. --commit alone records
                      only a subject
   commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID] [--item ID]

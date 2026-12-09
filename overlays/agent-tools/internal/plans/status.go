@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -62,8 +63,9 @@ type Status struct {
 	// staleAfter.
 	Stale []string `json:"stale"`
 	// Unrecorded are the subjects of the commits logged that no done event
-	// names, a fixup, amend or squash commit counting as the commit it
-	// names.
+	// names, a fixup, amend or squash commit counting as itself or as the
+	// commit it names, which a done event in a plan this one links under
+	// Related or was carried from may name instead.
 	Unrecorded []string `json:"unrecorded"`
 	// KeywordDrift are the steps and parts whose heading keyword is not the
 	// one their log gives them: changed in Emacs, or not written while
@@ -217,28 +219,74 @@ func stale(list []item, events []Event, now time.Time) []string {
 
 var rewritePrefix = regexp.MustCompile(`^(?:fixup|amend|squash)! `)
 
-// unrecorded are the subjects of the committed events no done event names
-// as its commit, a fixup!, amend! or squash! subject standing for the one
-// it names.
-func unrecorded(events []Event) []string {
-	recorded := map[string]bool{}
+// rewriteTarget is the subject of the commit a fixup!, amend! or squash!
+// subject names, every such prefix removed, and any other subject itself.
+func rewriteTarget(subject string) string {
+	for rewritePrefix.MatchString(subject) {
+		subject = rewritePrefix.ReplaceAllString(subject, "")
+	}
+	return subject
+}
+
+// doneRevisions are the revisions of the done events of events, by the
+// commit subject each names; "" for an event that names none.
+func doneRevisions(events []Event) map[string][]string {
+	out := map[string][]string{}
 	for _, e := range events {
 		if e.Kind == "done" && e.Commit != "" {
-			recorded[e.Commit] = true
+			out[e.Commit] = append(out[e.Commit], e.Revision)
 		}
 	}
+	return out
+}
+
+// doneRepositories are the repositories of the done events of events, by
+// the commit subject each names; "" for an event that names none.
+func doneRepositories(events []Event) map[string][]string {
+	out := map[string][]string{}
+	for _, e := range events {
+		if e.Kind == "done" && e.Commit != "" {
+			out[e.Commit] = append(out[e.Commit], e.Repository)
+		}
+	}
+	return out
+}
+
+// matches reports whether a revision or repository one event carries is
+// v, another's: the same, or either is "", as on events logged before
+// it was recorded.
+func matches(v string) func(string) bool {
+	return func(w string) bool { return w == "" || v == "" || w == v }
+}
+
+// unrecorded are the subjects of the committed events no done event names:
+// a done event of events names a commit by its subject. A fixup!, amend!
+// or squash! commit counts as the commit it names, or as itself, by its
+// revision as well where both events carry one, so fixups with one
+// subject are told apart. Such a commit's target may instead
+// be named in an earlier plan of the same work, whose events linked
+// returns, by a done event of the same repository or of one either event
+// leaves unnamed, as events logged before repositories were recorded do;
+// linked is called at most once, and only when a fixup's target is named
+// nowhere in events, since it reads other plans.
+func unrecorded(events []Event, linked func() []Event) []string {
+	here := doneRevisions(events)
+	var there map[string][]string
 	out := []string{}
 	for _, e := range events {
-		if e.Kind != "committed" {
+		target := rewriteTarget(e.Commit)
+		if e.Kind != "committed" || len(here[target]) > 0 || slices.ContainsFunc(here[e.Commit], matches(e.Revision)) {
 			continue
 		}
-		subject := e.Commit
-		for rewritePrefix.MatchString(subject) {
-			subject = rewritePrefix.ReplaceAllString(subject, "")
+		if target != e.Commit {
+			if there == nil {
+				there = doneRepositories(linked())
+			}
+			if slices.ContainsFunc(there[target], matches(e.Repository)) {
+				continue
+			}
 		}
-		if !recorded[subject] {
-			out = append(out, e.Commit)
-		}
+		out = append(out, e.Commit)
 	}
 	return out
 }
@@ -274,7 +322,7 @@ func (p Plan) StatusAt(now time.Time) (Status, error) {
 	if s.ReadySteps, err = p.readySteps(isSettled, events, now); err != nil {
 		return Status{}, err
 	}
-	s.Stale, s.Unrecorded = stale(list, events, now), unrecorded(events)
+	s.Stale, s.Unrecorded = stale(list, events, now), unrecorded(events, p.linkedEvents)
 	if s.PropertyDrift, err = p.propertyDrift(events); err != nil {
 		return Status{}, err
 	}

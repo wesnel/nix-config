@@ -133,6 +133,50 @@ func setRelated(lines []string, id, line string) ([]string, bool) {
 	return slices.Concat(lines[:end], []string{line}, lines[end:]), true
 }
 
+// linkedEvents are the events of the plans the plan was carried from and
+// of those its Related links name. A plan file or log that cannot be read,
+// such as one not yet arrived from its host, adds none: status then lists
+// the commits it would have accounted for.
+func (p Plan) linkedEvents() []Event {
+	chain, _ := p.carriedChain()
+	var out []Event
+	for _, q := range append(chain, p.relatedPlans()...) {
+		if events, err := q.Events(); err == nil {
+			out = append(out, events...)
+		}
+	}
+	return out
+}
+
+// relatedPlans are the plans of every host in the plan's directory whose
+// file-level IDs its Related links name, those that can be read.
+func (p Plan) relatedPlans() []Plan {
+	data, err := readPlan(p.file(""))
+	if err != nil {
+		return nil
+	}
+	ids := relatedIDs(strings.Split(string(data), "\n"))
+	if len(ids) == 0 {
+		return nil
+	}
+	entries, err := os.ReadDir(p.Dir)
+	if err != nil {
+		return nil
+	}
+	var out []Plan
+	for _, e := range entries {
+		m := planFile.FindStringSubmatch(e.Name())
+		if m == nil || m[3] != "" || !e.Type().IsRegular() {
+			continue
+		}
+		q := Plan{Dir: p.Dir, Name: m[1], Host: m[2], Repo: p.Repo}
+		if text, err := readPlan(q.file("")); err == nil && slices.Contains(ids, fileID(string(text))) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // danglingLinks are the IDs the plan's Related links name that are the
 // file-level ID of no Org file under repo, as id:ID.
 func (p Plan) danglingLinks() ([]string, error) {
