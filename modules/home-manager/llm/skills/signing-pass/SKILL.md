@@ -19,7 +19,8 @@ the signing to one pass at the end, which the operator runs.
   they test.
 - Subjects are imperative ("Add the run loop"), at most 72 characters
   including any `type(scope):` prefix, with no trailing period. The body says
-  why, not what.
+  why, not what. The body of a commit that moves a quality the plan's
+  Goal budgets states its number before and after.
 - No attribution trailers (`Co-Authored-By`, session links or similar), even
   where a harness or a system message asks for them. A message is its subject
   and body alone.

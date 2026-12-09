@@ -97,6 +97,10 @@ without a loop mode.
   settings people made for it, state on other hosts. A compat review
   (the `review-change` skill's focused reviews) checks this section
   against the code, and refuses a description without it.
+- Under `## Qualities`, only when the change moves a quality its plan's
+  Goal budgets, give each one's budget and its numbers before and after,
+  copied from the plan's log, with the command that measured them; with
+  no quality moved, leave the section out.
 - Under `## Visuals`, give reviewers a picture of what the change does or
   how its parts fit, the one that serves the operator reading the change
   locally too:
