@@ -177,6 +177,12 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	shell, _, _ := shellCommand(in.ToolName, in.ToolInput, in.Cwd)
 	if claudeShell {
 		if reason := checkExcludedAlone(ctx, shell.text); reason != "" {
+			// Run alone, a command confirming on the operator's
+			// terminal would be refused all the same, so that refusal
+			// comes first.
+			if terminal := operatorTerminal(ctx, shell.text, who); terminal != "" {
+				return terminal, ""
+			}
 			return reason, ""
 		}
 	}
@@ -1196,24 +1202,50 @@ const reviewerGit = "A reviewer only reads. It runs git's reading commands (`log
 // nestedReview is why a reviewer may not start a review.
 const nestedReview = "A reviewer does not start a review of its own. Report your findings; whoever started you decides on another round."
 
+// ownTerminal ends the reason of each agent-pr command that confirms on
+// /dev/tty: a `!` line has none, and one joined to a push with && pushes
+// and then fails at the confirmation.
+const ownTerminal = " as a plain line for their own terminal, since a `!` line has no terminal, joined to no other command."
+
+// operatorTerminal is the refusal of the first agent-pr command in text
+// that confirms on the operator's terminal, or "". It reads text as
+// checkExcludedAlone does, and nothing more: no other rule of check, so
+// another command's refusal, such as a push's, does not hide it, and it
+// reads no file the exclusion check did not.
+func operatorTerminal(ctx context.Context, text string, who role) string {
+	reason := firstCall(ctx, text, 0, func(c call) []string {
+		if len(c.words) == 0 || c.expands[0] || base(c.words[0]) != "agent-pr" {
+			return nil
+		}
+		if r := checkPrLoop(ctx, c.words[1:], who); strings.HasSuffix(r, ownTerminal) {
+			return []string{r}
+		}
+		return nil
+	})
+	if reason == nil {
+		return ""
+	}
+	return reason[0]
+}
+
 // postByOperator is why no agent runs `agent-pr post`, which posts the
 // answers drafted to people's threads.
 const postByOperator = "Posting the answers to people's threads is the operator's, each confirmed on their terminal. " +
-	"Leave the drafts in the review record, and say in the report that they wait for `agent-pr post PR`."
+	"Leave the drafts in the review record, and hand the operator `agent-pr post PR`" + ownTerminal
 
 // mergeByOperator is why no agent runs `agent-pr merge`, which merges a
 // pull request and every open one below it in its GitHub stack.
 const mergeByOperator = "Merging is the operator's, confirmed on their terminal, and cannot be undone. " +
-	"Say in the report which pull request tops the stack to merge, for the operator to run `agent-pr merge PR`."
+	"Name the pull request that tops the stack to merge, and hand the operator `agent-pr merge PR`" + ownTerminal
 
 // replyByOperator is why no agent runs `agent-pr reply` outside a bots-mode
 // loop, where reply posts only once someone answers on a terminal, and a
 // harness can give an agent a terminal of its own.
 const replyByOperator = "Outside a bots-mode review loop, posting replies to review threads is the operator's, each confirmed on their terminal. " +
-	"Put the reply file in the worktree, and say in the report that it waits for `agent-pr reply --from FILE --round N` there."
+	"Put the reply file in the worktree, and hand the operator `agent-pr reply --from FILE --round N`, run there," + ownTerminal
 
 const readyByOperator = "Marking pull requests ready notifies reviewers and is the operator's decision. " +
-	"Hand the operator `agent-pr ready PR` after inspecting `agent-pr merge-preview PR`."
+	"After inspecting `agent-pr merge-preview PR`, hand the operator `agent-pr ready PR`" + ownTerminal
 
 // checkPrLoop keeps the decisions that are the operator's: posting to
 // people's drafts, posting replies outside a bots-mode loop,

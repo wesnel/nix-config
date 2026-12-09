@@ -101,7 +101,7 @@ func TestReplyAll(t *testing.T) {
 		ctx := f.ctx
 		noTTY(&ctx)
 		_, err := ReplyAll(ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 1)
-		if !refused(err) || !strings.Contains(err.Error(), "agent-pr reply --from FILE --round") || len(f.replies) != 0 {
+		if !handsToTerminal(err, "agent-pr reply --from FILE --round 1") || len(f.replies) != 0 {
 			t.Errorf("replied outside a loop: %v, %v", err, f.replies)
 		}
 	})

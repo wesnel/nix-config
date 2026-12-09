@@ -471,8 +471,43 @@ func testReplyInLoop(t *testing.T, ctx context.Context) {
 	}
 }
 
+// The agent-pr commands that confirm on /dev/tty are handed to the
+// operator as a plain line for their own terminal, since a `!` line has
+// none and one joined to a push fails after pushing. Joined to another
+// command, post and reply, which Claude Code's sandbox excludes as in the
+// Claude Code module, get the same refusal, not the advice to run them
+// alone in a call of their own, which would only be refused again; so do
+// they after a command the guard refuses on its own account, a push.
+func testOperatorTerminal(t *testing.T) {
+	t.Parallel()
+	config := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(config, []byte(`{"guard": {"excludedCommands": ["agent-pr post *", "agent-pr reply *"]}}`), 0o600)
+	ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config, "PR_LOOP_MODE=")
+	work := t.TempDir()
+	for _, command := range []string{"agent-pr post 12", "agent-pr merge 14", "agent-pr ready 14", "agent-pr reply --from r.md --round 1"} {
+		lines := []string{command, "cd " + work + " && " + command}
+		if strings.Contains(command, "post") || strings.Contains(command, "reply") {
+			// An assignment alone leaves a call with no words.
+			lines = append(lines, "git push && "+command, "X=1; "+command)
+		}
+		for _, line := range lines {
+			t.Run(strings.Replace(line, work, "WORK", 1), func(t *testing.T) {
+				t.Parallel()
+				data, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": work, "tool_input": map[string]string{"command": line}})
+				var out bytes.Buffer
+				mainIn(ctx, []string{"--baseline"}, bytes.NewReader(data), &out, io.Discard)
+				reason := out.String()
+				if !strings.Contains(reason, "a `!` line has no terminal") || !strings.Contains(reason, "joined to no other command") {
+					t.Errorf("%s", reason)
+				}
+			})
+		}
+	}
+}
+
 func TestBaseline(t *testing.T) {
 	t.Parallel()
+	t.Run("operator's terminal", testOperatorTerminal)
 	t.Run("commands", testBaselineCommands)
 	t.Run("roles", testBaselineRoles)
 	t.Run("formats", testBaselineFormats)

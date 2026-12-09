@@ -709,7 +709,8 @@ func TestMCP(t *testing.T) {
 		// terminal, and the server's terminal is not theirs to answer: the
 		// tool refuses by the loop's mode, never reaching for /dev/tty.
 		r := c.tool(t, "agent_pr_reply", map[string]any{"worktree": f.repo, "replies_file": "replies.md", "round": 1})
-		if !r.isError || !strings.Contains(r.text, "bots-mode") || strings.Contains(r.text, "/dev/tty") {
+		if !r.isError || !strings.Contains(r.text, "bots-mode") || strings.Contains(r.text, "/dev/tty") ||
+			!strings.Contains(r.text, "joined to no other command") {
 			t.Errorf("a reply outside a loop: %+v", r)
 		}
 		if n := f.github.calls.Load(); n != 0 {

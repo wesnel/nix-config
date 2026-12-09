@@ -445,13 +445,14 @@ outcome goes against its plan item ID and in the hand-back.
   a person's thread too. In a bots-mode loop (`review-loop --bots`), run it once the
   fixes are pushed. Outside one, it posts only from the operator's
   terminal, confirming each reply: put the file in the worktree and hand
-  the operator that command, run in the worktree.
+  the operator a `cd WORKTREE` line, then that command on a line of its
+  own, both without `!`, since a `!` line has no terminal.
 - **After a round of bot fixes, in a loop or not:** once the fixes are
   pushed and the replies posted, ask each bot that had threads to review
   again, on every pull request whose head moved, without being asked. In a
   bots-mode loop, the `review-loop` skill's round does this. Outside one,
-  `agent-pr request` refuses, so the hand-back gives the operator one line,
-  to run once they have posted the replies: `git sign-pass --push`, naming
+  `agent-pr request` refuses, so the hand-back gives the operator one more
+  line, after the reply lines and joined to none of them: `git sign-pass --push`, naming
   the top of each stack as the `signing-pass` skill says, and a `gh pr edit
   N --add-reviewer @copilot` per pull request, all joined with `&&`. `gh pr
   edit` prints only the URL, and requested_reviewers stays empty for a bot;

@@ -97,8 +97,8 @@ type PostResult struct {
 func Post(ctx context.Context, number int, threads []string) (any, error) {
 	tty, err := openTTY(ctx)
 	if err != nil {
-		return nil, refuse("`agent-pr post` asks the operator on the terminal before each reply, and /dev/tty cannot be "+
-			"opened here (%v); the operator runs it from a terminal of their own", err)
+		return nil, noTerminal(ctx, err, "`agent-pr post` asks the operator on the terminal before each reply",
+			strings.Join(append([]string{"agent-pr post", fmt.Sprint(number)}, threads...), " "))
 	}
 	defer tty.Close()
 	policy, err := newThreadPolicy(ctx)

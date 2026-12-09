@@ -6,7 +6,29 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
+
+// shellArg is target, a pull request's number or branch, as an argument
+// that fish, zsh and bash all read back as target: a number without its #,
+// which starts a comment, and anything else single-quoted. It is false for
+// a target holding a quote, a backslash (fish reads \' and \\ inside single
+// quotes), a control character, or a leading -, which agent-pr would read
+// as a flag.
+func shellArg(target string) (string, bool) {
+	if n := strings.TrimPrefix(target, "#"); n != "" && strings.Trim(n, "0123456789") == "" {
+		return n, true
+	}
+	if target == "" {
+		return "", true
+	}
+	if strings.HasPrefix(target, "-") || strings.ContainsFunc(target, func(r rune) bool {
+		return r == '\'' || r == '\\' || unicode.IsControl(r)
+	}) {
+		return "", false
+	}
+	return "'" + target + "'", true
+}
 
 // mergeMethods are the merge_method values merge-async takes.
 var mergeMethods = []string{"merge", "squash", "rebase"}
@@ -38,8 +60,17 @@ func Merge(ctx context.Context, target, method string) (any, error) {
 	}
 	tty, err := openTTY(ctx)
 	if err != nil {
-		return nil, refuse("`agent-pr merge` asks the operator on the terminal before merging, and /dev/tty cannot be "+
-			"opened here (%v); the operator runs it from a terminal of their own", err)
+		command := "agent-pr merge"
+		if method != "merge" {
+			command += " --method " + method
+		}
+		why := "`agent-pr merge` asks the operator on the terminal before merging"
+		arg, ok := shellArg(target)
+		if !ok {
+			why += fmt.Sprintf(", %q cannot be quoted alike for fish, zsh and bash, and N stands for the pull request's number", target)
+			arg = "N"
+		}
+		return nil, noTerminal(ctx, err, why, strings.TrimSpace(command+" "+arg))
 	}
 	defer tty.Close()
 	plan, err := MergePreview(ctx, target)

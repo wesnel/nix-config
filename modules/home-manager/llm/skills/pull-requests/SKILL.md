@@ -24,7 +24,8 @@ draft, CI and review states the operator's merge would use. Preserve an
 For an individual PR or the top of a stack, hand over `agent-pr ready PR`
 to mark its drafts ready, or `agent-pr merge PR` to merge. Each shows its
 selection on the operator's terminal for confirmation and rechecks it
-before writing. Readiness can notify reviewers; merging is irreversible.
+before writing, so hand it over plain, on a line of its own: a `!` line
+has no terminal. Readiness can notify reviewers; merging is irreversible.
 The merge request pins the top head; lower heads can still change between
 the final read and GitHub's asynchronous merge. Report GitHub's returned
 status; `pending` and `enqueued` do not mean merged.

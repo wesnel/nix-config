@@ -105,8 +105,9 @@ func prTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 func replyTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	if env.From(ctx).Get(loop.ModeEnv) != "bots" {
 		fmt.Fprintln(stderr, "agent-ops: refused: agent_pr_reply runs only in a bots-mode review loop; outside one, posting replies "+
-			"to bot threads is the operator's. Put the reply file in the worktree, and say in the report that it waits for "+
-			"`agent-pr reply --from FILE --round N` there.")
+			"to review threads is the operator's. Put the reply file in the worktree, and hand the operator "+
+			"`agent-pr reply --from FILE --round N`, run there, as a plain line for their own terminal, since a `!` line "+
+			"has no terminal, joined to no other command.")
 		return 2
 	}
 	return prTool(ctx, argv, stdout, stderr)

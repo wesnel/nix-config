@@ -31,7 +31,7 @@ func Ready(ctx context.Context, target string) (any, error) {
 	if len(drafts) == 0 {
 		return result, nil
 	}
-	confirmed, err := confirmReady(ctx, drafts)
+	confirmed, err := confirmReady(ctx, plan.PR, drafts)
 	if err != nil {
 		return nil, err
 	}
@@ -58,10 +58,11 @@ func Ready(ctx context.Context, target string) (any, error) {
 	return result, nil
 }
 
-func confirmReady(ctx context.Context, drafts []MergePlanPR) (bool, error) {
+func confirmReady(ctx context.Context, pr int, drafts []MergePlanPR) (bool, error) {
 	tty, err := openTTY(ctx)
 	if err != nil {
-		return false, refuse("agent-pr ready needs /dev/tty (%v); run it from the operator's terminal", err)
+		return false, noTerminal(ctx, err, "`agent-pr ready` asks the operator on the terminal before marking drafts ready",
+			fmt.Sprintf("agent-pr ready %d", pr))
 	}
 	defer tty.Close()
 	fmt.Fprintln(tty, "\n=== Mark these drafts ready for review, bottom first:")

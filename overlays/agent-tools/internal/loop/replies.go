@@ -120,9 +120,8 @@ func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResul
 	if mode(ctx) != "bots" {
 		var err error
 		if tty, err = openTTY(ctx); err != nil {
-			return nil, refuse("outside a bots-mode review loop, `agent-pr reply --from` posts only from the operator's "+
-				"terminal, confirming each reply there, and /dev/tty cannot be opened here (%v). Put the reply file in "+
-				"the report, with `agent-pr reply --from FILE --round N` for the operator to run in the worktree", err)
+			return nil, noTerminal(ctx, err, "outside a bots-mode review loop, `agent-pr reply --from` posts only from "+
+				"the operator's terminal, confirming each reply there", fmt.Sprintf("agent-pr reply --from FILE --round %d", round))
 		}
 		defer tty.Close()
 		answers = bufio.NewReader(tty)
