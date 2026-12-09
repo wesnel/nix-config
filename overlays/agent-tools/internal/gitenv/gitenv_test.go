@@ -124,6 +124,29 @@ func TestIsolate(t *testing.T) {
 			t.Errorf("GIT_CONFIGURED = %q, want it kept", got)
 		}
 	})
+
+	// git init and clone copy the caller's template directory, hooks
+	// included, into the repository they make.
+	t.Run("drops the caller's template directory", func(t *testing.T) {
+		template := t.TempDir()
+		if err := os.WriteFile(filepath.Join(template, "from-template"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_TEMPLATE_DIR", template)
+		copied := func() bool {
+			repo := t.TempDir()
+			git(t, repo, "init", "-q")
+			_, err := os.Stat(filepath.Join(repo, ".git", "from-template"))
+			return err == nil
+		}
+		if !copied() {
+			t.Fatal("git init did not copy GIT_TEMPLATE_DIR, so this test cannot see it dropped")
+		}
+		Isolate()
+		if copied() {
+			t.Error("git init after Isolate copied the caller's GIT_TEMPLATE_DIR")
+		}
+	})
 }
 
 // noTestMain names the packages whose tests run no git, and so need no

@@ -29,9 +29,10 @@ var NoConfig = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 
 // handsConfig reports whether the variable name gives git configuration:
 // GIT_CONFIG and every GIT_CONFIG_ one, `git -c`'s among them, which git
-// hands down to the commands it starts.
+// hands down to the commands it starts; and GIT_TEMPLATE_DIR, whose hooks
+// and config git init and clone copy into the repository they make.
 func handsConfig(name string) bool {
-	return name == "GIT_CONFIG" || strings.HasPrefix(name, "GIT_CONFIG_")
+	return name == "GIT_CONFIG" || name == "GIT_TEMPLATE_DIR" || strings.HasPrefix(name, "GIT_CONFIG_")
 }
 
 // WithoutConfig is Without(env) minus every variable that gives git
@@ -98,8 +99,9 @@ func Clear() {
 }
 
 // Isolate is for a test binary's TestMain: it clears Location, and, as
-// SetNoConfig does, the configuration `git -c` passes down and the user's
-// and the system's, which would sign commits with the hardware key. A test
+// SetNoConfig does, the configuration `git -c` passes down, the caller's
+// template directory, and the user's and the system's configuration, which
+// would sign commits with the hardware key. A test
 // that wants its own global configuration sets GIT_CONFIG_GLOBAL itself.
 //
 // It also fails the network closed: HTTP and HTTPS requests from the
