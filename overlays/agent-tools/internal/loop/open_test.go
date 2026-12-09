@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,15 +18,27 @@ import (
 
 // fakeOpen answers what Open asks GitHub, for the viewer "me" in o/r with
 // the default branch main: the refs and open pull requests viewRemote reads,
-// from heads and prs, and createRef, createPullRequest and deleteRef, each
-// recorded in calls. It is a fake because a test must not reach GitHub.
+// from heads and prs, the viewer's open pull requests openPRs searches for,
+// and createRef, createPullRequest and deleteRef, each recorded in calls.
+// Its approvals method stands in for readApprovals. It is a fake because a
+// test must not reach GitHub.
 type fakeOpen struct {
 	heads map[string]string // branch to its tip on GitHub
 	prs   map[string]int    // head branch to an open same-repository pull request
 	// authors is who opened each of prs, "me" where it has none.
 	authors map[string]string
-	failPR  bool
-	calls   []string
+	// bases is the base branch of each of prs, main where it has none.
+	bases map[string]string
+	// reviews is each of prs' review decision and the commit of its one
+	// approving review, "" for none; approvalReads counts the calls of
+	// approvals.
+	reviews       map[string]approval
+	approvalReads int
+	// unlisted is how many more open pull requests the search counts than
+	// it lists, as when they run past its one page.
+	unlisted int
+	failPR   bool
+	calls    []string
 	// repo is the checkout, and e the Env Open runs in there, which a test
 	// changes with set and bake.
 	repo *checkout
@@ -98,6 +111,12 @@ func (f *fakeOpen) graphQL(_ context.Context, query string, vars map[string]any,
 		}
 		data = map[string]any{"repository": map[string]any{"head": ref("head"), "base": ref("base"),
 			"headPRs": prs("head"), "basePRs": prs("base")}}
+	case strings.Contains(query, "search(query"):
+		nodes := []any{}
+		for head, n := range f.prs {
+			nodes = append(nodes, f.pr(head, n))
+		}
+		data = map[string]any{"search": map[string]any{"issueCount": len(nodes) + f.unlisted, "nodes": nodes}}
 	case strings.Contains(query, "createRef("):
 		f.calls = append(f.calls, "createRef")
 		data = map[string]any{"createRef": map[string]any{"ref": map[string]any{"id": "REF"}}}
@@ -118,6 +137,47 @@ func (f *fakeOpen) graphQL(_ context.Context, query string, vars map[string]any,
 	}
 	encoded, _ := json.Marshal(data)
 	return json.Unmarshal(encoded, out)
+}
+
+// approval is a pull request's review decision, as GitHub's reviewDecision
+// gives it ("" where its base requires no review), the commit its one
+// approving review is of, "" for no approval, and its state, "" for OPEN.
+type approval struct{ decision, approvedAt, state string }
+
+// approvals is readApprovals from reviews, for the pull requests numbered
+// in prs, counting each call in approvalReads.
+func (f *fakeOpen) approvals(_ context.Context, _ *Repo, numbers []int) (map[int]prApproval, error) {
+	f.approvalReads++
+	got := map[int]prApproval{}
+	for head, n := range f.prs {
+		if !slices.Contains(numbers, n) {
+			continue
+		}
+		r := f.reviews[head]
+		state := r.state
+		if state == "" {
+			state = "OPEN"
+		}
+		a := prApproval{Head: f.heads[head], Decision: r.decision, State: state}
+		if r.approvedAt != "" {
+			a.Approved = []string{r.approvedAt}
+		}
+		got[n] = a
+	}
+	return got, nil
+}
+
+// pr is the pull request numbered n with head branch, as GitHub gives it.
+func (f *fakeOpen) pr(head string, n int) map[string]any {
+	author, base := f.authors[head], f.bases[head]
+	if author == "" {
+		author = "me"
+	}
+	if base == "" {
+		base = "main"
+	}
+	return map[string]any{"number": n, "headRefName": head, "headRefOid": f.heads[head], "baseRefName": base,
+		"author": map[string]any{"login": author}}
 }
 
 // TestOpenPushed opens the draft pull request for a branch GitHub already
@@ -160,6 +220,21 @@ func TestOpenPushed(t *testing.T) {
 		}
 		if got := strings.Join(f.calls, " "); got != "createPullRequest" {
 			t.Errorf("calls: %s", got)
+		}
+	})
+
+	t.Run("a branch with a chunk opens as a draft", func(t *testing.T) {
+		t.Parallel()
+		f := pushedOperatorBranch(t)
+		f.repo.reply(chunkHistory...)
+		f.repo.ref("refs/heads/feat", featChunk.id)
+		published(f, "feat")
+		result, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := result.(map[string]any); r["pr"] != 7 || r["draft"] != true || strings.Join(f.calls, " ") != "createPullRequest" {
+			t.Errorf("result: %v, calls %v", r, f.calls)
 		}
 	})
 

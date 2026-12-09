@@ -93,24 +93,43 @@ const prFields = `id number isDraft url title isCrossRepository author { login }
 
 // openPRs maps head branch to PR, for the user's open PRs in repo.
 func openPRs(ctx context.Context, repo *Repo) (map[string]*PR, error) {
+	listed, err := listOpenPRs(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	return listed.byHead, nil
+}
+
+// prListing is the user's open PRs in repo by head branch, from the one
+// page the search returns, and how many it counts in all.
+type prListing struct {
+	byHead map[string]*PR
+	count  int
+}
+
+func listOpenPRs(ctx context.Context, repo *Repo) (*prListing, error) {
 	var data struct {
-		Search struct{ Nodes []*PR }
+		Search struct {
+			IssueCount int
+			Nodes      []*PR
+		}
 	}
 	err := graphQL(ctx, `query($q: String!) {
 		search(query: $q, type: ISSUE, first: 100) {
+			issueCount
 			nodes { ... on PullRequest { `+prFields+` } }
 		}
 	}`, map[string]any{"q": fmt.Sprintf("repo:%s is:pr is:open author:%s", repo.Slug, repo.Viewer)}, &data)
 	if err != nil {
 		return nil, err
 	}
-	prs := map[string]*PR{}
+	listed := &prListing{byHead: map[string]*PR{}, count: data.Search.IssueCount}
 	for _, pr := range data.Search.Nodes {
 		if pr != nil && pr.Number != 0 {
-			prs[pr.HeadRefName] = pr
+			listed.byHead[pr.HeadRefName] = pr
 		}
 	}
-	return prs, nil
+	return listed, nil
 }
 
 // checkBranch is the policy every write re-applies: an open PR by the user,

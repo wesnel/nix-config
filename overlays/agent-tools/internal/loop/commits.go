@@ -10,8 +10,8 @@ import (
 )
 
 // checkFixups enforces that everything added to a ready PR's branch is a
-// fixup! of one of the PR's own commits, original, so the signing pass can
-// squash the branch back to exactly those commits. amend! and squash! are
+// fixup! of one of the PR's own commits, original, so the squash after
+// approval folds the branch back to exactly those commits. amend! and squash! are
 // refused because they rewrite the PR's commit messages, which the signing
 // pass then refuses.
 func checkFixups(ctx context.Context, branch string, original, now []Commit) error {
@@ -42,7 +42,7 @@ func checkFixups(ctx context.Context, branch string, original, now []Commit) err
 	}
 	if len(kept) != len(original) {
 		return refuse("%s has commits that are not fixups, and a ready PR gains only fixups of its own commits, which the "+
-			"signing pass squashes; recommit each as `git commit --fixup=<commit>`, or say in the report why the PR "+
+			"squash after approval folds; recommit each as `git commit --fixup=<commit>`, or say in the report why the PR "+
 			"needs a commit of its own", branch)
 	}
 	for i := range kept {
@@ -72,7 +72,7 @@ func checkPatches(ctx context.Context, branch, remoteBase, remoteTip, localBase,
 	}
 	if len(before) != len(now) {
 		return refuse("%s has %d commits of its own, and %d on GitHub; a ready PR gains only fixups of its own commits, "+
-			"which the signing pass squashes, so recommit the change as `git commit --fixup=<commit>`", branch, len(now), len(before))
+			"which the squash after approval folds, so recommit the change as `git commit --fixup=<commit>`", branch, len(now), len(before))
 	}
 	for i := range now {
 		// An empty change matches nothing: it says nothing of what the

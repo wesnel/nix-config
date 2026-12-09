@@ -831,14 +831,17 @@ status; `pending` or `enqueued` is not a completed merge.
 In a terminal of your own, in the repository:
 
 ``` sh
-git sign-pass --push TOP   # squash the fixups, sign, and push the stack, TOP its top branch
-agent-pr post 12            # people mode: post the drafted answers, each after you confirm it
-agent-pr merge 14           # merge PR 14 and every open PR below it in its GitHub stack, after you confirm
+git sign-pass --push TOP           # sign the fixups and push the stack, TOP its top branch
+agent-pr post 12                    # people mode: post the drafted answers, each after you confirm it
+git sign-pass --push --squash TOP   # once every PR of the stack is approved at its head: fold the fixups
+agent-pr merge 14                   # merge PR 14 and every open PR below it in its GitHub stack, after you confirm
 ```
 
-The loop runs `agent-pr sign-check` before it hands over, which squashes the
-fixups unsigned in a throwaway worktree and stops unless every PR would end
-with exactly its own commits and the files the loop left. `agent-pr post`
+The fixups stay on the PRs as chunks for reviewers to read in order, until
+`agent-pr publication-status` hands over the squash. The loop runs `agent-pr sign-check`
+before it hands over, which squashes the fixups unsigned in a throwaway
+worktree and stops unless every PR would end with exactly its own commits
+and the files the loop left. `agent-pr post`
 shows each draft on your terminal and posts exactly what it showed once you
 answer `y`; it resolves the threads answered fix or rebut, and once every
 person's thread has an answer, asks those people to review again. A bots

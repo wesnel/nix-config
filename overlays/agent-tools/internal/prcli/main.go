@@ -117,8 +117,8 @@ printed on stderr and fails nothing.
                               block until requested reviews land (exit 3 on timeout)
   sign-check                  squash the fixups of HEAD's stack unsigned in a throwaway
                               worktree and check every branch keeps its own commits and
-                              its files, before the stack is handed to the operator's
-                              git sign-pass --push
+                              its files, as the operator's git sign-pass --squash will
+                              once the stack is approved
   end [PR...]                 delete your trigger comments, those holding a bot's
                               request comment
 
