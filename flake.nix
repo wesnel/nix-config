@@ -1855,6 +1855,9 @@
           check 'if (.hooks.PreToolUse | any(.matcher | test("mcp__"))) then empty
             else "no PreToolUse hook matches MCP tools" end'
           check '.hooks.PreToolUse[].hooks[] | select(.onFailure != "block") | "a PreToolUse hook does not block on failure: \(.command)"'
+          # The guard's post hook names the fix after a failed git call.
+          check 'if (.hooks.PostToolUseFailure // [] | any(.matcher == "Bash" and any(.hooks[]; .command | test("/agent-ops guard --post$"))))
+            then empty else "no PostToolUseFailure hook runs agent-ops guard --post after Bash" end'
           # Every writable root, the Lima outbox among them, in both.
           check --argjson roots "$roots" '$roots[] as $r | if (.sandbox.filesystem.allowWrite | index([$r])) != null then empty
             else "a writable root is not writable in Claude: \($r)" end'

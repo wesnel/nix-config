@@ -871,6 +871,21 @@ in {
           }
         ];
 
+        # A shell call that failed: when the sandbox refused git a write
+        # under .git/worktrees/NAME, names the fix, entering that worktree
+        # with EnterWorktree, and prints nothing for any other failure.
+        hooks.PostToolUseFailure = [
+          {
+            matcher = "Bash";
+            hooks = [
+              {
+                type = "command";
+                command = "${getExe' config.wgn.home.llm.agentTools "agent-ops"} guard --post";
+              }
+            ];
+          }
+        ];
+
         # A background sub-agent's task-notification reaches the coordinator
         # as a prompt; SubagentStop's output would reach only the sub-agent.
         # Any other prompt is the operator's: its URLs become plan references.
