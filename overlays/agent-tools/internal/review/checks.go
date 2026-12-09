@@ -14,12 +14,17 @@ func missingChecks(r *span) error {
 	return checkRefusal(r, "this clone has configured checks but no complete evidence")
 }
 
+// redCheckFile is where, at the top of the author's worktree, a refusal for
+// want of checks says to write their evidence. synthesize leaves it out of
+// SYNTH where it is untracked, so evidence for SYNTH does not change it.
+const redCheckFile = "red-check.json"
+
 func checkRefusal(r *span, reason string) error {
 	top := r.top
 	if r.authorTop != "" {
 		top = r.authorTop
 	}
-	file := shellWord(filepath.Join(top, "red-check.json"))
+	file := shellWord(filepath.Join(top, redCheckFile))
 	command := "git -C " + shellWord(top) + " red-check " + r.base + ".." + r.tip + " > " + file
 	return refusal.New("%s; run `%s` in the author session, then pass `--red-check %s`", reason, command, file)
 }

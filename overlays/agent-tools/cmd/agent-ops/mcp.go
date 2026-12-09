@@ -122,7 +122,7 @@ var (
 	prsParam   = mcpParam{name: "prs", kind: texts, desc: "PRs by number or branch; default: the worktree's branch's"}
 	dryRun     = mcpParam{name: "dry_run", kind: toggle, desc: "check and print what would be done, doing nothing"}
 	sourceParm = mcpParam{name: "source", kind: text, required: true,
-		desc: "BASE..TIP, a range of the worktree's repository; or a pull request, OWNER/NAME#N or N for origin's"}
+		desc: "of the worktree's repository, a range BASE..TIP, a branch, or . for its uncommitted work; or a pull request, OWNER/NAME#N or N for origin's"}
 )
 
 // mcpTools are the server's tools, each named for the command it runs:
@@ -234,11 +234,12 @@ var mcpTools = []mcpTool{
 		params: []mcpParam{prsParam},
 		argv:   func(a mcpArgs) []string { return append([]string{"end"}, a.strs("prs")...) }, run: prTool},
 
-	{name: "agent_review", desc: "agent-review: review a range or a pull request with reviewers that did not write it, and keep " +
-		"their findings in its review record. Exit 3: open findings; 4: a reviewer could not run here.",
+	{name: "agent_review", desc: "agent-review: review a range, a branch, uncommitted work or a pull request with reviewers that " +
+		"did not write it, and keep their findings in its review record, named by the range it prints. " +
+		"Exit 3: open findings; 4: a reviewer could not run here.",
 		params: []mcpParam{sourceParm,
 			{name: "reviewer", kind: texts, desc: "reviewer types to run (agent-review -h); default: one general review; specialists and guide require explicit selection"},
-			{name: "plan", kind: text, desc: "the plan, its file or name, whose Goal is the goal statement; required for a range"},
+			{name: "plan", kind: text, desc: "the plan, its file or name, whose Goal is the goal statement; required for all but a pull request"},
 			{name: "part", kind: text, desc: "the plan's part whose Goal to read, as P1"},
 			{name: "items", kind: file, desc: "the items the change answers, a file in the worktree"},
 			{name: "red_check", kind: file, desc: "Author-run git red-check BASE..TIP JSON in the worktree; required for configured named checks, passed to every reviewer with exact endpoint and command validation"},
@@ -269,7 +270,7 @@ var mcpTools = []mcpTool{
 			argv := []string{"settle", a.str("source"), a.str("finding"), a.str("outcome")}
 			return a.opt(a.opt(argv, "--target", "target"), "--reason-file", "reason_file")
 		}, run: reviewTool},
-	{name: "agent_review_show", desc: "agent-review show: print a range's or a pull request's review record.",
+	{name: "agent_review_show", desc: "agent-review show: print the review record of a range, a branch, uncommitted work or a pull request.",
 		params: []mcpParam{sourceParm},
 		argv:   func(a mcpArgs) []string { return []string{"show", a.str("source")} }, run: reviewTool},
 

@@ -142,7 +142,15 @@ for each; report a review still unavailable. At the limit, hand back open
 findings and missing coverage; more rounds require the operator's decision.
 
 The first round covers the whole change, `BASE..TIP`, with BASE where it
-starts, such as `origin/main` or the parent branch in a stack.
+starts, such as `origin/main` or the parent branch in a stack. In place of
+`BASE..TIP`, agent-review takes a bare BRANCH, reviewed from its merge base
+with the default branch, or a worktree's directory for its
+uncommitted work, reviewed as a commit of it on that worktree's HEAD:
+`.` for this one, and `..`, an absolute path or one starting `./` or
+`../` for another, such as a builder's. Either resolves to a range, which
+agent-review prints as `range`: name that range, not BRANCH or the
+directory, in `settle`, `show` and every later command, since they name
+other commits once a fix lands.
 
 1. Write the items the change answers (threads, CI checks), with how each
    was settled, to a file, if any. The goal statement is the plan's Goal,
