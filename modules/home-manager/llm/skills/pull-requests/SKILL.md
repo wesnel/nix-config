@@ -105,21 +105,33 @@ without a loop mode.
   how its parts fit, the one that serves the operator reading the change
   locally too:
   - how parts call each other, the order things happen in, or the states
-    something moves through: a diagram from the review's diagram pass (the
-    `review-change` skill's Diagrams), which review-guide shows the
-    operator. Take a diagram `agent-review show BASE..TIP` gives the
-    verdict `holds` or `corrected`, BASE..TIP being the `range` the
-    review printed, also where it was given a BRANCH, and paste its
-    `mermaid` into a `mermaid` code block, which GitHub renders.
-  - what a command-line program prints or how it behaves: a recording made
-    with VHS (https://github.com/charmbracelet/vhs) from a `.tape` file.
-  - a changed screen or page: a screenshot.
+    something moves through: a diagram from the review's diagram pass,
+    which runs whenever the `review-change` skill's Diagrams says, and
+    which review-guide shows the operator. Take a diagram `agent-review
+    show BASE..TIP` gives the verdict `holds` or `corrected`, BASE..TIP
+    being the `range` the review printed, also where it was given a
+    BRANCH, and paste its `mermaid` into a `mermaid` code block, which
+    GitHub renders.
+  - whenever a user of the program could see the change, what they see:
+    for a command-line program, a recording made with VHS
+    (https://github.com/charmbracelet/vhs) from a `.tape` file; for a
+    screen or page, a screenshot.
+  - otherwise, a fenced block of the output `git red-check` keeps for the
+    change's tests: the run that fails without the change, then the run
+    that passes with it, local paths such as `/var/folders/` cut out,
+    since `agent-pr open` refuses a body that names one.
 
+  Record each diagram, tape and screenshot in the plan with
+  `agent-plan visual`, as the `plan-work` skill's Visuals says, once
+  each: when the operator has attached a tape's recording, give the
+  tape's entry that URL rather than adding an entry for it. The demo
+  digest shows a diagram and links an entry's URL. The test runs live in
+  the description alone.
   GitHub takes an image into a description only through its web editor:
   for a recording or a screenshot, make the file, write the line saying
   what it shows, and name the file in the hand-back for the operator to
-  attach. Leave the section out when no picture would help a reviewer,
-  such as for a wording change or a one-line fix, or when none can be made.
+  attach. Leave the section out only when none of these can be made, such
+  as for a wording change with no test, and say why in the hand-back.
 - Write it as the `docs-and-comments` skill's "Write plainly" says.
 - Write for a reader who has never seen the tools that made the change:
   link a review thread by its URL, a commit by its short SHA and a ticket by

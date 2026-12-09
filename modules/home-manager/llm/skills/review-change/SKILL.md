@@ -373,14 +373,17 @@ settled before the work starts.
 ## Diagrams
 
 A diagram shows the code a change touches, drawn by one model family and
-critiqued by the other. Draw one on request alone: where the operator asks
-for it; where the design review does, for a change that crosses two or more
-packages or modules, or adds a state set or a cross-process protocol; or
-where a pull request's `## Visuals` needs one, as the `pull-requests`
-skill's description says.
+critiqued by the other. Draw them whenever a change crosses two or more
+packages or modules, or adds a state set or a cross-process protocol, and
+wherever the operator or the design review asks; the pull request's
+`## Visuals` then shows them, as the `pull-requests` skill's description
+says.
 
-Add `--reviewer diagram` to the review that needs it, as
-`agent-review --reviewer codex --reviewer diagram --plan PLAN BASE..TIP`.
+Run it once the first round's general review has run, as a command of
+its own over the same range and evidence:
+`agent-review --reviewer diagram --plan PLAN [--part P1] [--red-check FILE] BASE..TIP`.
+Naming a reviewer replaces the general review agent-review would choose,
+so never add `diagram` to that review's command.
 Claude Code's `diagrammer` agent draws at most three diagrams, each element
 citing the lines at TIP it stands for; agent-review holds every citation to the
 code, Codex critiques each element by element, and one the critic faults is
