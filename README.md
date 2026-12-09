@@ -152,30 +152,35 @@ in a terminal of your own:
 
 ``` sh
 git log --format='%h %G? %s' origin/main..HEAD   # N marks an unsigned commit
-git sign-pass                                     # squash fixups and sign; nothing is pushed
+git sign-pass                                     # sign, keeping fixups; nothing is pushed
 git sign-pass --push                              # then push each moved or ahead branch to its own name upstream
+git sign-pass --push --squash                     # once a stack is approved at its heads: fold its fixups, sign, push
 git sign-pass --set-upstream                      # and publish those that have none yet
 git sign-pass --push TOP1 TOP2 ...                # several stacks, wherever they are checked out
 git sign-pass -C DIR --push                       # any of these, run in DIR as git's own -C does
 ```
 
-`git sign-pass` re-signs from the oldest unsigned commit, or the oldest one a
-`fixup!`, `amend!` or `squash!` commit folds into, to the tip, one touch per
-commit in that range, folds included, since git signs each step of a squash.
-Branches stacked inside that range move with it, including one checked out in
-another worktree, which must be clean: the pass detaches that worktree and
-switches it back afterwards. Each lands on the signed copy of the last of its
-commits that squashing keeps, so a branch whose tip is a fixup lands on the
-nearest commit below the tip that remains, and the pass names before any
-touch each one that gains fixups from commits it does not contain. It
-squashes unsigned in a scratch worktree first, so a conflicting fixup is
-named before any touch, and it refuses if a commit's files, author or message
-would change, or, when squashing, if the files at the tip would or the
-remaining commits would differ from what git's autosquash should leave: an
-`amend!` (from `--fixup=amend:` or `--fixup=reword:`) replaces its target's
-whole message, subject included, and a `squash!` appends its body. No editor
-opens. Merges are refused. The unsigned tip is kept at
-`refs/sign-pass/backup/<branch>`.
+`git sign-pass` re-signs from the oldest unsigned commit to the tip, one touch
+per commit in that range. It keeps `fixup!`, `amend!` and `squash!` commits,
+signing each as a commit of its own. Branches stacked inside that range move
+with it, each onto the signed copy of its own tip, including one checked out
+in another worktree, which must be clean: the pass detaches that worktree and
+switches it back afterwards. It refuses if a commit's files, author or message
+would change. No editor opens. Merges are refused. The unsigned tip is kept
+at `refs/sign-pass/backup/<branch>`.
+
+`--squash`, with `--push` and not `--set-upstream`, first folds those commits
+into the commits they name, unsigned and with no touch: an `amend!` (from
+`--fixup=amend:` or `--fixup=reword:`) replaces its target's whole message,
+subject included, and a `squash!` appends its body. It moves the branch and
+the branches stacked in it in one ref update, keeping each old tip at
+`refs/sign-pass/unsquashed/<branch>`, then signs what remains, one touch per
+commit kept. Before anything moves it refuses a branch without an upstream or
+whose tip is not its remote-tracking ref, a fold into a commit of a lower
+branch of the stack, a branch outside the stack built on a commit it rewrites,
+and a change to the files at the tip; each push is refused unless the push URL
+holds the branch. It reads no pull request: run it once every pull request of
+the stack is approved at its head.
 
 Before each push, the pass checks its destination lease and requires
 protected operator signatures on commits outside that destination's existing
@@ -197,9 +202,9 @@ the programs git started in it, after `--retry-timeout`, at an interrupt or
 a hangup, or when the pass itself is killed, since one missed touch locks
 the key and the next request then waits on pinentry without end. A killed
 commit is put back, keeping the signatures before it, unless it is the
-first. A refusal in a fold of `fixup!`, `amend!` or `squash!` commits, or a
-killed first commit, undoes the rebase instead, and `git sign-pass --resume`
-signs from the start. Either way it says how many touches carrying on
+first. A killed first commit, or a refusal in a fold of `fixup!`, `amend!`
+or `squash!` commits that a pass of an earlier build started, undoes the
+rebase instead, and `git sign-pass --resume` signs from the start. Either way it says how many touches carrying on
 needs. The automatic retry runs outside the terminal's foreground group, so
 a signer that asks for a PIN on the terminal (pinentry-tty or -curses) when
 standard input is not one cannot get it there: unlock the key first, or run
@@ -212,8 +217,10 @@ running. If it stops with a rebase in progress, run
 
 When standard output is not a terminal (an agent's run, or a `!` run) the
 output is brief: one line of what it will sign, one telling you to touch the
-key, a progress line every 25 signatures, one line per push, and the JSON
-summary; git's own output is shown only if a command fails. `--brief` and
+key, a progress line every 25 signatures and one when signing is done, one
+line per branch for each push URL, and the JSON summary. Git's own output is
+left out, but when a command fails, its standard error, less the rebase's
+progress lines, is shown. `--brief` and
 `--no-brief` force either, so a `!` run in the session is fine. Pass `--base REF` when the
 branch does not start from `origin`'s default branch or the local `main` or
 `master`.

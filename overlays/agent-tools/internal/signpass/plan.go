@@ -29,10 +29,20 @@ type plan struct {
 	// Next is the step after the one running.
 	Next int `json:"next"`
 	// Key is the branch whose push state holds the plan's push.
-	Key         string   `json:"key"`
-	Push        bool     `json:"push,omitempty"`
-	SetUpstream bool     `json:"setUpstream,omitempty"`
-	Moved       []string `json:"moved,omitempty"`
+	Key         string `json:"key"`
+	Push        bool   `json:"push,omitempty"`
+	SetUpstream bool   `json:"setUpstream,omitempty"`
+	Squash      bool   `json:"squash,omitempty"`
+	// Unsquashed names, by branch, the ref keeping each tip the squash
+	// folded, which the push is leased on (pushes.Unsquashed).
+	Unsquashed map[string]string `json:"unsquashed,omitempty"`
+	// Backups are the earlier copies those refs held (pushes.Backups).
+	Backups map[string]string `json:"backups,omitempty"`
+	Moved   []string          `json:"moved,omitempty"`
+	// Signed is, by branch, the tip its last step wrote (pushes.Signed).
+	Signed map[string]string `json:"signed,omitempty"`
+	// Rewrites are the steps' rewrites left for the push (pushes.Rewrites).
+	Rewrites []commitRewrites `json:"rewrites,omitempty"`
 	// Unmoved are the named branches the pass leaves where they are that it
 	// pushes too (unpushed); Held says why it pushes some others not.
 	Unmoved []string          `json:"unmoved,omitempty"`
@@ -67,13 +77,17 @@ type step struct {
 
 // Plan signs several branches in one pass, each from wherever it is checked
 // out, and prints what it will do before the first key touch. Every check that
-// can refuse runs first, including an unsigned rehearsal of every squash and
-// every fork's replay. With push or setUpstream, every branch that moved is
-// pushed at the end, as a single-branch pass pushes (pushAll), and so is each
-// named branch that did not move when unpushed picks it.
-func Plan(ctx context.Context, base string, names []string, push, setUpstream bool) (any, error) {
+// can refuse runs first, including an unsigned rehearsal of every fork's
+// replay. With Options.Squash, the named stacks are squashed first, together
+// (squashFirst), which refuses a fork whose sibling is not named. With push or setUpstream, every branch that moved
+// is pushed at the end, as a single-branch pass pushes (pushAll), and so is
+// each named branch that did not move when unpushed picks it.
+func Plan(ctx context.Context, base string, names []string, push, setUpstream bool) (_ any, err error) {
 	if base != "" && len(names) > 1 {
 		return nil, refuse("--base applies to one branch; sign branches with different bases separately")
+	}
+	if err := squashPushes(ctx, push, setUpstream); err != nil {
+		return nil, err
 	}
 	before, err := localBranches(ctx)
 	if err != nil {
@@ -83,60 +97,36 @@ func Plan(ctx context.Context, base string, names []string, push, setUpstream bo
 	if err != nil {
 		return nil, err
 	}
-	tips, err = orderTops(ctx, base, tips, before)
+	sort.Strings(tips)
+	pl := &plan{Key: named[0], Push: push, SetUpstream: setUpstream, Squash: options(ctx).Squash, Results: map[string]any{}}
+	before, moves, err := squashTops(ctx, base, tips, before)
 	if err != nil {
 		return nil, err
 	}
-	all, err := checkouts(ctx)
+	// Until the first step's pending state is saved, a refusal leaves
+	// nothing to resume, so the branches go back to what reviewers approved.
+	defer func() {
+		if !pl.began(ctx) {
+			err = undoSquash(ctx, moves, err)
+		}
+	}()
+	if pl.Unsquashed, pl.Backups = unsquashedRefs(moves); pl.Unsquashed != nil {
+		pl.Results["unsquashed"] = pl.Unsquashed
+	}
+	lines, moving, touches, commits, err := pl.prepareSteps(ctx, base, tips, before)
 	if err != nil {
 		return nil, err
 	}
-	where := map[string]checkout{}
-	for _, c := range all {
-		where[c.branch] = c
-	}
 
-	pl := &plan{Key: named[0], Push: push, SetUpstream: setUpstream, Results: map[string]any{}}
-	var lines, moving, allGains []string
-	touches, commits, pushBranches, pushURLs := 0, 0, 0, 0
-	for _, t := range tips {
-		prepared, signs, err := prepareStep(ctx, t, base, before, pl.Steps)
-		if err != nil {
-			return nil, err
-		}
-		if prepared == nil {
-			pl.Results[t] = map[string]string{"branch": t, "signed": "every commit since the base is already signed"}
-			lines = append(lines, fmt.Sprintf("%s: already signed", t))
-			continue
-		}
-		s := *prepared
-		stacked, gains, err := s.stackedGains(ctx, before, where)
-		if err != nil {
-			return nil, err
-		}
-		allGains = append(allGains, gains...)
-		touches += signatures(ctx, s.from, s.tip)
-		commits += signs
-		moving = append(append(moving, t), stacked...)
-		lines = append(lines, describe(s, pl.Steps, signs, stacked, gains))
-		pl.Steps = append(pl.Steps, s)
+	pushBranches, urls, pushLines, err := pl.preparePush(ctx, named, moving, base)
+	if err != nil {
+		return nil, err
 	}
-
-	if push || setUpstream {
-		var pushTouches int
-		var pushLines []string
-		pushBranches, pushURLs, pushTouches, pushLines, err = pl.preparePush(ctx, named, moving, base)
-		if err != nil {
-			return nil, err
-		}
-		touches += pushTouches
-		lines = append(lines, pushLines...)
-	}
+	touches += urls
+	lines = append(lines, pushLines...)
 	lines = append(lines, fmt.Sprintf("key touches: up to %d", touches))
 	if o := options(ctx); o.Brief {
-		sort.Strings(allGains)
-		announceGains(o.Err, allGains)
-		announce(o.Err, commits, len(moving), pushBranches, pushURLs, touches)
+		announce(o.Err, commits, len(moving), pushBranches, urls, touches)
 	} else {
 		fmt.Fprintf(o.Err, "git sign-pass plan:\n  %s\n", strings.Join(lines, "\n  "))
 	}
@@ -144,65 +134,71 @@ func Plan(ctx context.Context, base string, names []string, push, setUpstream bo
 	return runPlan(ctx, pl)
 }
 
-// orderTops puts a fold's carrier before a sibling that needs its target's
-// folded copy. Shared folds and folds into a carrier's own tail need no order.
-func orderTops(ctx context.Context, base string, tips []string, before map[string]string) ([]string, error) {
-	sort.Strings(tips)
-	var tops []signingTop
-	for _, name := range tips {
-		t, err := readSigningTop(ctx, base, name, before[name])
-		if err != nil {
-			return nil, err
-		}
-		tops = append(tops, t)
-	}
-	predecessors, err := foldPredecessors(tops)
+// prepareSteps adds a step to pl for each of tips that has commits to sign,
+// and returns the plan's line for each tip, the branches the steps move,
+// and the key touches and signatures they take.
+func (pl *plan) prepareSteps(ctx context.Context, base string, tips []string, before map[string]string) (lines, moving []string, touches, commits int, err error) {
+	all, err := checkouts(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, 0, err
 	}
-	var ordered []string
-	done := map[string]bool{}
-	for len(ordered) < len(tops) {
-		ready := readyTop(tops, done, predecessors)
-		if ready == "" {
-			var remaining []string
-			for _, t := range tops {
-				if !done[t.name] {
-					remaining = append(remaining, t.name)
-				}
-			}
-			return nil, refuse("cannot order shared folds on %s; their carriers require each other first. Restack the folds into shared history before signing these tops together", strings.Join(remaining, ", "))
+	where := map[string]checkout{}
+	for _, c := range all {
+		where[c.branch] = c
+	}
+	for _, t := range tips {
+		prepared, signs, err := prepareStep(ctx, t, base, before, pl.Steps)
+		if err != nil {
+			return nil, nil, 0, 0, err
 		}
-		ordered = append(ordered, ready)
-		done[ready] = true
+		if prepared == nil {
+			pl.Results[t] = map[string]string{"branch": t, "signed": "every commit since the base is already signed"}
+			lines = append(lines, fmt.Sprintf("%s: already signed", t))
+			continue
+		}
+		s := *prepared
+		stacked, err := s.stacked(ctx, before, where)
+		if err != nil {
+			return nil, nil, 0, 0, err
+		}
+		touches += signatures(ctx, s.from, s.tip)
+		commits += signs
+		moving = append(append(moving, t), stacked...)
+		lines = append(lines, describe(s, pl.Steps, signs, stacked))
+		pl.Steps = append(pl.Steps, s)
 	}
-	return ordered, nil
+	return lines, moving, touches, commits, nil
+}
+
+// began reports whether pl's first step has started signing: its pending
+// state is saved, which --resume carries on from, or its result recorded.
+func (pl *plan) began(ctx context.Context) bool {
+	if pl.Next == 0 {
+		return false
+	}
+	first := pl.Steps[0].Branch
+	if _, ok := pl.Results[first]; ok || pl.Next > 1 {
+		return true
+	}
+	path, err := statePath(ctx, "pending", first)
+	return err != nil || exists(path)
 }
 
 // rehearseStep checks a step that shares nothing with an earlier one, as a
 // single-branch pass does, and returns how many commits it signs.
-func rehearseStep(ctx context.Context, s *step, squash bool) (int, error) {
+func rehearseStep(ctx context.Context, s *step) (int, error) {
 	s.rehearsedFrom, s.rehearsedTip = s.from, s.tip
-	if !squash {
-		n, err := git.In(ctx).Run("rev-list", "--count", s.from+".."+s.tip)
-		var count int
-		fmt.Sscan(n, &count)
-		return count, err
-	}
-	kept, err := keptCommits(ctx, s.from, s.tip)
-	if err != nil {
-		return 0, err
-	}
-	s.rehearsedTip, err = rehearseSquash(ctx, s.from, s.tip, kept)
-	return len(kept), err
+	n, err := git.In(ctx).Run("rev-list", "--count", s.from+".."+s.tip)
+	var count int
+	fmt.Sscan(n, &count)
+	return count, err
 }
 
 // rehearseFork replays a fork's later child onto the rehearsed copy of its
 // fork point, unsigned, and checks that the child gains exactly what that
-// copy gained over the fork point: nothing, unless a fixup above the fork
-// point folded into a commit below it.
+// copy gained over the fork point: nothing, as a pass folds nothing.
 func rehearseFork(ctx context.Context, s *step, e *step) (int, error) {
-	if _, _, err := RangeStart(ctx, s.from, s.tip); err != nil {
+	if _, _, err := RangeStart(ctx, s.from, s.tip, false); err != nil {
 		return 0, err
 	}
 	kept, err := keptCommits(ctx, e.from, s.from)
@@ -218,14 +214,8 @@ func rehearseFork(ctx context.Context, s *step, e *step) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	all, _ := git.In(ctx).Run("rev-list", "--count", s.Fork+".."+s.tip)
-	s.Fixups = all != fmt.Sprint(len(own))
 	what := fmt.Sprintf("replaying %s onto the signed copy of its fork point %.12s", s.Branch, s.Fork)
-	args := []string{"--force-rebase", "--onto", onto, s.Fork}
-	if s.Fixups {
-		args = append([]string{"-i", "--autosquash"}, args...)
-	}
-	head, err := rehearse(ctx, what, "restack it by hand", s.tip, args...)
+	head, err := rehearse(ctx, what, "restack it by hand", s.tip, "--force-rebase", "--no-autosquash", "--onto", onto, s.Fork)
 	if err != nil {
 		return 0, err
 	}
@@ -311,7 +301,7 @@ func checkClean(ctx context.Context, c checkout, own bool) error {
 		"(unsigned), stash them or remove them there, then run the pass again", c.branch, c.path)
 }
 
-func describe(s step, steps []step, signs int, stacked, gains []string) string {
+func describe(s step, steps []step, signs int, stacked []string) string {
 	where := "in " + s.Dir
 	if s.Dir == "" {
 		where = "in a throwaway worktree"
@@ -324,9 +314,6 @@ func describe(s step, steps []step, signs int, stacked, gains []string) string {
 	line := fmt.Sprintf("%s: %s, %s", s.Branch, what, where)
 	if len(stacked) > 0 {
 		line += "; moves " + strings.Join(stacked, ", ")
-	}
-	if len(gains) > 0 {
-		line += "; " + gainsPhrase(gains)
 	}
 	return line
 }
@@ -408,8 +395,12 @@ func (s *step) enter(ctx context.Context) (context.Context, error) {
 // where it removed the throwaway one ctx was aimed at.
 func (pl *plan) record(ctx context.Context, s *step, result map[string]any, moved map[string]string) context.Context {
 	pl.Results[s.Branch] = result
-	for b := range moved {
+	for b, tip := range moved {
 		pl.Moved = append(pl.Moved, b)
+		if pl.Signed == nil {
+			pl.Signed = map[string]string{}
+		}
+		pl.Signed[b] = tip
 	}
 	if s.Temp != "" {
 		if main, err := mainWorktree(ctx); err == nil {
@@ -449,7 +440,7 @@ func (s *step) prepareFork(ctx context.Context, e step) (*pending, error) {
 	tip := "refs/heads/" + s.Branch
 	p := &pending{Branch: s.Branch, Start: onto, Onto: onto, Fork: s.Fork, Fixups: s.Fixups, Shape: s.Shape,
 		Before: before, Stacked: stackedIn(ctx, before, s.Branch, s.Fork, tip), Trees: map[string]string{}}
-	if p.Lands, err = landings(ctx, before, p.Stacked, s.Fork); err != nil {
+	if p.Lands, err = landings(ctx, before, p.Stacked, s.Fork, s.Fixups); err != nil {
 		return nil, err
 	}
 	for _, b := range append([]string{s.Branch}, p.Stacked...) {
@@ -494,7 +485,7 @@ func prepareStep(ctx context.Context, t, base string, before map[string]string, 
 			return nil, 0, err
 		}
 	}
-	start, squash, err := RangeStart(ctx, b, s.tip)
+	start, _, err := RangeStart(ctx, b, s.tip, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -514,7 +505,7 @@ func prepareStep(ctx context.Context, t, base string, before map[string]string, 
 	var signs int
 	if s.From < 0 {
 		s.Base = b
-		if signs, err = rehearseStep(ctx, &s, squash); err != nil {
+		if signs, err = rehearseStep(ctx, &s); err != nil {
 			return nil, 0, err
 		}
 	} else if signs, err = rehearseFork(ctx, &s, &previous[s.From]); err != nil {
@@ -552,10 +543,15 @@ func (s *step) checkWorktrees(ctx context.Context, stacked []string, where map[s
 	return nil
 }
 
-func (pl *plan) preparePush(ctx context.Context, named, moving []string, base string) (int, int, int, []string, error) {
+// preparePush plans the pushes after the steps: it returns how many
+// branches go to how many distinct push URLs, one touch each, and the
+// plan's lines for them.
+func (pl *plan) preparePush(ctx context.Context, named, moving []string, base string) (int, int, []string, error) {
+	if !pl.Push && !pl.SetUpstream {
+		return 0, 0, nil, nil
+	}
 	var err error
 	var lines []string
-	touches := 0
 	var unmoved []string
 	for _, n := range named {
 		if !slices.Contains(moving, n) {
@@ -563,16 +559,16 @@ func (pl *plan) preparePush(ctx context.Context, named, moving []string, base st
 		}
 	}
 	if pl.Unmoved, pl.Held, err = unpushed(ctx, unmoved, base, pl.SetUpstream, "run the pass again"); err != nil {
-		return 0, 0, 0, nil, err
+		return 0, 0, nil, err
 	}
 	byRemote, skipped, err := pushTargets(ctx, slices.Concat(moving, pl.Unmoved), pl.SetUpstream, "run the pass again")
 	if err != nil {
-		return 0, 0, 0, nil, err
+		return 0, 0, nil, err
 	}
 	if err := sshmux.Check(ctx, "run the pass again"); err != nil {
-		return 0, 0, 0, nil, err
+		return 0, 0, nil, err
 	}
-	pushBranches, pushURLs := pushShare(ctx, byRemote)
+	pushBranches, urls := pushShare(ctx, byRemote)
 	remotes := make([]string, 0, len(byRemote))
 	for r := range byRemote {
 		remotes = append(remotes, r)
@@ -584,9 +580,8 @@ func (pl *plan) preparePush(ctx context.Context, named, moving []string, base st
 			bs = append(bs, t.branch)
 		}
 		sort.Strings(bs)
-		urls, _ := git.In(ctx).Run("remote", "get-url", "--push", "--all", r)
-		n := len(strings.Fields(urls))
-		touches += n
+		listed, _ := pushURLs(ctx, r, "")
+		n := len(slices.Compact(slices.Sorted(slices.Values(listed))))
 		lines = append(lines, fmt.Sprintf("push to %s (%d URL(s)): %s", r, n, strings.Join(bs, ", ")))
 	}
 	for _, b := range slices.Sorted(maps.Keys(skipped)) {
@@ -595,80 +590,7 @@ func (pl *plan) preparePush(ctx context.Context, named, moving []string, base st
 	for _, b := range slices.Sorted(maps.Keys(pl.Held)) {
 		lines = append(lines, fmt.Sprintf("%s: %s", b, pl.Held[b]))
 	}
-	return pushBranches, pushURLs, touches, lines, nil
-}
-
-type topFold struct{ commit, target string }
-type signingTop struct {
-	name     string
-	commits  map[string]bool
-	folds    []topFold
-	rewrites bool
-}
-
-func readSigningTop(ctx context.Context, base, name, tip string) (signingTop, error) {
-	b := base
-	if b == "" {
-		var err error
-		if b, err = DefaultBase(ctx, name); err != nil {
-			return signingTop{}, err
-		}
-	}
-	commits, err := readRange(ctx, b, tip)
-	if err != nil {
-		return signingTop{}, err
-	}
-	t := signingTop{name: name, commits: map[string]bool{}}
-	for i, c := range commits {
-		t.commits[c.sha] = true
-		t.rewrites = t.rewrites || c.unsigned
-		at, err := foldTarget(commits, i)
-		if err != nil {
-			return signingTop{}, err
-		}
-		if at >= 0 {
-			t.folds = append(t.folds, topFold{c.sha, commits[at].sha})
-			t.rewrites = true
-		}
-	}
-	return t, nil
-}
-
-func foldPredecessors(tops []signingTop) (map[string]map[string]bool, error) {
-	predecessors := map[string]map[string]bool{}
-	for _, carrier := range tops {
-		for _, f := range carrier.folds {
-			for _, sibling := range tops {
-				if !sibling.commits[f.target] || sibling.commits[f.commit] {
-					continue
-				}
-				if !sibling.rewrites {
-					return nil, refuse("%s is already signed but needs %s's fold into %.12s; restack it onto that folded history before signing these tops together", sibling.name, carrier.name, f.target)
-				}
-				if predecessors[sibling.name] == nil {
-					predecessors[sibling.name] = map[string]bool{}
-				}
-				predecessors[sibling.name][carrier.name] = true
-			}
-		}
-	}
-	return predecessors, nil
-}
-
-func readyTop(tops []signingTop, done map[string]bool, predecessors map[string]map[string]bool) string {
-	for _, t := range tops {
-		if done[t.name] {
-			continue
-		}
-		blocked := false
-		for p := range predecessors[t.name] {
-			blocked = blocked || !done[p]
-		}
-		if !blocked {
-			return t.name
-		}
-	}
-	return ""
+	return pushBranches, urls, lines, nil
 }
 
 func (pl *plan) preparePending(ctx context.Context, s *step) (*pending, map[string]string, error) {
@@ -693,7 +615,8 @@ func (pl *plan) preparePending(ctx context.Context, s *step) (*pending, map[stri
 
 func (pl *plan) push(ctx context.Context) (map[string]string, error) {
 	branches := slices.Sorted(slices.Values(append(pl.Moved, pl.Unmoved...)))
-	pushed, err := pushAll(ctx, pl.Key, pushes{Branches: slices.Compact(branches), SetUpstream: pl.SetUpstream})
+	pushed, err := pushAll(ctx, pl.Key, pushes{Branches: slices.Compact(branches), SetUpstream: pl.SetUpstream, Squash: pl.Squash,
+		Unsquashed: pl.Unsquashed, Backups: pl.Backups, Signed: pl.Signed, Rewrites: pl.Rewrites})
 	if err != nil {
 		return nil, err
 	}
@@ -705,25 +628,11 @@ func (pl *plan) push(ctx context.Context) (map[string]string, error) {
 	return pushed, nil
 }
 
-func (s *step) stackedGains(ctx context.Context, before map[string]string, where map[string]checkout) ([]string, []string, error) {
+// stacked lists the branches s moves, refusing unless each can be moved.
+func (s *step) stacked(ctx context.Context, before map[string]string, where map[string]checkout) ([]string, error) {
 	stacked := stackedIn(ctx, before, s.Branch, s.from, s.tip)
 	if err := inProgress(ctx, append([]string{s.Branch}, stacked...)); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if err := s.checkWorktrees(ctx, stacked, where); err != nil {
-		return nil, nil, err
-	}
-	lands, err := landings(ctx, before, stacked, s.from)
-	if err != nil {
-		return nil, nil, err
-	}
-	gains, err := gaining(ctx, lands, before, s.from, s.rehearsedFrom, s.rehearsedTip)
-	if err != nil {
-		return nil, nil, err
-	}
-	// Only a fork's later child may end with other files at its tip.
-	if mustTree(ctx, s.rehearsedTip) != mustTree(ctx, s.tip) {
-		gains = append(gains, s.Branch)
-	}
-	return stacked, gains, nil
+	return stacked, s.checkWorktrees(ctx, stacked, where)
 }

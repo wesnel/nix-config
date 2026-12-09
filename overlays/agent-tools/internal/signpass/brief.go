@@ -126,12 +126,18 @@ func plural(n int, noun string) string {
 }
 
 // pushShare counts what a push plan sends: the branches it pushes, and the
-// push URLs they go to, each of which is one SSH login and so one touch.
+// push URLs they go to, each of which is one SSH login and so one touch. A
+// URL counts once however often the remotes list it, as planPush pushes to
+// it once. A remote whose URLs pushURLs refuses counts none: planPush
+// refuses it before any push.
 func pushShare(ctx context.Context, byRemote map[string][]target) (branches, urls int) {
+	seen := map[string]bool{}
 	for remote, targets := range byRemote {
-		out, _ := git.In(ctx).Run("remote", "get-url", "--push", "--all", remote)
-		urls += len(bytes.Fields([]byte(out)))
+		listed, _ := pushURLs(ctx, remote, "")
+		for _, url := range listed {
+			seen[url] = true
+		}
 		branches += len(targets)
 	}
-	return branches, urls
+	return branches, len(seen)
 }

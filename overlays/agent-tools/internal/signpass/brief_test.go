@@ -36,3 +36,31 @@ func TestBriefWriter(t *testing.T) {
 		t.Errorf("the whole of stderr is %q", w.all.String())
 	}
 }
+
+// A brief pass counts a push URL once, as planPush pushes to it once, however
+// many times its remotes list it.
+func TestPushShare(t *testing.T) {
+	t.Parallel()
+	const (
+		hub    = "git@github.com:o/r.git"
+		mirror = "git@git.sr.ht:~o/r"
+	)
+	t.Run("one remote lists a URL twice", func(t *testing.T) {
+		t.Parallel()
+		ctx := faked(t, says(hub+"\n"+hub+"\n"+mirror+"\n", "remote", "get-url", "--push", "--all", "origin"))
+		branches, urls := pushShare(ctx, map[string][]target{"origin": {{branch: "low"}, {branch: "high"}}})
+		if branches != 2 || urls != 2 {
+			t.Errorf("pushShare = %d branches, %d URLs; want 2 branches, 2 URLs", branches, urls)
+		}
+	})
+	t.Run("two remotes share a URL", func(t *testing.T) {
+		t.Parallel()
+		ctx := faked(t,
+			says(hub+"\n", "remote", "get-url", "--push", "--all", "origin"),
+			says(hub+"\n", "remote", "get-url", "--push", "--all", "fork"))
+		branches, urls := pushShare(ctx, map[string][]target{"origin": {{branch: "low"}}, "fork": {{branch: "high"}}})
+		if branches != 2 || urls != 1 {
+			t.Errorf("pushShare = %d branches, %d URLs; want 2 branches, 1 URL", branches, urls)
+		}
+	})
+}

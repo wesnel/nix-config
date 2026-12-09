@@ -216,8 +216,8 @@ func TestCheckOpen(t *testing.T) {
 // localStack is a checkout of o/r, with origin's trunk fetched, and these
 // branches: parent on trunk and child on parent, each adding a file; aside,
 // on trunk but not on parent; empty, with no commits of its own; period,
-// whose commit's subject ends with one; reworded, with an amend! that fixes
-// it; attributed, whose fixup! credits a co-author; and grandchild, on child.
+// whose commit's subject ends with one; reworded, a commit like
+// period's with an amend! that rewords it; attributed, whose fixup! credits a co-author; and grandchild, on child.
 // The commit IDs and git's answers about them are a real git's, from
 // commits by T <t@e> at 2026-01-01T00:00:00Z; pushed adds what GitHub has.
 type localStack struct {
@@ -368,11 +368,14 @@ func TestCheckLocal(t *testing.T) {
 		})
 	}
 
+	// The signing pass keeps the amend! as a commit of its own and signs
+	// the message it rewords as it stands, so opening refuses that message.
 	t.Run("message an amend! rewords", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		if _, _, err := checkLocal(s.ctx, repo, "reworded", "trunk", s.trunk, s.resolve("reworded"), false); err != nil {
-			t.Errorf("a message an amend! rewords: %v", err)
+		_, _, err := checkLocal(s.ctx, repo, "reworded", "trunk", s.trunk, s.resolve("reworded"), false)
+		if _, ok := err.(Refusal); !ok || !strings.Contains(err.Error(), `"Add x."`) {
+			t.Errorf("a message an amend! rewords: %v; want a refusal naming \"Add x.\"", err)
 		}
 	})
 
@@ -388,6 +391,37 @@ func TestCheckLocal(t *testing.T) {
 			t.Errorf("upstream: %s", got)
 		}
 	})
+}
+
+// lintNew's refusal says how to mend the message: an amend! that rewords a
+// kept commit, folded in, or, where the message is an amend!'s or
+// squash!'s own, whose body folding would carry into its target, the fold
+// made again without the offending text, in a rebase that folds nothing
+// even where rebase.autoSquash is set.
+func TestLintNew(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, message, advice, not string }{
+		{name: "a kept commit", message: "Add x.\n", advice: "commit an amend! that rewords it"},
+		{name: "a fixup!", message: "fixup! Add x\n\nCo-Authored-By: C <c@e>\n", advice: "fold the folds in"},
+		{name: "an amend!", message: "amend! Add x\n\nAdd x\n\nCo-Authored-By: C <c@e>\n",
+			advice: "make the amend! again without that text, rewording it in `git -c commit.gpgsign=false rebase -i --no-autosquash --keep-base BASE`",
+			not:    "fold the folds in"},
+		{name: "a squash!", message: "squash! Add x\n\nMore.\n\nCo-Authored-By: C <c@e>\n",
+			advice: "make the squash! again without that text, rewording it in `git -c commit.gpgsign=false rebase -i --no-autosquash --keep-base BASE`",
+			not:    "fold the folds in"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			co := newCheckout(t, "br")
+			co.reply(gittest.Reply{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", "br", "--not", "trunk"},
+				Stdout: c.message + "\x00T <t@e>\x01\n"})
+			err := lintNew(inRepo(t, co), "br", "br", []string{"trunk"})
+			if _, ok := err.(Refusal); !ok || !strings.Contains(err.Error(), c.advice) ||
+				(c.not != "" && strings.Contains(err.Error(), c.not)) {
+				t.Errorf("lintNew: %v; want a refusal saying %q", err, c.advice)
+			}
+		})
+	}
 }
 
 // TestCheckLocalParent covers a branch that contains a branch GitHub has

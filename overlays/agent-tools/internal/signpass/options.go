@@ -23,13 +23,29 @@ type Options struct {
 	Err io.Writer
 	// Brief makes a pass print only what someone reading its output later
 	// needs: what it will sign, one line for the touches, a progress line
-	// every progressEvery signatures, one line per push, and anything git
-	// reports as an error, in full. Git's own account of a rebase or a push
-	// is left out.
+	// every progressEvery signatures and one when signing is done, one line
+	// per branch for each push URL, and, when a git command fails, its
+	// standard error less the rebase's progress lines (runGit). Git's own
+	// account of a rebase or a push is left out.
 	Brief bool
 	// NotifyID is the --notify ID the pass runs with, which every command it
 	// prints for resuming carries.
 	NotifyID string
+	// Squash folds the stack's fixup!, amend! and squash! commits into the
+	// commits they name before signing; without it the pass signs them as
+	// commits of their own. It is for a stack whose pull requests are
+	// approved at the heads every push URL holds, so the pass refuses
+	// unless it pushes, every branch it moves tracks its own name there,
+	// and each tip equals that branch at every push URL; and it refuses a
+	// fold into a commit of a lower branch, or of a branch outside the
+	// stack, so no pull request's files change.
+	Squash bool
+	// Expect binds a squash to the heads its pull requests were approved at:
+	// by branch, the full object ID that branch's local tip must be. Under
+	// Squash, each branch it names must be in a stack the pass squashes,
+	// which squashFirst checks before it moves anything or touches the key;
+	// without Squash it is refused.
+	Expect map[string]string
 	// With no terminal to ask, a step the key refused is retried Retries
 	// times, each after RetryWait, and the retried signature, with
 	// everything git started for it, is killed after RetryTimeout. One

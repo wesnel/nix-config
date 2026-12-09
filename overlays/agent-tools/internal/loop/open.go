@@ -185,27 +185,35 @@ func fetchedBaseCommits(ctx context.Context, remotes []string, base string, base
 	return baseCommits
 }
 
-// lintNew refuses unless the commits local has and known lacks pass
-// history.LintMessage: each fold as it is, and the rest as the signing
-// pass will leave them.
+// lintNew refuses unless every commit local has and known lacks passes
+// history.LintMessage as it stands: the signing pass keeps fixup!, amend!
+// and squash! commits and signs each one unchanged, so a fold does not
+// mend the message it targets until it is folded in. An amend! or squash!
+// carries its body into its target when folded, so the advice for one is
+// to make it again without the offending text.
 func lintNew(ctx context.Context, branch, local string, known []string) error {
 	commits, err := history.Log(ctx, append([]string{local, "--not"}, known...)...)
 	if err != nil {
 		return err
 	}
-	check := history.Squashed(commits)
 	for _, c := range commits {
-		if kind, _ := history.Fold(c.Message); kind != history.Kept {
-			check = append(check, c)
+		problems := history.LintMessage(ctx, c.Message)
+		if len(problems) == 0 {
+			continue
 		}
-	}
-	for _, c := range check {
-		if problems := history.LintMessage(ctx, c.Message); len(problems) > 0 {
-			return refuse("%s's commit %q has a message where %s. Fix it before opening: reword a commit with an amend! commit "+
-				"(`git -c commit.gpgsign=false commit --allow-empty -m 'amend! SUBJECT' -m 'NEW MESSAGE'`), "+
-				"or commit a fixup again without what is wrong, then run `agent-pr open` again",
-				branch, history.Subject(c.Message), strings.Join(problems, ", and "))
+		fix := "unless it is a fold itself, commit an amend! that rewords it " +
+			"(`git -c commit.gpgsign=false commit --allow-empty -m 'amend! SUBJECT' -m 'NEW MESSAGE'`); then fold the folds in with " +
+			"`git -c commit.gpgsign=false rebase --autosquash --keep-base BASE`"
+		if kind, _ := history.Fold(c.Message); kind == history.Amend || kind == history.Squash {
+			// --no-autosquash: with rebase.autoSquash set, the rebase would
+			// fold this commit, and every review chunk, into its target.
+			fold, _, _ := strings.Cut(history.Subject(c.Message), " ")
+			fix = "folding it would carry that text into the commit it targets, so make the " + fold +
+				" again without that text, rewording it in `git -c commit.gpgsign=false rebase -i --no-autosquash --keep-base BASE`"
 		}
+		return refuse("%s's commit %q has a message where %s, and the signing pass signs every commit as it stands. "+
+			"Fix it before opening: %s, BASE the branch the pull request goes into, and run `agent-pr open` again",
+			branch, history.Subject(c.Message), strings.Join(problems, ", and "), fix)
 	}
 	return nil
 }

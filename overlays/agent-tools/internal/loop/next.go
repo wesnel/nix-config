@@ -143,7 +143,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		return nil, err
 	}
 	empty := n == "0"
-	start, _, err := signpass.RangeStart(ctx, base, tip)
+	start, _, err := signpass.RangeStart(ctx, base, tip, false)
 	if err != nil {
 		return nil, err
 	}

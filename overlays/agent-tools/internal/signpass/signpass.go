@@ -1,5 +1,7 @@
 // Package signpass re-signs a branch's unsigned commits with the hardware
-// key, squashing fixups first, for any repository and any workflow.
+// key, for any repository and any workflow. It signs fixup!, amend! and
+// squash! commits as commits of their own, and with Options.Squash folds
+// them into the commits they name first.
 package signpass
 
 import (
@@ -7,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -36,10 +37,12 @@ type pending struct {
 	Start  string            `json:"start"` // parent of the oldest commit re-signed
 	Shape  []string          `json:"shape"` // tree, author and message per commit, when nothing is squashed
 	Before map[string]string `json:"before"`
-	// When fixups are squashed: the commits that remain. Trees are the files
-	// of the branches in the range, which the pass changes only by folding
-	// into a branch's commits fixups it does not contain: on a branch below
-	// the tip, or on any branch of a fork's later child.
+	// When the rebase squashes fixups, which only a pass an earlier build
+	// started does: the commits that remain. Trees are the files of the
+	// branches in the range, which the pass changes only by folding into a
+	// branch's commits fixups it does not contain: on a branch below the
+	// tip, or on any branch of a fork's later child. They stay so --resume
+	// can finish such a pass.
 	Squash bool              `json:"squash,omitempty"`
 	Kept   []history.Commit  `json:"kept,omitempty"`
 	Trees  map[string]string `json:"trees,omitempty"`
@@ -65,13 +68,18 @@ type pending struct {
 	Fixups bool   `json:"fixups,omitempty"`
 	// Plan is the rest of a multi-branch pass, which --resume carries on with.
 	Plan *plan `json:"plan,omitempty"`
+	// Unsquashed names, by branch, the ref holding its tip from before
+	// squashFirst folded it; its push, resumed or not, checks every URL as
+	// a squash's must (pushes.Squash).
+	Unsquashed map[string]string `json:"unsquashed,omitempty"`
+	// Backups are the earlier copies those refs held (pushes.Backups).
+	Backups map[string]string `json:"backups,omitempty"`
 
 	// The push flags this run of a single-branch pass has, which the command
 	// it prints for resuming repeats.
 	push, setUpstream bool
-	// gains are the stacked branches the unsigned rehearsal found gaining
-	// fixups they do not contain (see gaining).
-	gains []string
+	// rewrites are what finish left for the push to record (pushes.Rewrites).
+	rewrites []commitRewrites
 }
 
 // resume is the command that resumes p.
@@ -161,9 +169,8 @@ func busyBranch(ctx context.Context, path string) string {
 
 // detach takes each stacked branch's worktree off its branch, at the same
 // commit, so the rebase can move the branch. The worktrees must be clean:
-// switching back may change their files (a lower branch gains the fixups
-// folded into it), and a change or an untracked file there could make that
-// fail once keys have been touched. Ignored files may stay; reattach checks
+// a change or an untracked file there could make switching back fail once
+// keys have been touched. Ignored files may stay; reattach checks
 // that none is in the way.
 func detach(ctx context.Context, p *pending, checkouts []checkout) error {
 	var mine []checkout
@@ -245,19 +252,20 @@ func exists(path string) bool {
 }
 
 // RangeStart is the parent of the oldest commit the pass has to rewrite: the
-// oldest unsigned commit, or an older one that a fixup!, amend! or squash!
-// folds into, or "" when base..tip has nothing to sign. It also reports
-// whether there is anything to fold, and refuses a fold whose target is not
-// in base..tip. A commit is unsigned when its object has no signature header
-// for the repository's object format, the one git reads (gpgsig, or
-// gpgsig-sha256 in a SHA-256 repository): no verifier runs, so agent-pr
-// next, which only reads, can call it.
-func RangeStart(ctx context.Context, base, tip string) (string, bool, error) {
+// oldest unsigned commit, or, with squash, an older one that a fixup!,
+// amend! or squash! folds into; or "" when base..tip has nothing to rewrite.
+// It also reports whether base..tip holds anything to fold, whether or not
+// it is signed, and refuses a fold whose target is not in base..tip. A
+// commit is unsigned when its object has no signature header for the
+// repository's object format, the one git reads (gpgsig, or gpgsig-sha256
+// in a SHA-256 repository): no verifier runs, so agent-pr next, which only
+// reads, can call it.
+func RangeStart(ctx context.Context, base, tip string, squash bool) (string, bool, error) {
 	commits, err := readRange(ctx, base, tip)
 	if err != nil {
 		return "", false, err
 	}
-	oldest, fixups := len(commits), false
+	oldest, folds := len(commits), false
 	for i, c := range commits {
 		if c.unsigned && i < oldest {
 			oldest = i
@@ -267,16 +275,16 @@ func RangeStart(ctx context.Context, base, tip string) (string, bool, error) {
 			return "", false, err
 		}
 		if target >= 0 {
-			fixups = true
-			if target < oldest {
+			folds = true
+			if squash && target < oldest {
 				oldest = target
 			}
 		}
 	}
 	if oldest == len(commits) {
-		return "", false, nil
+		return "", folds, nil
 	}
-	return commits[oldest].sha + "^", fixups, nil
+	return commits[oldest].sha + "^", folds, nil
 }
 
 type rangeCommit struct {
@@ -326,16 +334,17 @@ func foldTarget(commits []rangeCommit, i int) (int, error) {
 	return -1, refuse("%q folds into a commit that is not on this branch; retarget it", commits[i].subject)
 }
 
-// rehearseSquash squashes start..tip unsigned in a throwaway worktree, and
-// checks the commits that remain and the files at the tip, so a conflict or a
-// change shows up before any key touch. It returns the squashed tip.
-func rehearseSquash(ctx context.Context, start, tip string, kept []history.Commit) (string, error) {
+// rehearseSquash squashes from..tip onto onto (from itself, or a copy of it
+// with its files) unsigned in a throwaway worktree, and checks the commits
+// that remain and the files at the tip, so a conflict or a change shows up
+// before any key touch. It returns the squashed tip.
+func rehearseSquash(ctx context.Context, from, onto, tip string, kept []history.Commit) (string, error) {
 	head, err := rehearse(ctx, "squashing", "retarget that fixup at a later commit", tip,
-		"-i", "--autosquash", "--force-rebase", start)
+		"-i", "--autosquash", "--force-rebase", "--onto", onto, from)
 	if err != nil {
 		return "", err
 	}
-	if err := history.Match(ctx, kept, start, head, tip); err != nil {
+	if err := history.Match(ctx, kept, onto, head, tip); err != nil {
 		return "", err
 	}
 	if a, _ := git.In(ctx).Run("rev-parse", head+"^{tree}"); a != mustTree(ctx, tip) {
@@ -424,10 +433,25 @@ func statePath(ctx context.Context, kind, branch string) (string, error) {
 
 // pushes are the branches a signed pass has still to push and, once the push
 // is planned (planPush), each push URL's share of it. Checked are those the
-// pass did not move, as unpushed checked them.
+// pass did not move, as unpushed checked them. Squash is set for a pass that
+// squashed (Options.Squash), whose push URLs must each hold every branch.
+// Unsquashed names, by branch, the ref keeping the tip that the squash
+// folded, which reviewers approved: planning the push leases each such
+// branch on that tip rather than on its remote-tracking ref, which a fetch
+// while signing may have moved. Backups are, by branch, the copies of an
+// earlier squash those refs held, which a snapshot refusing the squash
+// before any push puts back (unsquash), but only onto a branch still at the
+// tip the pass signed, by branch in Signed. Rewrites are the rewrites of
+// the squashed branches, which the plans get only once every URL has the
+// branches, as an undone squash leaves the commits reviewers saw.
 type pushes struct {
 	Branches    []string               `json:"branches"`
 	SetUpstream bool                   `json:"setUpstream,omitempty"`
+	Squash      bool                   `json:"squash,omitempty"`
+	Unsquashed  map[string]string      `json:"unsquashed,omitempty"`
+	Backups     map[string]string      `json:"backups,omitempty"`
+	Signed      map[string]string      `json:"signed,omitempty"`
+	Rewrites    []commitRewrites       `json:"rewrites,omitempty"`
 	URLs        []urlPush              `json:"urls,omitempty"`
 	Skipped     map[string]string      `json:"skipped,omitempty"`
 	Checked     map[string]checkedPush `json:"checked,omitempty"`
@@ -440,9 +464,12 @@ type checkedPush struct {
 	Lease string `json:"lease"`
 }
 
-// urlPush is what one push URL of Remote receives: Refs, one push each, in
-// order. Done is set once the URL has them all. NeedsSnapshot is set only
-// for new plans; false, including in legacy state, preserves the saved Old.
+// urlPush is what one push URL receives: Refs, one push each, in order, or
+// for a squash one atomic push (pushURL), whichever of the remotes sharing
+// the URL each tracks. Remote is the first of those remotes, and the remote
+// of each ref that names none, as state saved before refs named theirs has
+// it. Done is set once the URL has them all. NeedsSnapshot is set only for
+// new plans; false, including in legacy state, preserves the saved Old.
 type urlPush struct {
 	Remote        string    `json:"remote"`
 	URL           string    `json:"url"`
@@ -454,14 +481,24 @@ type urlPush struct {
 // refPush sends New to refs/heads/Branch, leased on Old: what the URL held
 // when that URL was first observed, or the original remote-tracking
 // expectation in legacy state. Empty means the URL must not have the branch.
+// Remote is the remote whose tracking ref the push moves (urlPush.remote).
 // With Publish, the remote's branch becomes Branch's upstream once every
 // URL has it. Done is set once this URL has it.
 type refPush struct {
 	Branch  string `json:"branch"`
+	Remote  string `json:"remote,omitempty"`
 	New     string `json:"new"`
 	Old     string `json:"old"`
 	Publish bool   `json:"publish,omitempty"`
 	Done    bool   `json:"done,omitempty"`
+}
+
+// remote is the remote r tracks at u: its own, or u's in older state.
+func (u urlPush) remote(r refPush) string {
+	if r.Remote != "" {
+		return r.Remote
+	}
+	return u.Remote
 }
 
 // inProgress refuses when a signing pass that has not finished involves any of
@@ -547,13 +584,19 @@ func DefaultBase(ctx context.Context, branch string) (string, error) {
 
 // Run re-signs every commit from the oldest unsigned one on the current
 // branch to its tip, with the hardware key, leaving each commit's files,
-// author and message exactly as they were, except for the messages an amend!
-// or squash! rewrites. Branches stacked inside that range move with it, and so
+// author and message exactly as they were, fixup!, amend! and squash! commits
+// included; with Options.Squash it first folds those into the commits they
+// name (squashFirst). Branches stacked inside that range move with it, and so
 // does any other worktree they are checked out in, which must be clean. With
 // push, every branch that moved and has an upstream is pushed to its own name
-// at each of its remote's push URLs in turn, one branch per push, bottom up,
-// guarded by the commit its remote-tracking ref names, after checking every
-// destination before the first touch; with setUpstream as well, so is every
+// at each of its remote's push URLs in turn, one branch per push, bottom up
+// (a squash's in one atomic push), guarded by the commit its
+// remote-tracking ref names (one the squash moved:
+// by its tip kept under unsquashedRef, which reviewers approved; a URL's
+// snapshot refusing that before any push undoes the squash, unless a branch
+// moved since the pass signed it, when every branch is kept and the error
+// asks for --resume, as a refusal at a push itself does), after checking
+// every destination before the first touch; with setUpstream as well, so is every
 // branch that moved and has none (see planPush). With nothing to sign, push
 // and setUpstream push the branch as it is when unpushed picks it
 // (pushUnmoved). When the key refuses a
@@ -564,6 +607,9 @@ func DefaultBase(ctx context.Context, branch string) (string, error) {
 // after that leaves only the branches each URL still lacks, which --resume
 // pushes.
 func Run(ctx context.Context, base string, resume, push, setUpstream bool) (any, error) {
+	if err := squashPushes(ctx, push, setUpstream); err != nil {
+		return nil, err
+	}
 	branch, err := git.In(ctx).Run("rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return nil, err
@@ -596,18 +642,23 @@ func Run(ctx context.Context, base string, resume, push, setUpstream bool) (any,
 	if p.Plan != nil {
 		return runPlan(p.Plan.record(ctx, &p.Plan.Steps[p.Plan.Next-1], result, moved), p.Plan)
 	}
-	if push || setUpstream {
-		branches := make([]string, 0, len(moved))
-		for b := range moved {
-			branches = append(branches, b)
-		}
-		sort.Strings(branches)
-		pushed, err := pushAll(ctx, p.Branch, pushes{Branches: branches, SetUpstream: setUpstream})
-		if err != nil {
-			return nil, err
-		}
-		result["pushed"] = pushed
+	squashed := len(p.Unsquashed) > 0
+	if squashed {
+		result["squashed"], result["unsquashed"] = true, p.Unsquashed
 	}
+	if !push && !setUpstream {
+		// No push follows to unsquash, so the rewrites finish deferred are
+		// final now.
+		todo := pushes{Rewrites: p.rewrites}
+		todo.recordRewrites(ctx)
+		return result, nil
+	}
+	pushed, err := pushAll(ctx, p.Branch, pushes{Branches: slices.Sorted(maps.Keys(moved)), SetUpstream: setUpstream,
+		Squash: squashed || options(ctx).Squash, Unsquashed: p.Unsquashed, Backups: p.Backups, Signed: moved, Rewrites: p.rewrites})
+	if err != nil {
+		return nil, err
+	}
+	result["pushed"] = pushed
 	return result, nil
 }
 
@@ -641,7 +692,7 @@ func prepare(ctx context.Context, branch, base string) (p *pending, early map[st
 			return nil, nil, err
 		}
 	}
-	start, squash, err := RangeStart(ctx, base, tip)
+	start, _, err := RangeStart(ctx, base, tip, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -658,45 +709,30 @@ func prepare(ctx context.Context, branch, base string) (p *pending, early map[st
 	if err != nil {
 		return nil, nil, err
 	}
-	p = &pending{Branch: branch, Start: start, Before: before, Squash: squash, Fixups: squash,
-		Stacked: stackedIn(ctx, before, branch, start, tip)}
+	p = &pending{Branch: branch, Start: start, Before: before, Stacked: stackedIn(ctx, before, branch, start, tip)}
 	if err := inProgress(ctx, append([]string{branch}, p.Stacked...)); err != nil {
 		return nil, nil, err
 	}
-	if p.Lands, err = landings(ctx, before, p.Stacked, start); err != nil {
+	if p.Lands, err = landings(ctx, before, p.Stacked, start, false); err != nil {
 		return nil, nil, err
 	}
-	if !squash {
-		p.Shape, err = fullShape(ctx, start, tip)
-		return p, nil, err
-	}
-	if p.Kept, err = keptCommits(ctx, start, tip); err != nil {
-		return nil, nil, err
-	}
-	p.Trees = map[string]string{}
-	for b, oid := range before {
-		if git.In(ctx).OK("merge-base", "--is-ancestor", start, oid) && git.In(ctx).OK("merge-base", "--is-ancestor", oid, tip) {
-			p.Trees[b] = mustTree(ctx, oid)
-		}
-	}
-	head, err := rehearseSquash(ctx, start, tip, p.Kept)
-	if err != nil {
-		return nil, nil, err
-	}
-	p.gains, err = gaining(ctx, p.Lands, before, start, start, head)
+	p.Shape, err = fullShape(ctx, start, tip)
 	return p, nil, err
 }
 
-// landings counts, for each stacked branch, the commits from..its tip leaves
-// once its fixup!, amend! and squash! commits fold in. A rebase of from..tip
-// that keeps those commits leaves the branch on the last of them: for a
-// branch whose tip is a fixup, the nearest commit below the tip that remains.
-func landings(ctx context.Context, before map[string]string, stacked []string, from string) (map[string]int, error) {
+// landings counts, for each stacked branch, the commits in from..its tip
+// that the signing rebase leaves, so the branch belongs on the signed copy
+// of the last of them: every commit, or, when the rebase autosquashes
+// (fold, a step an earlier build saved with Fixups), what the folds leave.
+func landings(ctx context.Context, before map[string]string, stacked []string, from string, fold bool) (map[string]int, error) {
 	lands := map[string]int{}
 	for _, b := range stacked {
 		kept, err := keptCommits(ctx, from, before[b])
 		if err != nil {
 			return nil, err
+		}
+		if fold {
+			kept = history.Squashed(kept)
 		}
 		lands[b] = len(kept)
 	}
@@ -711,58 +747,6 @@ func landing(ctx context.Context, from, tip string, k int) (string, error) {
 	return nth(ctx, from, tip, k)
 }
 
-// gaining lists the branches of lands that a rewrite of from..their tips in
-// before, as newFrom..newTip, leaves on a landing that differs from what
-// their own commits fold to (gained). What differs is folds the branch does
-// not contain: from above it in its own stack, or, for a fork's later child,
-// from the earlier child whose rewrite gave the fork point's copy.
-func gaining(ctx context.Context, lands map[string]int, before map[string]string, from, newFrom, newTip string) ([]string, error) {
-	var gains []string
-	for b, k := range lands {
-		at, err := landing(ctx, newFrom, newTip, k)
-		if err != nil {
-			return nil, err
-		}
-		if g, err := gained(ctx, from, before[b], newFrom, at); err != nil {
-			return nil, err
-		} else if g {
-			gains = append(gains, b)
-		}
-	}
-	sort.Strings(gains)
-	return gains, nil
-}
-
-// gained reports whether newFrom..at, a rewrite of from..old, has other
-// files than old, or other commits or messages than from..old folds to,
-// which an amend! or squash! it does not contain can give it.
-func gained(ctx context.Context, from, old, newFrom, at string) (bool, error) {
-	if mustTree(ctx, at) != mustTree(ctx, old) {
-		return true, nil
-	}
-	own, err := keptCommits(ctx, from, old)
-	if err != nil {
-		return false, err
-	}
-	return history.Match(ctx, own, newFrom, at, "") != nil, nil
-}
-
-// gainsPhrase says which branches gain folds they do not contain.
-func gainsPhrase(gains []string) string {
-	if len(gains) == 1 {
-		return gains[0] + " gains fixups from commits it does not contain"
-	}
-	return strings.Join(gains, ", ") + " gain fixups from commits they do not contain"
-}
-
-// announceGains names on w, before the first touch, the branches the pass
-// will give folds they do not contain, in a brief pass as in a full one.
-func announceGains(w io.Writer, gains []string) {
-	if len(gains) > 0 {
-		fmt.Fprintf(w, "%s\n", gainsPhrase(gains))
-	}
-}
-
 // stackedIn lists the branches other than branch whose tips lie in from..tip.
 func stackedIn(ctx context.Context, before map[string]string, branch, from, tip string) []string {
 	var stacked []string
@@ -775,28 +759,38 @@ func stackedIn(ctx context.Context, before map[string]string, branch, from, tip 
 	return stacked
 }
 
-// keptCommits are the commits from..tip leaves once its fixup!, amend! and
-// squash! commits fold in, with the messages they leave.
+// keptCommits are the commits a signing rebase of from..tip leaves: all of
+// them, as it folds nothing (squashFirst folds before it).
 func keptCommits(ctx context.Context, from, tip string) ([]history.Commit, error) {
-	all, err := history.Between(ctx, from, tip)
-	if err != nil {
-		return nil, err
-	}
-	return history.Squashed(all), nil
+	return history.Between(ctx, from, tip)
 }
 
-// lintMessages refuses unless every message from..tip leaves, once its
-// folds are squashed in, passes history.LintMessage.
+// lintMessages refuses unless every message from..tip passes
+// history.LintMessage, as it will be signed. The pass keeps an amend!, so
+// the command the refusal gives folds one in, unsigned.
 func lintMessages(ctx context.Context, branch, from, tip string) error {
 	kept, err := keptCommits(ctx, from, tip)
 	if err != nil {
 		return err
 	}
+	// from may be SHA^, which a shortened SHA would lose the ^ of.
+	short, err := git.In(ctx).Run("rev-parse", "--short=12", from)
+	if err != nil {
+		return err
+	}
+	return lintCommits(ctx, branch, kept, ", then fold it in with `git -c commit.gpgsign=false rebase --autosquash "+short+"`")
+}
+
+// lintCommits refuses unless the message of every commit of kept, as it
+// will be signed, passes history.LintMessage. fold follows the amend!
+// command the refusal gives: how to fold the amend! in, when the pass will
+// not.
+func lintCommits(ctx context.Context, branch string, kept []history.Commit, fold string) error {
 	for _, c := range kept {
 		if problems := history.LintMessage(ctx, c.Message); len(problems) > 0 {
 			return refuse("%s's commit %q would be signed with a message where %s. Reword it with an amend! commit, "+
-				"`git -c commit.gpgsign=false commit --allow-empty -m 'amend! SUBJECT' -m 'NEW MESSAGE'`, and run the pass again",
-				branch, history.Subject(c.Message), strings.Join(problems, ", and "))
+				"`git -c commit.gpgsign=false commit --allow-empty -m 'amend! SUBJECT' -m 'NEW MESSAGE'`%s, and run the pass again",
+				branch, history.Subject(c.Message), strings.Join(problems, ", and "), fold)
 		}
 	}
 	return nil
@@ -823,8 +817,8 @@ func sign(ctx context.Context, p *pending, path string) error {
 }
 
 // signatures is how many the rebase of from..tip asks the key for: one per
-// commit, fixups included, since git signs every step of an autosquash, not
-// only the commit a fold ends in.
+// commit, fixups included, which a pass signs as commits of their own; a
+// rebase that autosquashes (Fixups) signs every step of a fold as well.
 func signatures(ctx context.Context, from, tip string) int {
 	n, _ := git.In(ctx).Run("rev-list", "--count", from+".."+tip)
 	var count int
@@ -924,7 +918,7 @@ func planSignatures(ctx context.Context, pl *plan) int {
 		if base == "" {
 			base, _ = DefaultBase(ctx, s.Branch)
 		}
-		if start, _, err := RangeStart(ctx, base, tip); err == nil && start != "" {
+		if start, _, err := RangeStart(ctx, base, tip, false); err == nil && start != "" {
 			n += signatures(ctx, start, tip)
 		}
 	}
@@ -1281,7 +1275,7 @@ func finish(ctx context.Context, p *pending, path string) (result map[string]any
 	if err := reattach(ctx, p); err != nil {
 		return nil, nil, err
 	}
-	gained, err := verify(ctx, p)
+	tips, err := verify(ctx, p)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1289,18 +1283,7 @@ func finish(ctx context.Context, p *pending, path string) (result map[string]any
 	if err != nil {
 		return nil, nil, err
 	}
-	moved = map[string]string{}
-	outside := map[string]refChange{}
-	own := append([]string{p.Branch}, p.Stacked...)
-	for b, old := range p.Before {
-		switch oid := after[b]; {
-		case oid == old:
-		case slices.Contains(own, b):
-			moved[b] = oid
-		default:
-			outside[b] = refChange{Old: old, New: oid}
-		}
-	}
+	moved, outside := changedSince(p.Before, tips, after)
 	signed := len(p.Shape)
 	if p.Squash {
 		signed = len(p.Kept)
@@ -1309,14 +1292,22 @@ func finish(ctx context.Context, p *pending, path string) (result map[string]any
 	if len(outside) > 0 {
 		result["changedOutsidePass"] = outside
 	}
-	if len(gained) > 0 {
-		sort.Strings(gained)
-		result["gainedFixups"] = gained
-	}
 	// The commits are signed whatever the plans say: a pass the plans could
-	// fail would leave signed branches unpushed over a convenience.
-	if err := recordCommitRewrites(ctx, p); err != nil {
-		fmt.Fprintf(options(ctx).Err, "signed, but could not record the commit rewrites in the plans, whose associations still name the unsigned commits: %v\n", err)
+	// fail would leave signed branches unpushed over a convenience. A
+	// squashed branch's rewrites wait for its push, which can still undo
+	// the squash (unsquash).
+	r, err := rewritesOf(ctx, p, tips[p.Branch])
+	if _, squashed := p.unsquashed()[p.Branch]; err == nil && r != nil && squashed {
+		if p.Plan != nil {
+			p.Plan.Rewrites = append(p.Plan.Rewrites, *r)
+		} else {
+			p.rewrites = append(p.rewrites, *r)
+		}
+	} else if err == nil && r != nil {
+		err = r.record(ctx)
+	}
+	if err != nil {
+		warnRewrites(ctx, err)
 	}
 	if err := os.Remove(path); err != nil {
 		return nil, nil, err
@@ -1324,39 +1315,50 @@ func finish(ctx context.Context, p *pending, path string) (result map[string]any
 	return result, moved, nil
 }
 
+// changedSince splits the branches that differ from before: the pass's own,
+// at the tips verify checked (so one moved after the check is pushed only
+// if planPush finds it still there), into moved; any other, at its tip in
+// after, into outside.
+func changedSince(before, tips, after map[string]string) (moved map[string]string, outside map[string]refChange) {
+	moved, outside = map[string]string{}, map[string]refChange{}
+	for b, old := range before {
+		if tip, own := tips[b]; own {
+			if tip != old {
+				moved[b] = tip
+			}
+		} else if oid := after[b]; oid != old {
+			outside[b] = refChange{Old: old, New: oid}
+		}
+	}
+	return moved, outside
+}
+
+func warnRewrites(ctx context.Context, err error) {
+	fmt.Fprintf(options(ctx).Err, "signed, but could not record the commit rewrites in the plans, whose associations still name the unsigned commits: %v\n", err)
+}
+
 // verify refuses unless the pass left its commits as recorded, all signed,
-// with every stacked branch moved to where it belongs (Lands). It lists the
-// branches below the tip that gained fixups.
-func verify(ctx context.Context, p *pending) ([]string, error) {
-	if err := verifyHistory(ctx, p); err != nil {
+// with every stacked branch moved to where it belongs (Lands). It reads
+// each of the pass's branches once, and checks and returns those tips, by
+// branch: what the pass may push, whatever moves a branch afterwards.
+func verify(ctx context.Context, p *pending) (map[string]string, error) {
+	tip, err := git.In(ctx).Run("rev-parse", "-q", "--verify", "refs/heads/"+p.Branch)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", p.Branch, err)
+	}
+	tips := map[string]string{p.Branch: tip}
+	for _, b := range p.Stacked {
+		tips[b], _ = git.In(ctx).Run("rev-parse", "-q", "--verify", "refs/heads/"+b)
+	}
+	if err := verifyHistory(ctx, p, tips); err != nil {
 		return nil, err
 	}
-	// A branch below the tip gains whatever folds it does not contain fold
-	// into its commits, which is the point of folding; only the tip of a
-	// single stack must keep its files. A fork's later child gains, tip
-	// and all, what its fork point's copy gained.
-	from := p.Start
-	if p.Fork != "" {
-		from = p.Fork
+	// Only a squashing pass that an earlier build started records Trees;
+	// the tip of its single stack must keep its files.
+	if tree, ok := p.Trees[p.Branch]; ok && p.Onto == "" && mustTree(ctx, tip) != tree {
+		return nil, refuse("squashing changed the files on %s; its unsigned version is %s%s", p.Branch, BackupRef, p.Branch)
 	}
-	var gains []string
-	for b, tree := range p.Trees {
-		g := mustTree(ctx, "refs/heads/"+b) != tree
-		if !g && b != p.Branch {
-			var err error
-			if g, err = gained(ctx, from, p.Before[b], p.Start, "refs/heads/"+b); err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case !g:
-		case b == p.Branch && p.Onto == "":
-			return nil, refuse("squashing changed the files on %s; its unsigned version is %s%s", b, BackupRef, b)
-		default:
-			gains = append(gains, b)
-		}
-	}
-	return gains, nil
+	return tips, nil
 }
 
 // pushAll pushes todo for the pass on branch, planning it first (planPush)
@@ -1375,7 +1377,12 @@ func pushAll(ctx context.Context, branch string, todo pushes) (pushed map[string
 	}
 	retry := "run `" + resumeCommand(ctx, branch, true, todo.SetUpstream) + "`"
 	if len(todo.URLs) == 0 {
-		if todo, err = planPush(ctx, todo.Branches, todo.SetUpstream, retry); err != nil {
+		planned, err := planPush(ctx, todo.Branches, todo.SetUpstream, todo.Signed, retry)
+		if err != nil {
+			return nil, err
+		}
+		todo.URLs, todo.Skipped = planned.URLs, planned.Skipped
+		if err := todo.leaseReviewed(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -1398,7 +1405,39 @@ func pushAll(ctx context.Context, branch string, todo pushes) (pushed map[string
 	if err != nil {
 		return nil, err
 	}
+	todo.recordRewrites(ctx)
 	return pushed, os.Remove(path)
+}
+
+// recordRewrites records todo.Rewrites in the plans, once every URL has the
+// branches, warning of a failure as finish does.
+func (todo *pushes) recordRewrites(ctx context.Context) {
+	for i := range todo.Rewrites {
+		if err := todo.Rewrites[i].record(ctx); err != nil {
+			warnRewrites(ctx, err)
+		}
+	}
+}
+
+// leaseReviewed leases each branch of todo.Unsquashed on the tip its ref
+// keeps, the one reviewers approved, so each URL's snapshot refuses a URL
+// that holds anything else.
+func (todo *pushes) leaseReviewed(ctx context.Context) error {
+	for i := range todo.URLs {
+		for j := range todo.URLs[i].Refs {
+			r := &todo.URLs[i].Refs[j]
+			ref, ok := todo.Unsquashed[r.Branch]
+			if !ok {
+				continue
+			}
+			tip, err := git.In(ctx).Run("rev-parse", "--verify", "-q", ref)
+			if err != nil {
+				return fmt.Errorf("reading %s, the tip reviewers approved: %w", ref, err)
+			}
+			r.Old = tip
+		}
+	}
+	return nil
 }
 
 // pushedTo says which branches each URL already has, for a push that failed
@@ -1423,49 +1462,107 @@ func pushedTo(urls []urlPush) string {
 }
 
 // planPush decides where branches go (pushTargets) and splits that by push
-// URL of each remote, each sending the branches' commits as they are now to
-// the branches of the same names. The remote-tracking expectations are
-// checked against each URL before its first push, then its actual leases
-// are saved. A branch published with setUpstream is leased on nothing,
-// so it lands only where the URL has no branch of that name. Each branch is
-// pushed on its own, bottom up: GitHub starts a pull request's workflows
-// twice when one push moves it and its base together.
-func planPush(ctx context.Context, branches []string, setUpstream bool, retry string) (pushes, error) {
+// URL, each sending the branches' commits as they are now to the branches
+// of the same names; remotes that share a URL share its push. A branch in signed goes only at the tip
+// the pass signed and verified there: planPush refuses one that has moved.
+// The remote-tracking expectations are checked against each URL before its
+// first push, then its actual leases are saved. A branch published with
+// setUpstream is leased on nothing, so it lands only where the URL has no
+// branch of that name. Outside a squash, each branch is pushed on its own,
+// bottom up: GitHub starts a pull request's workflows twice when one push
+// moves it and its base together. A squash's go in one push (pushURL).
+func planPush(ctx context.Context, branches []string, setUpstream bool, signed map[string]string, retry string) (pushes, error) {
 	byRemote, skipped, err := pushTargets(ctx, branches, setUpstream, retry)
 	if err != nil {
 		return pushes{}, err
 	}
 	todo := pushes{Branches: branches, SetUpstream: setUpstream, Skipped: skipped}
+	shared := map[string]bool{}
 	for _, remote := range slices.Sorted(maps.Keys(byRemote)) {
-		var refs []refPush
-		for _, t := range byRemote[remote] {
-			oid, err := git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/heads/"+t.branch)
-			if err != nil {
-				return pushes{}, err
-			}
-			refs = append(refs, refPush{Branch: t.branch, New: oid, Old: t.lease, Publish: t.publish})
-		}
-		refs = bottomUp(ctx, refs)
-		urls, err := git.In(ctx).Run("remote", "get-url", "--push", "--all", remote)
+		refs, err := localRefs(ctx, remote, byRemote[remote], signed)
 		if err != nil {
 			return pushes{}, err
 		}
-		for _, url := range strings.Split(urls, "\n") {
-			if strings.HasPrefix(url, "-") {
-				return pushes{}, refuse("%s has a push URL beginning with a dash, %q, which git would take for an option; "+
-					"fix it with `git remote set-url --push`, then %s", remote, url, retry)
+		urls, err := pushURLs(ctx, remote, retry)
+		if err != nil {
+			return pushes{}, err
+		}
+		for _, url := range urls {
+			if todo.addURL(remote, url, refs) {
+				shared[url] = true
 			}
-			if url != "" {
-				todo.URLs = append(todo.URLs, urlPush{Remote: remote, URL: url, Refs: slices.Clone(refs), NeedsSnapshot: true})
-			}
+		}
+	}
+	for i, u := range todo.URLs {
+		if shared[u.URL] {
+			todo.URLs[i].Refs = bottomUp(ctx, u.Refs)
 		}
 	}
 	return todo, nil
 }
 
+// pushURLs are remote's push URLs, as git lists them; it refuses one git
+// would take for an option.
+func pushURLs(ctx context.Context, remote, retry string) ([]string, error) {
+	out, err := git.In(ctx).Run("remote", "get-url", "--push", "--all", remote)
+	if err != nil {
+		return nil, err
+	}
+	var urls []string
+	for _, url := range strings.Split(out, "\n") {
+		if strings.HasPrefix(url, "-") {
+			return nil, refuse("%s has a push URL beginning with a dash, %q, which git would take for an option; "+
+				"fix it with `git remote set-url --push`, then %s", remote, url, retry)
+		}
+		if url != "" {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
+}
+
+// addURL puts remote's refs in the push to url. Another remote, or remote
+// itself listing the URL twice, may have put branches there already: each
+// branch goes there once, and added reports whether a branch joined an
+// existing push, whose refs then need ordering again.
+func (todo *pushes) addURL(remote, url string, refs []refPush) (added bool) {
+	i := slices.IndexFunc(todo.URLs, func(u urlPush) bool { return u.URL == url })
+	if i < 0 {
+		todo.URLs = append(todo.URLs, urlPush{Remote: remote, URL: url, Refs: slices.Clone(refs), NeedsSnapshot: true})
+		return false
+	}
+	for _, r := range refs {
+		if !slices.ContainsFunc(todo.URLs[i].Refs, func(had refPush) bool { return had.Branch == r.Branch }) {
+			todo.URLs[i].Refs = append(todo.URLs[i].Refs, r)
+			added = true
+		}
+	}
+	return added
+}
+
+// localRefs are targets' pushes of their local branches' commits to remote,
+// bottom up; it refuses a branch in signed that has moved from the tip
+// signed names.
+func localRefs(ctx context.Context, remote string, targets []target, signed map[string]string) ([]refPush, error) {
+	var refs []refPush
+	for _, t := range targets {
+		oid, err := git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/heads/"+t.branch)
+		if err != nil {
+			return nil, err
+		}
+		if tip, ok := signed[t.branch]; ok && oid != tip {
+			return nil, refuse("%s is at %.12s, not at %.12s, the tip this pass signed and verified, so nothing was pushed; "+
+				"run the pass again to sign and push what it holds now", t.branch, oid, tip)
+		}
+		refs = append(refs, refPush{Branch: t.branch, Remote: remote, New: oid, Old: t.lease, Publish: t.publish})
+	}
+	return bottomUp(ctx, refs), nil
+}
+
 // snapshot records the URL's exact old refs once, just before its first push.
 // A missing marker in older state preserves the leases that state saved.
-func (u *urlPush) snapshot(ctx context.Context, env []string) error {
+// With squash, the URL must hold each branch (acceptSnapshot).
+func (u *urlPush) snapshot(ctx context.Context, env []string, squash bool) error {
 	args := []string{"ls-remote", "--exit-code", "--refs", u.URL}
 	wanted := map[string]bool{}
 	for _, r := range u.Refs {
@@ -1506,7 +1603,7 @@ func (u *urlPush) snapshot(ctx context.Context, env []string) error {
 	if err != nil {
 		return err
 	}
-	return u.acceptSnapshot(observed)
+	return u.acceptSnapshot(observed, squash)
 }
 
 // bottomUp orders refs so that each comes before every ref whose commit
@@ -1552,36 +1649,39 @@ func pushNameFree(ctx context.Context, retry string) error {
 		pushName, strings.ReplaceAll(set, "\n", ", "), pushName, retry)
 }
 
-// pushRef pushes r to url, over whatever transport the URL uses (for
-// GitHub, SSH and the key) with env added, without touching any
-// remote-tracking ref (pushName), once gate lets it. When the key refuses,
-// it asks whether to retry (retryTouch).
-func pushRef(ctx context.Context, remote, url string, r refPush, env []string) error {
+// pushRefs pushes refs to url in one push, --atomic when there are more
+// than one, each on its own lease, over whatever transport the URL uses
+// (for GitHub, SSH and the key) with env added, without touching any
+// remote-tracking ref (pushName), once gate lets each. When the key
+// refuses, it asks whether to retry (retryTouch). Each ref names its remote.
+func pushRefs(ctx context.Context, url string, refs []refPush, env []string) error {
 	if err := pushNameFree(ctx, ""); err != nil {
 		return err
 	}
-	if err := gate(ctx, url, r, env); err != nil {
+	o := options(ctx)
+	args, err := pushArgs(ctx, url, refs, env, o.Brief)
+	if err != nil {
 		return err
 	}
-	args := []string{"-c", "remote." + pushName + ".url=" + url, "push",
-		fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", r.Branch, r.Old), pushName, r.New + ":refs/heads/" + r.Branch}
-	o := options(ctx)
-	if o.Brief {
-		args = slices.Insert(args, 3, "--quiet")
+	var branches []string
+	for _, r := range refs {
+		branches = append(branches, r.Branch)
 	}
-	what := fmt.Sprintf("the push of %s to %s", r.Branch, url)
+	what := fmt.Sprintf("the push of %s to %s", strings.Join(branches, " and "), url)
 	retry := &retrier{}
 	// The first attempt must not be bounded: the operator may take any time
 	// to reach the key, and a key waiting on its PIN is theirs to answer.
 	run := ctx
 	for {
 		if !o.Brief {
-			fmt.Fprintf(o.Err, "pushing %s to %s; touch the key if it blinks\n", r.Branch, url)
+			fmt.Fprintf(o.Err, "pushing %s to %s; touch the key if it blinks\n", strings.Join(branches, " and "), url)
 		}
 		code, stderr := runGit(run, env, "", args...)
 		if code == 0 {
 			if o.Brief {
-				fmt.Fprintf(o.Err, "pushed %s -> %s %.7s\n", r.Branch, remote, r.New)
+				for _, r := range refs {
+					fmt.Fprintf(o.Err, "pushed %s -> %s %.7s\n", r.Branch, r.Remote, r.New)
+				}
 			}
 			return nil
 		}
@@ -1595,6 +1695,26 @@ func pushRef(ctx context.Context, remote, url string, r refPush, env []string) e
 		}
 		defer done()
 	}
+}
+
+// pushArgs is git's arguments for pushRefs, once gate lets each of refs.
+func pushArgs(ctx context.Context, url string, refs []refPush, env []string, brief bool) ([]string, error) {
+	args := []string{"-c", "remote." + pushName + ".url=" + url, "push"}
+	if brief {
+		args = append(args, "--quiet")
+	}
+	if len(refs) > 1 {
+		args = append(args, "--atomic")
+	}
+	var specs []string
+	for _, r := range refs {
+		if err := gate(ctx, url, r, env); err != nil {
+			return nil, err
+		}
+		args = append(args, fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", r.Branch, r.Old))
+		specs = append(specs, r.New+":refs/heads/"+r.Branch)
+	}
+	return append(append(args, pushName), specs...), nil
 }
 
 // retryPush pushes what a signed pass on branch has left to push; with
@@ -1617,7 +1737,7 @@ func retryPush(ctx context.Context, branch string, setUpstream bool) (any, error
 		announceTouch(o.Err)
 	}
 	if setUpstream && !todo.SetUpstream && len(todo.URLs) > 0 && len(todo.Skipped) > 0 {
-		more, err := planPush(ctx, slices.Sorted(maps.Keys(todo.Skipped)), true, "run `"+resumeCommand(ctx, branch, false, true)+"`")
+		more, err := planPush(ctx, slices.Sorted(maps.Keys(todo.Skipped)), true, todo.Signed, "run `"+resumeCommand(ctx, branch, false, true)+"`")
 		if err != nil {
 			return nil, err
 		}
@@ -1836,13 +1956,15 @@ func pushRemote(ctx context.Context, branch, retry string) (string, error) {
 		"choose with `git config remote.pushDefault REMOTE`, then %s", branch, strings.Join(remotes, ", "), retry)
 }
 
-func verifyHistory(ctx context.Context, p *pending) error {
+// verifyHistory checks the pass's branches at tips (verify).
+func verifyHistory(ctx context.Context, p *pending, tips map[string]string) error {
+	tip := tips[p.Branch]
 	if p.Squash {
-		if err := history.Match(ctx, p.Kept, p.Start, "refs/heads/"+p.Branch, p.Branch); err != nil {
+		if err := history.Match(ctx, p.Kept, p.Start, tip, p.Branch); err != nil {
 			return err
 		}
 	} else {
-		shape, err := fullShape(ctx, p.Start, "refs/heads/"+p.Branch)
+		shape, err := fullShape(ctx, p.Start, tip)
 		if err != nil {
 			return err
 		}
@@ -1851,7 +1973,7 @@ func verifyHistory(ctx context.Context, p *pending) error {
 				BackupRef, p.Branch)
 		}
 	}
-	marks, err := git.In(ctx).Run("log", "--format=%h %G?", p.Start+"..refs/heads/"+p.Branch)
+	marks, err := git.In(ctx).Run("log", "--format=%h %G?", p.Start+".."+tip)
 	if err != nil {
 		return err
 	}
@@ -1860,13 +1982,14 @@ func verifyHistory(ctx context.Context, p *pending) error {
 			return refuse("commit %s has no good signature", f[0])
 		}
 	}
-	return verifyLandings(ctx, p)
+	return verifyLandings(ctx, p, tips)
 }
 
-func verifyLandings(ctx context.Context, p *pending) error {
+// verifyLandings checks the stacked branches at tips (verify).
+func verifyLandings(ctx context.Context, p *pending, tips map[string]string) error {
 	var stale []string
 	for _, b := range p.Stacked {
-		if oid, _ := git.In(ctx).Run("rev-parse", "-q", "--verify", "refs/heads/"+b); oid == p.Before[b] {
+		if tips[b] == p.Before[b] {
 			stale = append(stale, b)
 		}
 	}
@@ -1881,11 +2004,11 @@ func verifyLandings(ctx context.Context, p *pending) error {
 		if !ok {
 			continue
 		}
-		want, err := landing(ctx, p.Start, "refs/heads/"+p.Branch, k)
+		want, err := landing(ctx, p.Start, tips[p.Branch], k)
 		if err != nil {
 			return err
 		}
-		if oid, _ := git.In(ctx).Run("rev-parse", "-q", "--verify", "refs/heads/"+b); oid != want {
+		if tips[b] != want {
 			misplaced = append(misplaced, b+" belongs at "+want)
 		}
 	}
@@ -1904,14 +2027,15 @@ func finishPush(ctx context.Context, todo pushes) (map[string]string, error) {
 	}
 	for _, u := range todo.URLs {
 		for _, r := range u.Refs {
-			if _, err := git.In(ctx).Run("update-ref", "refs/remotes/"+u.Remote+"/"+r.Branch, r.New); err != nil {
+			remote := u.remote(r)
+			if _, err := git.In(ctx).Run("update-ref", "refs/remotes/"+remote+"/"+r.Branch, r.New); err != nil {
 				return nil, err
 			}
-			pushed[r.Branch] = u.Remote + " refs/heads/" + r.Branch
+			pushed[r.Branch] = remote + " refs/heads/" + r.Branch
 			if !r.Publish {
 				continue
 			}
-			if _, err := git.In(ctx).Run("config", "branch."+r.Branch+".remote", u.Remote); err != nil {
+			if _, err := git.In(ctx).Run("config", "branch."+r.Branch+".remote", remote); err != nil {
 				return nil, err
 			}
 			if _, err := git.In(ctx).Run("config", "branch."+r.Branch+".merge", "refs/heads/"+r.Branch); err != nil {
@@ -1924,37 +2048,62 @@ func finishPush(ctx context.Context, todo pushes) (map[string]string, error) {
 }
 
 // pushURL updates todo in place and saves the complete checkpoint after
-// taking its snapshot and after each successful ref push.
+// taking its snapshot and after each successful push: of one ref, or for a
+// squash of every ref left, atomically, as pushing a stack one branch at a
+// time would show an upper pull request its base's changes in between,
+// which may dismiss its approval.
 func pushURL(ctx context.Context, todo *pushes, i int, path, retry string, env []string) error {
 	u := &todo.URLs[i]
 	if u.NeedsSnapshot && !u.Done {
 		// %v, as for a failed push: a refusal wrapped here would be
 		// reported without the command that resumes the push.
-		if err := u.snapshot(ctx, env); err != nil {
-			return fmt.Errorf("%v%s; the branches are signed, so fix the cause and %s", err, pushedTo(todo.URLs), retry)
+		if err := u.snapshot(ctx, env, todo.Squash); err != nil {
+			resume := fmt.Errorf("%v%s; the branches are signed, so fix the cause and %s", err, pushedTo(todo.URLs), retry)
+			return todo.unsquash(ctx, path, err, resume)
 		}
 		if err := writeJSON(path, todo); err != nil {
 			return err
 		}
 	}
-	for j := range u.Refs {
-		if u.Done || u.Refs[j].Done {
-			continue
+	for _, batch := range u.batches(todo.Squash) {
+		var refs []refPush
+		for _, j := range batch {
+			r := u.Refs[j]
+			r.Remote = u.remote(r)
+			refs = append(refs, r)
 		}
-		if err := pushRef(ctx, u.Remote, u.URL, u.Refs[j], env); err != nil {
+		if err := pushRefs(ctx, u.URL, refs, env); err != nil {
 			var r refusal.Refusal
 			if errors.As(err, &r) {
 				return refuse("%v%s; fix the cause and %s", err, pushedTo(todo.URLs), retry)
 			}
 			return fmt.Errorf("%v%s; the branches are signed, so fix the cause and %s", err, pushedTo(todo.URLs), retry)
 		}
-		u.Refs[j].Done = true
+		for _, j := range batch {
+			u.Refs[j].Done = true
+		}
 		if err := writeJSON(path, todo); err != nil {
 			return err
 		}
 	}
 	u.Done = true
 	return nil
+}
+
+// batches are the indexes in u.Refs of the refs left to push, one push
+// each: one ref per push, or, with squash, all of them in one.
+func (u *urlPush) batches(squash bool) [][]int {
+	var batches [][]int
+	for j := range u.Refs {
+		switch {
+		case u.Done || u.Refs[j].Done:
+		case squash && len(batches) > 0:
+			batches[0] = append(batches[0], j)
+		default:
+			batches = append(batches, []int{j})
+		}
+	}
+	return batches
 }
 
 func advertisedRefs(out []byte, wanted map[string]bool, what string) (map[string]string, error) {
@@ -2004,14 +2153,26 @@ func rebaseStopped(ctx context.Context, p *pending, retry *retrier, stderr strin
 
 // startPass returns nil pending state when the pass has no signing to finish;
 // its result and error then belong directly to Run's caller.
-func startPass(ctx context.Context, branch, base, path string, push, setUpstream bool) (*pending, any, error) {
+func startPass(ctx context.Context, branch, base, path string, push, setUpstream bool) (_ *pending, _ any, err error) {
 	var p *pending
-	var err error
 	if exists(path) {
 		return nil, nil, refuse("a signing pass on %s is already in progress; finish it with --resume, or remove %s", branch, path)
 	}
 	if dirty, _ := git.In(ctx).Run("status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		return nil, nil, refuse("this worktree has uncommitted changes; commit them (unsigned) first")
+	}
+	var moves map[string]squashMove
+	if options(ctx).Squash {
+		if moves, err = squashFirst(ctx, base, []string{branch}); err != nil {
+			return nil, nil, err
+		}
+		// Until the pending state is saved, a refusal leaves nothing to
+		// resume, so the branches go back to what reviewers approved.
+		defer func() {
+			if !exists(path) {
+				err = undoSquash(ctx, moves, err)
+			}
+		}()
 	}
 	var early map[string]string
 	if p, early, err = prepare(ctx, branch, base); err != nil {
@@ -2025,6 +2186,7 @@ func startPass(ctx context.Context, branch, base, path string, push, setUpstream
 		return nil, result, err
 	}
 	p.push, p.setUpstream = push, setUpstream
+	p.Unsquashed, p.Backups = unsquashedRefs(moves)
 	if err := p.announcePass(ctx, branch, push, setUpstream); err != nil {
 		return nil, nil, err
 	}
@@ -2047,7 +2209,6 @@ func (p *pending) announcePass(ctx context.Context, branch string, push, setUpst
 		pushBranches, urls = pushShare(ctx, byRemote)
 	}
 	o := options(ctx)
-	announceGains(o.Err, p.gains)
 	if o.Brief {
 		commits := len(p.Shape)
 		if p.Squash {
@@ -2067,10 +2228,16 @@ func (p *pending) retryDescription(ctx context.Context, folded bool) string {
 	return what
 }
 
-func (u *urlPush) acceptSnapshot(observed map[string]string) error {
+func (u *urlPush) acceptSnapshot(observed map[string]string, squash bool) error {
 	for _, r := range u.Refs {
 		if r.Done {
 			continue
+		}
+		// A squash replaces what reviewers approved, so the URL must hold
+		// that.
+		if old := observed["refs/heads/"+r.Branch]; squash && (old == "" || r.Publish) {
+			return refuse("%s at %s is not there, so no pull request there holds what --squash folded; fetch and "+
+				"review that destination before pushing", r.Branch, u.URL)
 		}
 		// A URL may already hold New: another URL of the same repository
 		// pushed it, or another client did. A published branch must still
@@ -2128,11 +2295,14 @@ func (p *pending) rebaseArgs(ctx context.Context) []string {
 	o := options(ctx)
 	if !o.Brief {
 		count, _ := git.In(ctx).Run("rev-list", "--count", upstream[len(upstream)-1]+"..refs/heads/"+p.Branch)
-		fmt.Fprintf(o.Err, "signing %s commits on %s, squashing fixups first if any; touch the key for each when it blinks\n", count, p.Branch)
+		fmt.Fprintf(o.Err, "signing %s commits on %s; touch the key for each when it blinks\n", count, p.Branch)
 	}
 	args := []string{"rebase", "--force-rebase", "--gpg-sign", "--update-refs"}
 	if p.Fixups {
 		args = append(args, "-i", "--autosquash")
+	} else {
+		// rebase.autoSquash would fold them otherwise.
+		args = append(args, "--no-autosquash")
 	}
 	args = append(append(args, upstream...), p.Branch)
 	return args

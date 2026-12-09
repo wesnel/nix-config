@@ -57,3 +57,35 @@ func TestDirFlag(t *testing.T) {
 		t.Errorf("exit %d\n%s", code, stderr)
 	}
 }
+
+// --expect takes BRANCH=OID, OID a full object ID, each branch once, and
+// only beside --squash and without --resume; anything else is a usage error,
+// exit 2, before the pass reads any repository (here, none).
+func TestExpectFlag(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"no OID", "want BRANCH=OID", []string{"--push", "--squash", "--expect", "feat"}},
+		{"no branch", "want BRANCH=OID", []string{"--push", "--squash", "--expect", "=" + oid}},
+		{"a short OID", `"abc1234" is not a full object ID`, []string{"--push", "--squash", "--expect", "feat=abc1234"}},
+		{"an uppercase OID", "is not a full object ID", []string{"--push", "--squash", "--expect", "feat=" + strings.ToUpper(oid)}},
+		{"a branch named twice", "feat is named twice", []string{"--push", "--squash", "--expect", "feat=" + oid, "--expect", "feat=" + oid}},
+		{"without --squash", "--expect needs --squash, and not --resume", []string{"--push", "--expect", "feat=" + oid}},
+		{"with --resume", "--expect needs --squash, and not --resume", []string{"--resume", "--push", "--squash", "--expect", "feat=" + oid}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, stderr := run(t, t.TempDir(), append([]string{exe}, tc.args...)...)
+			if code != 2 || !strings.Contains(stderr, tc.want) || !strings.Contains(stderr, "usage: git sign-pass") {
+				t.Errorf("exit %d, want 2 with %q and the usage\n%s", code, tc.want, stderr)
+			}
+		})
+	}
+}

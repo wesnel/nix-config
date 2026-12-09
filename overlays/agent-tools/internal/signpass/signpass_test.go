@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
+	"github.com/wesnel/agent-tools/internal/history"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -399,6 +401,187 @@ func TestPushTargets(t *testing.T) {
 	}
 }
 
+// planPush sends a branch the pass signed at exactly the tip it signed and
+// verified, and refuses, before any push, when the local branch has moved
+// since; a branch it did not sign goes as the local branch is.
+func TestPlanPush(t *testing.T) {
+	t.Parallel()
+	const (
+		lease  = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+		signed = "2a3b4c5d6e7f80910a1b2c3d4e5f60718293a4b5"
+		moved  = "c0ffee00badc0de0123456789abcdef012345678"
+	)
+	for _, c := range []struct {
+		name, local string
+		signed      map[string]string
+		// refused is a part of the refusal, or "" to push New.
+		refused, push string
+	}{
+		{name: "at the signed tip", local: signed, signed: map[string]string{"feature": signed}, push: signed},
+		{name: "moved since signing", local: moved, signed: map[string]string{"feature": signed},
+			refused: "feature is at " + moved[:12] + ", not at " + signed[:12] + ", the tip this pass signed and verified"},
+		{name: "not signed", local: moved, push: moved},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := faked(t,
+				says("git@example.com:o/r.git\n", "remote", "get-url", "--push", "--all", "origin"),
+				says("origin\n", "remote"),
+				says("origin\n", "config", "--get", "branch.feature.remote"),
+				says("refs/heads/feature\n", "config", "--get", "branch.feature.merge"),
+				says(lease+"\n", "rev-parse", "--verify", "-q", "refs/remotes/origin/feature"),
+				says(c.local+"\n", "rev-parse", "--verify", "-q", "refs/heads/feature"),
+				fails(1, "config"),
+				fails(1, "symbolic-ref", "-q"))
+			todo, err := planPush(ctx, []string{"feature"}, false, c.signed, "retry")
+			if c.refused != "" {
+				var r refusal.Refusal
+				if !errors.As(err, &r) || !strings.Contains(err.Error(), c.refused) {
+					t.Errorf("planPush: %v; want a refusal saying %q", err, c.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(todo.URLs) != 1 || len(todo.URLs[0].Refs) != 1 || todo.URLs[0].Refs[0].New != c.push {
+				t.Errorf("planPush = %+v; want feature pushed at %s", todo.URLs, c.push)
+			}
+		})
+	}
+	// Branches whose remotes share a push URL go there together, bottom up,
+	// so a squash moves them in one atomic push (pushURL); each still moves
+	// its own remote's tracking ref.
+	t.Run("two remotes, one URL", func(t *testing.T) {
+		t.Parallel()
+		const url = "git@example.com:o/r.git"
+		ctx := faked(t,
+			says(url+"\n", "remote", "get-url", "--push", "--all", "origin"),
+			says(url+"\n", "remote", "get-url", "--push", "--all", "fork"),
+			says("fork\norigin\n", "remote"),
+			says("origin\n", "config", "--get", "branch.low.remote"),
+			says("refs/heads/low\n", "config", "--get", "branch.low.merge"),
+			says("fork\n", "config", "--get", "branch.high.remote"),
+			says("refs/heads/high\n", "config", "--get", "branch.high.merge"),
+			says(lease+"\n", "rev-parse", "--verify", "-q", "refs/remotes/origin/low"),
+			says(lease+"\n", "rev-parse", "--verify", "-q", "refs/remotes/fork/high"),
+			says(signed+"\n", "rev-parse", "--verify", "-q", "refs/heads/low"),
+			says(moved+"\n", "rev-parse", "--verify", "-q", "refs/heads/high"),
+			ancestor(signed, moved, true),
+			ancestor(moved, signed, false),
+			says("", "update-ref", "refs/remotes/origin/low", signed),
+			says("", "update-ref", "refs/remotes/fork/high", moved),
+			fails(1, "config"),
+			fails(1, "symbolic-ref", "-q"))
+		todo, err := planPush(ctx, []string{"high", "low"}, false, nil, "retry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(todo.URLs) != 1 || len(todo.URLs[0].Refs) != 2 || todo.URLs[0].Refs[0].Branch != "low" {
+			t.Fatalf("planPush = %+v; want low then high, in one push to %s", todo.URLs, url)
+		}
+		pushed, err := finishPush(ctx, todo)
+		want := map[string]string{"low": "origin refs/heads/low", "high": "fork refs/heads/high"}
+		if err != nil || !maps.Equal(pushed, want) {
+			t.Errorf("finishPush = %v, %v; want %v", pushed, err, want)
+		}
+	})
+	// A remote may list one push URL twice; its branches still go there once
+	// each, or the second copy's lease would be stale after the first push.
+	t.Run("one URL listed twice", func(t *testing.T) {
+		t.Parallel()
+		const url = "git@example.com:o/r.git"
+		ctx := faked(t,
+			says(url+"\n"+url+"\n", "remote", "get-url", "--push", "--all", "origin"),
+			says("origin\n", "remote"),
+			says("origin\n", "config", "--get", "branch.low.remote"),
+			says("refs/heads/low\n", "config", "--get", "branch.low.merge"),
+			says(lease+"\n", "rev-parse", "--verify", "-q", "refs/remotes/origin/low"),
+			says(signed+"\n", "rev-parse", "--verify", "-q", "refs/heads/low"),
+			fails(1, "config"),
+			fails(1, "symbolic-ref", "-q"))
+		todo, err := planPush(ctx, []string{"low"}, false, nil, "retry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(todo.URLs) != 1 || len(todo.URLs[0].Refs) != 1 || todo.URLs[0].Refs[0].Branch != "low" {
+			t.Errorf("planPush = %+v; want low once, in one push to %s", todo.URLs, url)
+		}
+	})
+	// A URL after the repeated one still gets the branches.
+	t.Run("a URL listed twice before another", func(t *testing.T) {
+		t.Parallel()
+		const (
+			primary = "git@example.com:o/r.git"
+			mirror  = "git@mirror.example.com:o/r.git"
+		)
+		ctx := faked(t,
+			says(primary+"\n"+primary+"\n"+mirror+"\n", "remote", "get-url", "--push", "--all", "origin"),
+			says("origin\n", "remote"),
+			says("origin\n", "config", "--get", "branch.low.remote"),
+			says("refs/heads/low\n", "config", "--get", "branch.low.merge"),
+			says(lease+"\n", "rev-parse", "--verify", "-q", "refs/remotes/origin/low"),
+			says(signed+"\n", "rev-parse", "--verify", "-q", "refs/heads/low"),
+			fails(1, "config"),
+			fails(1, "symbolic-ref", "-q"))
+		todo, err := planPush(ctx, []string{"low"}, false, nil, "retry")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, u := range todo.URLs {
+			for _, r := range u.Refs {
+				got = append(got, u.URL+" "+r.Branch)
+			}
+		}
+		if want := []string{primary + " low", mirror + " low"}; !slices.Equal(got, want) {
+			t.Errorf("planPush pushes %q; want %q", got, want)
+		}
+	})
+}
+
+// gated are git's answers to gate pushing commits, oldest first, on leased,
+// which is where o's url has branches one and two: the profile o, what url
+// has, and each commit and its signature as git reads them in the
+// object-only view (operatorkey.Verify).
+func gated(o sshOperator, url, leased string, commits []commit) []gittest.Reply {
+	const (
+		main    = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
+		tag     = "7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b"
+		missing = "e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5e"
+		// The operator's public key, and its fingerprint as %GF prints it.
+		key         = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+		fingerprint = "SHA256:kmYcvdi2GkPeWxB6XLjrZB8JHsy2Hm8luHMFp9GMvqk"
+	)
+	view := func(args ...string) []string { return append([]string{"-C", "VIEW"}, object(args...)...) }
+	newest := ""
+	for _, c := range commits {
+		newest = c.oid + "\n" + newest
+	}
+	tip := commits[len(commits)-1].oid
+	replies := []gittest.Reply{
+		o.setting("user.signingkey", "key::"+key),
+		o.setting("gpg.format", "ssh"),
+		o.setting("gpg.ssh.program", o.program),
+		o.unset("gpg.ssh.revocationFile"),
+		says(leased+"\trefs/heads/one\n"+leased+"\trefs/heads/two\n"+main+"\trefs/heads/main\n"+tag+"\trefs/tags/v1\n"+missing+"\trefs/tags/v0\n",
+			"ls-remote", "--heads", "--tags", url),
+		says(leased+" commit\n"+main+" commit\n"+tag+" tag\n"+missing+" missing\n",
+			"cat-file", "--batch-check=%(objectname) %(objecttype)"),
+		says(filepath.Join(o.home, ".git", "objects")+"\n", "rev-parse", "--path-format=absolute", "--git-path", "objects"),
+		says("sha1\n", "rev-parse", "--show-object-format"),
+		says("", "-C", "VIEW", "init", "-q", "--bare", "--template=", "--object-format=sha1"),
+		says(newest, view("rev-list", tip, "--not", leased, main, tag)...),
+	}
+	for _, c := range commits {
+		replies = append(replies,
+			says(c.raw, view("cat-file", "commit", c.oid)...),
+			says("G\x00"+fingerprint+"\x00"+fingerprint+"\n", view("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+o.program,
+				"-c", "gpg.ssh.allowedSignersFile=VIEW/allowed_signers", "log", "-1", "--format=%G?%x00%GF%x00%GP", c.oid)...))
+	}
+	return replies
+}
+
 // gate pushes only while the URL's branch is where the pass leased it,
 // whatever this repository last fetched: what ls-remote reads now decides.
 func TestGate(t *testing.T) {
@@ -435,47 +618,7 @@ func TestGate(t *testing.T) {
 	// Past the lease, gate pushes only commits the operator's key signed,
 	// counting as sent only the refs whose objects this repository has, and
 	// turns to a protected mirror mapping only once that check fails.
-	const (
-		main    = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
-		tag     = "7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b"
-		missing = "e1d2c3b4a5968778695a4b3c2d1e0f9a8b7c6d5e"
-		// The operator's public key, and its fingerprint as %GF prints it.
-		key         = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-		fingerprint = "SHA256:kmYcvdi2GkPeWxB6XLjrZB8JHsy2Hm8luHMFp9GMvqk"
-	)
-	// pushing are git's answers to gate pushing commits, oldest first, on
-	// leased, which is where o's url has one: the profile o, what url has,
-	// and each commit and its signature as git reads them in the object-only
-	// view (operatorkey.Verify).
-	pushing := func(o sshOperator, commits []commit) []gittest.Reply {
-		view := func(args ...string) []string { return append([]string{"-C", "VIEW"}, object(args...)...) }
-		newest := ""
-		for _, c := range commits {
-			newest = c.oid + "\n" + newest
-		}
-		tip := commits[len(commits)-1].oid
-		replies := []gittest.Reply{
-			o.setting("user.signingkey", "key::"+key),
-			o.setting("gpg.format", "ssh"),
-			o.setting("gpg.ssh.program", o.program),
-			o.unset("gpg.ssh.revocationFile"),
-			says(leased+"\trefs/heads/one\n"+main+"\trefs/heads/main\n"+tag+"\trefs/tags/v1\n"+missing+"\trefs/tags/v0\n",
-				"ls-remote", "--heads", "--tags", url),
-			says(leased+" commit\n"+main+" commit\n"+tag+" tag\n"+missing+" missing\n",
-				"cat-file", "--batch-check=%(objectname) %(objecttype)"),
-			says(filepath.Join(o.home, ".git", "objects")+"\n", "rev-parse", "--path-format=absolute", "--git-path", "objects"),
-			says("sha1\n", "rev-parse", "--show-object-format"),
-			says("", "-C", "VIEW", "init", "-q", "--bare", "--template=", "--object-format=sha1"),
-			says(newest, view("rev-list", tip, "--not", leased, main, tag)...),
-		}
-		for _, c := range commits {
-			replies = append(replies,
-				says(c.raw, view("cat-file", "commit", c.oid)...),
-				says("G\x00"+fingerprint+"\x00"+fingerprint+"\n", view("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+o.program,
-					"-c", "gpg.ssh.allowedSignersFile=VIEW/allowed_signers", "log", "-1", "--format=%G?%x00%GF%x00%GP", c.oid)...))
-		}
-		return replies
-	}
+	pushing := func(o sshOperator, commits []commit) []gittest.Reply { return gated(o, url, leased, commits) }
 	unsigned := chain("sha1", leased, "", "Add a")
 	unsigned = append(unsigned, chain("sha1", unsigned[0].oid, "gpgsig", "Add b")...)
 	const sends = "the push of one to " + url + " would send a commit the operator's key did not sign, so nothing was pushed there"
@@ -531,8 +674,8 @@ func TestGate(t *testing.T) {
 	})
 }
 
-// Each stacked branch lands on the commits its own range leaves once its
-// fixup!, amend! and squash! commits fold in.
+// Each stacked branch lands on the copy of its own tip: a fixup, a fixup of
+// a fixup, a squash! and an empty amend! are kept like any commit.
 func TestLandings(t *testing.T) {
 	t.Parallel()
 	const base = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
@@ -545,11 +688,11 @@ func TestLandings(t *testing.T) {
 		before[b] = tips[i+1].oid
 		replies = append(replies, logged(base+".."+tips[i+1].oid, stack[:i+2]...))
 	}
-	lands, err := landings(faked(t, replies...), before, []string{"amend", "chain", "fix", "kept", "squash"}, base)
+	lands, err := landings(faked(t, replies...), before, []string{"amend", "chain", "fix", "kept", "squash"}, base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(lands); got != "map[amend:2 chain:2 fix:1 kept:2 squash:2]" {
+	if got := fmt.Sprint(lands); got != "map[amend:6 chain:4 fix:2 kept:3 squash:5]" {
 		t.Errorf("landings: %s", got)
 	}
 }
@@ -576,6 +719,7 @@ func TestPrepare(t *testing.T) {
 			ancestor(base, tip, true),
 			ancestor(base, start, true),
 			says(commonDir+"\n", "rev-parse", "--path-format=absolute", "--git-common-dir"),
+			says(base[:12]+"\n", "rev-parse", "--short=12", start),
 		)
 	}
 	refused := func(t *testing.T, err error, says ...string) {
@@ -613,10 +757,22 @@ func TestPrepare(t *testing.T) {
 		ctx := faked(t, append(signing(t.TempDir(), "", commits),
 			logged(commits[0].oid+"^.."+tip, leaky, "Add b"))...)
 		_, _, err := prepare(ctx, "br", base)
-		refused(t, err, `br's commit "Add a." would be signed`, "period", "Co-Authored-By", `"tZ1Cm"`)
+		refused(t, err, `br's commit "Add a." would be signed`, "period", "Co-Authored-By", `"tZ1Cm"`,
+			"-m 'NEW MESSAGE'`, then fold it in with `git -c commit.gpgsign=false rebase --autosquash "+base[:12]+"`,")
 		if !refusal.SaysInstead(err.Error()) {
 			t.Errorf("prepare: %v; want the refusal to say what to do instead", err)
 		}
+	})
+	// A pass keeps a fixup as a commit of its own, so its own message is
+	// signed and linted, not only its target's.
+	t.Run("a kept fold's own message", func(t *testing.T) {
+		t.Parallel()
+		fold := "fixup! Add a\n\nNote: the third chunk."
+		commits := chain("sha1", base, "", "Add a", fold)
+		ctx := faked(t, append(signing(t.TempDir(), "", commits),
+			logged(commits[0].oid+"^.."+tip, "Add a", fold))...)
+		_, _, err := prepare(ctx, "br", base)
+		refused(t, err, `br's commit "fixup! Add a" would be signed`, `the trailer "Note" is not a Review-* trailer`)
 	})
 	// A branch inside the range moves with it; one at or below its start,
 	// or off it, stays.
@@ -767,16 +923,85 @@ func TestPushURL(t *testing.T) {
 			t.Errorf("saved %+v; want the mirror's lease of nothing, and nothing pushed", u)
 		}
 	})
+	// A squash moves a stack in one atomic push to each URL, each branch on
+	// its own lease, whichever remote sharing the URL tracks it: pushed one
+	// at a time, an upper pull request would show its base's changes in
+	// between. An ordinary pass pushes each branch on
+	// its own, as GitHub runs a pull request's workflows twice when one push
+	// moves it and its base together.
+	for _, squash := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a stack, squashing %t", squash), func(t *testing.T) {
+			t.Parallel()
+			o := newSSHOperator(t)
+			commits := chain("sha1", leased, "gpgsig", "Add a", "Add b")
+			one, two := commits[0].oid, commits[1].oid
+			var replies []gittest.Reply
+			for _, url := range []string{hub, mirror} {
+				replies = append(replies, gated(o, url, leased, commits[:1])...)
+				replies = append(replies, gated(o, url, leased, commits)...)
+			}
+			replies = append(replies, free, says("", "-c"))
+			script := gittest.Script(t, replies...)
+			var pushed [][]string
+			var said strings.Builder
+			ctx := git.Fake(o.context(t), o.views(func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+				if slices.Contains(args, "push") {
+					pushed = append(pushed, args)
+				}
+				return script(dir, env, stdin, args)
+			}))
+			ctx = tuned(ctx, func(o *Options) { o.Err = &said })
+			todo := pushes{Branches: []string{"one", "two"}, Squash: squash}
+			for _, url := range []string{hub, mirror} {
+				// one names no remote, as in older state.
+				todo.URLs = append(todo.URLs, urlPush{Remote: "origin", URL: url, Refs: []refPush{
+					{Branch: "one", New: one, Old: leased}, {Branch: "two", Remote: "fork", New: two, Old: leased}}})
+			}
+			path := filepath.Join(t.TempDir(), "push", "br.json")
+			for i := range todo.URLs {
+				if err := pushURL(ctx, &todo, i, path, "retry", nil); err != nil {
+					t.Fatalf("pushURL to %s: %v", todo.URLs[i].URL, err)
+				}
+			}
+			lease := func(b string) string { return "--force-with-lease=refs/heads/" + b + ":" + leased }
+			var want [][]string
+			for _, url := range []string{hub, mirror} {
+				at := []string{"-c", "remote." + pushName + ".url=" + url, "push", "--quiet"}
+				if squash {
+					want = append(want, append(at, "--atomic", lease("one"), lease("two"), pushName,
+						one+":refs/heads/one", two+":refs/heads/two"))
+					continue
+				}
+				want = append(want, append(slices.Clone(at), lease("one"), pushName, one+":refs/heads/one"),
+					append(slices.Clone(at), lease("two"), pushName, two+":refs/heads/two"))
+			}
+			if !slices.EqualFunc(pushed, want, slices.Equal) {
+				t.Errorf("pushed\n%q\nwant\n%q", pushed, want)
+			}
+			for _, line := range []string{"pushed one -> origin " + one[:7] + "\n", "pushed two -> fork " + two[:7] + "\n"} {
+				if n := strings.Count(said.String(), line); n != 2 {
+					t.Errorf("said %q %d times; want once per URL in\n%s", line, n, said.String())
+				}
+			}
+		})
+	}
+	// A squash replaces what reviewers approved, so it needs the URL to hold
+	// the branch, and never publishes one.
+	const unreviewed = "topic at " + mirror + " is not there, so no pull request there holds what --squash folded"
 	for _, c := range []struct {
-		name, at string
-		publish  bool
-		refused  string
+		name, at        string
+		publish, squash bool
+		refused         string
 	}{
 		{name: "absent"},
 		{name: "at the lease", at: leased},
 		{name: "already new, from another URL of the repository", at: signed},
 		{name: "already new when publishing", at: signed, publish: true, refused: "topic at " + mirror + " changed from the expected  to 2a3b4c5d6e7f"},
 		{name: "moved", at: moved, refused: "topic at " + mirror + " changed from the expected 1f2e3d4c5b6a to c0ffee00badc"},
+		{name: "at the lease, squashing", at: leased, squash: true},
+		{name: "absent, squashing", squash: true, refused: unreviewed},
+		{name: "published by a squash", publish: true, squash: true, refused: unreviewed},
+		{name: "moved, squashing", at: moved, squash: true, refused: "topic at " + mirror + " changed from the expected 1f2e3d4c5b6a to c0ffee00badc"},
 	} {
 		t.Run("a snapshot of a branch "+c.name, func(t *testing.T) {
 			t.Parallel()
@@ -789,7 +1014,7 @@ func TestPushURL(t *testing.T) {
 			if c.at != "" {
 				observed["refs/heads/topic"] = c.at
 			}
-			err := u.acceptSnapshot(observed)
+			err := u.acceptSnapshot(observed, c.squash)
 			if c.refused != "" {
 				refused(t, err, c.refused)
 				return
@@ -832,10 +1057,11 @@ func TestFinish(t *testing.T) {
 			t.Fatal(err)
 		}
 		return p, path, []gittest.Reply{
-			says(shape[0]+"\n\x01\n"+shape[1]+"\n\x01\n", "log", "--reverse", "--format=%T%x00%an <%ae> %at%x00%B%x01", base+"..refs/heads/br"),
-			says(newBr[:7]+" G\n"+newLow[:7]+" G\n", "log", "--format=%h %G?", base+"..refs/heads/br"),
+			says(newBr+"\n", "rev-parse", "-q", "--verify", "refs/heads/br"),
+			says(shape[0]+"\n\x01\n"+shape[1]+"\n\x01\n", "log", "--reverse", "--format=%T%x00%an <%ae> %at%x00%B%x01", base+".."+newBr),
+			says(newBr[:7]+" G\n"+newLow[:7]+" G\n", "log", "--format=%h %G?", base+".."+newBr),
 			says(lowAt+"\n", "rev-parse", "-q", "--verify", "refs/heads/low"),
-			says(newLow+"\n"+newBr+"\n", "rev-list", "--reverse", base+"..refs/heads/br"),
+			says(newLow+"\n"+newBr+"\n", "rev-list", "--reverse", base+".."+newBr),
 		}
 	}
 	t.Run("signed", func(t *testing.T) {
@@ -878,65 +1104,70 @@ func TestFinish(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A stacked branch gains folds from commits it does not contain when its
-// rewrite ends with other files than it had, or other messages than its own
-// folds leave; the pass names each such branch before the first touch.
-func TestGains(t *testing.T) {
-	t.Parallel()
-	const (
-		from    = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
-		newFrom = "9f8e7d6c5b4a39281706f5e4d3c2b1a098f7e6d5"
-	)
-	t.Run("gaining", func(t *testing.T) {
+	// A branch that moves once verification has read it is pushed only at
+	// the tip verification checked, so its push refuses it.
+	t.Run("a branch moved after verification", func(t *testing.T) {
 		t.Parallel()
-		old := chain("sha1", from, "", "Add a", "Add b", "Add c")
-		// An amend! above them rewords the third commit, and a fixup!
-		// changes the first one's files.
-		rewritten := chain("sha1", newFrom, "gpgsig", "Add a", "Add b", "Add C")
-		var list strings.Builder
-		for _, c := range rewritten {
-			list.WriteString(c.oid + "\n")
-		}
-		trees := []string{"a1b2c3d4e5f60718293a4b5c6d7e8f9011223344", "b2c3d4e5f60718293a4b5c6d7e8f901122334455", "c3d4e5f60718293a4b5c6d7e8f90112233445566"}
-		replies := []gittest.Reply{
-			says(list.String(), "rev-list", "--reverse", newFrom+".."+rewritten[2].oid),
-			says("d4e5f60718293a4b5c6d7e8f9011223344556677\n", "rev-parse", rewritten[0].oid+"^{tree}"),
-			logged(from+".."+old[1].oid, "Add a", "Add b"),
-			logged(newFrom+".."+rewritten[1].oid, "Add a", "Add b"),
-			logged(from+".."+old[2].oid, "Add a", "Add b", "Add c"),
-			logged(newFrom+".."+rewritten[2].oid, "Add a", "Add b", "Add C"),
-		}
-		for i, tree := range trees {
-			replies = append(replies, says(tree+"\n", "rev-parse", old[i].oid+"^{tree}"))
-			if i > 0 {
-				replies = append(replies, says(tree+"\n", "rev-parse", rewritten[i].oid+"^{tree}"))
-			}
-		}
-		gains, err := gaining(faked(t, replies...), map[string]int{"fixed": 1, "kept": 2, "reworded": 3},
-			map[string]string{"fixed": old[0].oid, "kept": old[1].oid, "reworded": old[2].oid}, from, newFrom, rewritten[2].oid)
-		if err != nil || !slices.Equal(gains, []string{"fixed", "reworded"}) {
-			t.Errorf("gaining = %v, %v; want [fixed reworded]", gains, err)
-		}
-	})
-	t.Run("named before the first touch", func(t *testing.T) {
-		t.Parallel()
-		var out strings.Builder
-		ctx := tuned(faked(t, says("3\n", "rev-list", "--count", from+"..refs/heads/upper")), func(o *Options) { o.Err = &out })
-		p := &pending{Start: from, Shape: []string{"a", "b", "c"}, Stacked: []string{"lower"}, gains: []string{"lower"}}
-		if err := p.announcePass(ctx, "upper", false, false); err != nil {
+		p, path, replies := passed(t, newLow)
+		ctx := faked(t, append(replies,
+			says("br "+made+"\nlow "+newLow+"\nmain "+base+"\nother "+oldOther+"\ngone "+gone+"\n",
+				"for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/"),
+			says("git@example.com:o/r.git\n", "remote", "get-url", "--push", "--all", "origin"),
+			says("origin\n", "remote"),
+			says("origin\n", "config", "--get", "branch.br.remote"),
+			says("refs/heads/br\n", "config", "--get", "branch.br.merge"),
+			says(oldBr+"\n", "rev-parse", "--verify", "-q", "refs/remotes/origin/br"),
+			says(made+"\n", "rev-parse", "--verify", "-q", "refs/heads/br"),
+			fails(1, "config"),
+			fails(1, "symbolic-ref", "-q"))...)
+		_, moved, err := finish(ctx, p, path)
+		if err != nil {
 			t.Fatal(err)
 		}
-		want := "lower gains fixups from commits it does not contain\nsigning 3 commits on 2 branches; up to 3 key touches\ntouch the key when it blinks\n"
-		if out.String() != want {
-			t.Errorf("announcePass said:\n%s\nwant:\n%s", out.String(), want)
+		if moved["br"] != newBr {
+			t.Errorf("finish moved br to %s; want %s, the tip verification checked", moved["br"], newBr)
+		}
+		_, err = planPush(ctx, []string{"br"}, false, moved, "retry")
+		var r refusal.Refusal
+		if want := "br is at " + made[:12] + ", not at " + newBr[:12]; !errors.As(err, &r) || !strings.Contains(err.Error(), want) {
+			t.Errorf("planPush: %v; want a refusal saying %q", err, want)
 		}
 	})
-	t.Run("named in the plan", func(t *testing.T) {
+}
+
+// Before the first touch a brief pass says how many commits it signs: every
+// commit in its range, folds included, or, in a squashing pass an earlier
+// build started, the ones that remain once the folds are in; and it names
+// no branch as gaining folds, as a pass folds nothing.
+func TestAnnouncePass(t *testing.T) {
+	t.Parallel()
+	const from = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
+	for _, c := range []struct {
+		name   string
+		squash bool
+		want   string
+	}{
+		{"keeping folds", false, "signing 3 commits on 2 branches; up to 3 key touches\ntouch the key when it blinks\n"},
+		{"an earlier build's squash", true, "signing 2 commits on 2 branches; up to 3 key touches\ntouch the key when it blinks\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var out strings.Builder
+			ctx := tuned(faked(t, says("3\n", "rev-list", "--count", from+"..refs/heads/upper")), func(o *Options) { o.Err = &out })
+			p := &pending{Start: from, Shape: []string{"a", "fixup! a", "b"}, Stacked: []string{"lower"}, Squash: c.squash,
+				Kept: []history.Commit{{Message: "a"}, {Message: "b"}}}
+			if err := p.announcePass(ctx, "upper", false, false); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != c.want {
+				t.Errorf("announcePass said:\n%s\nwant:\n%s", out.String(), c.want)
+			}
+		})
+	}
+	t.Run("described in the plan", func(t *testing.T) {
 		t.Parallel()
-		line := describe(step{Branch: "upper", From: -1, from: from, Dir: "/w"}, nil, 3, []string{"lower"}, []string{"lower"})
-		if want := "upper: sign 3 commit(s) after 0d1e2f3a4b5c, in /w; moves lower; lower gains fixups from commits it does not contain"; line != want {
+		line := describe(step{Branch: "upper", From: -1, from: from, Dir: "/w"}, nil, 3, []string{"lower"})
+		if want := "upper: sign 3 commit(s) after 0d1e2f3a4b5c, in /w; moves lower"; line != want {
 			t.Errorf("describe = %q; want %q", line, want)
 		}
 	})
