@@ -1,6 +1,8 @@
 final: prev: {
   agent-tools = final.callPackage ./agent-tools {};
 
+  devbox-awake = final.callPackage ./devbox-awake {};
+
   nix-checks = final.callPackage ./nix-checks {};
 
   pele = final.callPackage ./pele {};

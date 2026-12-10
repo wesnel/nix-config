@@ -1189,6 +1189,15 @@
           touch $out
         '';
 
+      # devbox-awake holds ngrok's idle shutdown timer off for the time asked,
+      # within the cap, and what it schedules resets the idle count and
+      # starts the timer whatever the reset returns; sudo, systemctl and
+      # systemd-run are faked, since the units exist only on a devbox.
+      checks.devbox-awake = pkgs.runCommand "devbox-awake" {} ''
+        ${pkgs.lib.getExe' nixChecks "devbox-awake-tests"} -awake ${pkgs.lib.getExe (pkgs.callPackage ./overlays/devbox-awake {})}
+        touch $out
+      '';
+
       checks.${darwinOnly "git-fetch-urls"} = let
         git = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.programs.git;
       in

@@ -50,6 +50,7 @@
     ({
       config,
       lib,
+      pkgs,
       ...
     }: {
       # The GnuPG and SSH agent sockets under /run/user/1000/gnupg are
@@ -63,6 +64,9 @@
 
       home = {
         stateVersion = "25.11";
+
+        # Holds ngrok's idle shutdown off while nobody is connected.
+        packages = [pkgs.devbox-awake];
 
         # Ubuntu ships its own ~/.bashrc and ~/.profile, which home-manager
         # replaces; without this, activation refuses to overwrite them.
