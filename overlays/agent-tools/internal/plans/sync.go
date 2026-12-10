@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -738,7 +738,7 @@ func (c Config) plansStaged(ctx context.Context, at string) (bool, error) {
 		return false, err
 	}
 	_, err = c.git(ctx, append([]string{"diff", "--cached", "--quiet", at, "--", rel}, notesDirs...)...)
-	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if code, ok := git.ExitCode(err); ok && code == 1 {
 		return true, nil
 	}
 	return false, err

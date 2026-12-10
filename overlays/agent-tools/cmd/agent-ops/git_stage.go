@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -180,8 +179,8 @@ func childPath(path string) error {
 // configUnset reports whether err is git config --get's exit for a key
 // that is not set.
 func configUnset(err error) bool {
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 1
+	code, ok := git.ExitCode(err)
+	return ok && code == 1
 }
 
 // checkNoConversion refuses a worktree whose core.autocrlf converts line
