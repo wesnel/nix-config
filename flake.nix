@@ -1793,6 +1793,14 @@
           check '. as $s | "agent-spawn *"
             | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
               ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # codex queue reaches Codex's state, which the sandbox denies, so
+          # it runs outside it without a prompt, and only it: no other
+          # codex command escapes.
+          check '. as $s | "codex queue *"
+            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
+              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("^(Bash\\()?codex( |\\))") and (test("^(Bash\\()?codex queue \\*\\)?$") | not))
+            | "codex escapes the sandbox beyond queue: \(.)"'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("emacsclient"))
             | "emacsclient escapes the sandbox: \(.)"'
           # Demo digests and brag files are agent-plan's alone to write, as

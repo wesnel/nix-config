@@ -643,6 +643,8 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 		return reviewerReport
 	case name == "git-sign-pass":
 		return keyTouch
+	case name == "codex" && len(words) > 1 && words[1] == "queue" && !queueOnly(words[2:]):
+		return codexQueueOptions
 	case name == "curl" || name == "wget" || name == "http" || name == "https" || name == "xh" || name == "xhs":
 		if githubAPIWrite(name, words[1:]) {
 			return githubAPI

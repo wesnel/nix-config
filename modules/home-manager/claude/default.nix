@@ -577,9 +577,16 @@ with lib; let
     #   from its arguments. It takes claude or codex, a directory in the
     #   caller's own repository, and a prompt file it reads as text leaving
     #   the sandbox (internal/checkedfile).
+    # - codex queue, where wgn.home.codex enables Codex: it queues a message
+    #   for a Codex session through Codex's own state, which the sandbox
+    #   denies. The guard refuses it with any option but --thread,
+    #   --message and --remote unix://, Codex's own control socket, since
+    #   the others load configuration that can name a program, or send to
+    #   another server.
     excludedCommands =
       ["gh-read *" "agent-review *" "git task-worktree *" "git-task-worktree *" "trash-scratch *"]
       ++ optional config.wgn.home.llm.agentSpawn.enable "agent-spawn *"
+      ++ optional config.wgn.home.codex.enable "codex queue *"
       ++ map (sub "agent-pr") prLoopGitHub
       ++ map (sub "agent-plan") agentPlanWrites
       ++ map (sub "plan-dash") llm.planMirrorCommands;
@@ -795,6 +802,7 @@ in {
           ++ ["Bash(agent-review *)" "Bash(trash-scratch *)"]
           ++ ["Bash(git task-worktree *)" "Bash(git-task-worktree *)"]
           ++ optional config.wgn.home.llm.agentSpawn.enable "Bash(agent-spawn *)"
+          ++ optional config.wgn.home.codex.enable "Bash(codex queue *)"
           ++ map (w: "Bash(${sub "agent-plan" w})") agentPlanWrites
           ++ map (s: "Bash(${sub "plan-dash" s})") llm.planMirrorCommands
           ++ mcpRules.allow;
