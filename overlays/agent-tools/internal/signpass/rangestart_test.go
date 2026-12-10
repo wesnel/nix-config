@@ -2,73 +2,76 @@ package signpass
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
+	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
 // RangeStart calls a commit unsigned as git does, by the commit object
 // alone: one with no signature header for the repository's object format
-// is unsigned, and a shallow file cannot hide one below a signed commit.
+// is unsigned, and replace refs, grafts and a shallow file, which could
+// show another object, are ignored. It starts at the oldest commit that is
+// unsigned or that a fold targets.
 func TestRangeStart(t *testing.T) {
 	t.Parallel()
-	// headed writes a commit on parent whose only signature header is
-	// header, and returns its ID.
-	headed := func(t *testing.T, repo, parent, header string) string {
+	const base = "0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e"
+	// in is a context whose git answers readRange for base..tip holding
+	// commits, and fails the test for a command that does not read objects
+	// as they are: without replace refs, grafts or a shallow file.
+	in := func(t *testing.T, format string, commits []commit) context.Context {
 		t.Helper()
-		object := "tree " + gitIn(t, repo, "rev-parse", parent+"^{tree}") + "\nparent " + gitIn(t, repo, "rev-parse", parent) +
-			"\nauthor T <t@e> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n" + header +
-			" -----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----\n\nSigned\n"
-		file := filepath.Join(t.TempDir(), "commit")
-		if err := os.WriteFile(file, []byte(object), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return gitIn(t, repo, "hash-object", "--literally", "-t", "commit", "-w", file)
+		script := gittest.Script(t, rangeReplies(format, base, "tip", commits...)...)
+		return git.Fake(env.With(t.Context(), env.New(t.TempDir())), func(dir string, vars []string, stdin []byte, args []string) ([]byte, string, int) {
+			for _, v := range []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "GIT_SHALLOW_FILE=/dev/null"} {
+				if !slices.Contains(vars, v) {
+					t.Errorf("git %q ran without %s", args, v)
+				}
+			}
+			return script(dir, vars, stdin, args)
+		})
 	}
-	// repo makes a repository and a context whose Env is in it.
-	repo := func(t *testing.T) (context.Context, string) {
-		t.Helper()
-		dir := t.TempDir()
-		gitIn(t, dir, "init", "-q", "-b", "main")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-		return env.With(t.Context(), env.Process().In(dir)), dir
+	signed := chain("sha1", base, "gpgsig", "Add a")
+	for _, c := range []struct {
+		name    string
+		format  string
+		commits []commit
+		// start is the index of the commit whose parent RangeStart returns,
+		// or -1 for none.
+		start  int
+		fixups bool
+	}{
+		{"unsigned above signed", "sha1", append(signed, chain("sha1", signed[0].oid, "", "Add b")...), 1, false},
+		{"a signature header for another object format", "sha1", chain("sha1", base, "gpgsig-sha256", "Add a"), 0, false},
+		{"signed in a SHA-256 repository", "sha256", chain("sha256", base, "gpgsig-sha256", "Add a", "Add b"), -1, false},
+		{"a SHA-1 header in a SHA-256 repository", "sha256", chain("sha256", base, "gpgsig", "Add a"), 0, false},
+		{"a signature in the message only", "sha1", chain("sha1", base, "", "Add a\n\ngpgsig -----BEGIN SSH SIGNATURE-----"), 0, false},
+		{"a fixup of a signed commit", "sha1", chain("sha1", base, "gpgsig", "Add a", "Add b", "fixup! Add b"), 1, true},
+		{"an amend! of the oldest", "sha1", chain("sha1", base, "gpgsig", "Add a", "Add b", "amend! Add a\n\nAdd A"), 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start, fixups, err := RangeStart(in(t, c.format, c.commits), base, "tip")
+			want := ""
+			if c.start >= 0 {
+				want = c.commits[c.start].oid + "^"
+			}
+			if err != nil || start != want || fixups != c.fixups {
+				t.Errorf("RangeStart = %q, %v, %v; want %q, %v", start, fixups, err, want, c.fixups)
+			}
+		})
 	}
-	t.Run("a signature header for another object format", func(t *testing.T) {
+	t.Run("a fold into a commit below the base", func(t *testing.T) {
 		t.Parallel()
-		ctx, dir := repo(t)
-		tip := headed(t, dir, "main", "gpgsig-sha256")
-		start, _, err := RangeStart(ctx, "main", tip)
-		if want := gitIn(t, dir, "rev-parse", "main"); err != nil || start != tip+"^" || gitIn(t, dir, "rev-parse", start) != want {
-			t.Errorf("RangeStart = %q, %v; want %s^, the commit git marks N", start, err, tip)
-		}
-	})
-	t.Run("a commit signed in a SHA-256 repository", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		ctx, global := signingConfig(t, dir)
-		gitIn(t, dir, "init", "-q", "-b", "main", "--object-format=sha256")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-		ctx = env.With(ctx, env.From(ctx).In(dir).Set("GIT_CONFIG_GLOBAL="+global))
-		signedCommit(t, ctx, "")
-		if start, _, err := RangeStart(ctx, "main~1", "main"); err != nil || start != "" {
-			t.Errorf("RangeStart = %q, %v; want nothing to sign", start, err)
-		}
-	})
-	t.Run("a shallow file over an unsigned commit", func(t *testing.T) {
-		t.Parallel()
-		ctx, dir := repo(t)
-		gitIn(t, dir, "switch", "-qc", "one")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Unsigned")
-		unsigned := gitIn(t, dir, "rev-parse", "HEAD")
-		tip := headed(t, dir, unsigned, "gpgsig")
-		if err := os.WriteFile(filepath.Join(dir, ".git", "shallow"), []byte(tip+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		start, _, err := RangeStart(ctx, "main", tip)
-		if err != nil || start != unsigned+"^" {
-			t.Errorf("RangeStart = %q, %v; want %s^", start, err, unsigned)
+		_, _, err := RangeStart(in(t, "sha1", chain("sha1", base, "", "Add a", "fixup! Add z")), base, "tip")
+		var r refusal.Refusal
+		if !errors.As(err, &r) || !strings.Contains(err.Error(), `"fixup! Add z" folds into a commit that is not on this branch; retarget it`) {
+			t.Errorf("RangeStart: %v; want the fold refused", err)
 		}
 	})
 }
