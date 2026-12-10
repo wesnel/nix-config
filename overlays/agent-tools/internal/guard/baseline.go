@@ -2629,9 +2629,15 @@ const keyTouchText = "This waits for a touch of the operator's hardware key, whi
 var keyTouch = fmt.Sprintf(keyTouchText, "one line beginning with `!`, so its output lands here")
 
 // touchHosts are the hosts an SSH login to waits for a key touch: the git
-// forges. A login elsewhere, such as the devbox's, rides a master
-// connection already open.
+// forges.
 var touchHosts = set("github.com", "ssh.github.com", "git.sr.ht")
+
+// masterHost reports whether a login to host waits for a key touch unless
+// it rides a master connection already open: the devbox, and an alias of
+// it, whose new connection forwards the operator's agents.
+func masterHost(host string) bool {
+	return host == "devbox" || strings.HasPrefix(host, "devbox-")
+}
 
 // remoteValueFlags are the options of each git command that contacts a
 // remote whose value is the next word, which is therefore not the
@@ -2830,66 +2836,139 @@ func gitRemoteContacts(ctx context.Context, p, rest []string, g gitState) (repos
 var sshValueFlags = map[string]string{"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX"}
 
 // sshTouch reports whether ssh, scp or sftp with these arguments logs in to
-// one of touchHosts, by the name given or the HostName ssh's config gives
-// it.
+// a host whose login waits for a key touch, as hostTouch says.
 func sshTouch(ctx context.Context, name string, args []string, dir string) bool {
-	config, destinations, connects := sshDestinations(ctx, name, args, dir)
+	opts, destinations, at, connects := sshDestinations(ctx, name, args, dir)
 	if !connects {
 		return false
 	}
 	if name != "scp" && len(destinations) > 1 {
 		destinations = destinations[:1] // the rest is ssh's command
 	}
-	for _, d := range destinations {
-		host, remote := sshHost(name, d)
+	for i, d := range destinations {
+		user, host, port, remote := sshHost(name, d)
 		if !remote {
 			continue
 		}
-		if touchHosts[strings.ToLower(host)] {
+		// ssh takes the first user and port given, by an option or by the
+		// destination, so the destination's go where it stood; scp and sftp
+		// give ssh a URI's port in place of -P.
+		pos := at[i]
+		if name != "ssh" {
+			pos = 0
+		}
+		var own []string
+		if user != "" {
+			own = append(own, "-l", user)
+		}
+		if port != "" {
+			own = append(own, "-p", port)
+		}
+		if hostTouch(ctx, slices.Concat(opts[:pos], own, opts[pos:]), host) {
 			return true
-		}
-		out, err := env.Command(ctx, "ssh", append(append([]string{"-G"}, config...), host)...).Output()
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			if resolved, ok := strings.CutPrefix(line, "hostname "); ok && touchHosts[strings.ToLower(resolved)] {
-				return true
-			}
 		}
 	}
 	return false
 }
 
-func sshDestinations(ctx context.Context, name string, args []string, dir string) (config, destinations []string, connects bool) {
+// hostTouch reports whether a login to host under opts (ssh's spelling of
+// the login's sshCheckFlags) waits for a key touch: host is one of
+// touchHosts, by the name given or the HostName ssh's config gives it, or a
+// masterHost the login does not reach through an open master connection.
+func hostTouch(ctx context.Context, opts []string, host string) bool {
+	host = strings.ToLower(host)
+	if touchHosts[host] {
+		return true
+	}
+	config := map[string]string{}
+	if out, err := env.Command(ctx, "ssh", append(append([]string{"-G"}, opts...), host)...).Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if key, value, ok := strings.Cut(line, " "); ok {
+				config[key] = strings.ToLower(value)
+			}
+		}
+	}
+	if touchHosts[config["hostname"]] {
+		return true
+	}
+	if !masterHost(host) {
+		return false
+	}
+	// ControlMaster yes (-M) or ask opens a connection without trying an
+	// open master. ssh -O check fails when no master is open, and when it
+	// cannot run at all; either way the login would open one.
+	if cm := config["controlmaster"]; cm == "true" || cm == "ask" {
+		return true
+	}
+	return env.Command(ctx, "ssh", append(append([]string{"-O", "check"}, opts...), host)...).Run() != nil
+}
+
+// sshCheckFlags are, for ssh, scp and sftp, the options that choose which
+// user, port, control path, master or config a login uses, each with ssh's
+// spelling of it; -M, ssh's one among them that takes no value, is kept
+// by sshDestinations.
+var sshCheckFlags = map[string]map[byte]string{
+	"ssh":  {'F': "-F", 'l': "-l", 'p': "-p", 'S': "-S", 'o': "-o"},
+	"scp":  {'F': "-F", 'P': "-p", 'o': "-o"},
+	"sftp": {'F': "-F", 'P': "-p", 'o': "-o"},
+}
+
+// sshDestinations are the destinations of ssh, scp or sftp with these
+// arguments, with opts, ssh's spelling of their sshCheckFlags, at, the
+// length opts had when each destination was read, and whether the command
+// connects at all.
+func sshDestinations(ctx context.Context, name string, args []string, dir string) (opts, destinations []string, at []int, connects bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
 			destinations = append(destinations, args[i+1:]...)
+			at = append(at, slices.Repeat([]int{len(opts)}, len(args)-i-1)...)
 			break
 		}
 		if !strings.HasPrefix(a, "-") || a == "-" {
+			// ssh reads options up to its destination and right after
+			// it; the next word starts the remote command, whose
+			// options are not ssh's.
+			if name == "ssh" && len(destinations) > 0 {
+				break
+			}
 			destinations = append(destinations, a)
+			at = append(at, len(opts))
 			continue
 		}
-		flag, value, used, connects := sshOption(name, a, args[i+1:])
+		flag, value, used, master, connects := sshOption(name, a, args[i+1:])
 		if !connects {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		i += used
-		if flag == 'F' {
-			config = []string{"-F", expandPath(ctx, value, dir)}
+		if master {
+			opts = append(opts, "-M")
+		}
+		if as, ok := sshCheckFlags[name][flag]; ok {
+			if flag == 'F' {
+				value = expandPath(ctx, value, dir)
+			}
+			opts = append(opts, as, value)
 		}
 	}
-	return config, destinations, true
+	return opts, destinations, at, true
 }
 
-func sshOption(name, a string, rest []string) (flag byte, value string, used int, connects bool) {
+// sshOption reads one option word a, and the next word in rest where its
+// value is there: the flag that takes a value and the value, the words of
+// rest used, whether a switch before it is ssh's -M, and whether the
+// command connects at all.
+func sshOption(name, a string, rest []string) (flag byte, value string, used int, master, connects bool) {
 	values := sshValueFlags[name]
 	for j := 1; j < len(a); j++ {
 		flag = a[j]
-		if name == "ssh" && (flag == 'G' || flag == 'V' || flag == 'Q') {
-			return 0, "", 0, false
+		if name == "ssh" {
+			switch flag {
+			case 'G', 'V', 'Q', 'O':
+				return 0, "", 0, false, false
+			case 'M':
+				master = true
+			}
 		}
 		if !strings.ContainsRune(values, rune(flag)) {
 			continue
@@ -2898,14 +2977,16 @@ func sshOption(name, a string, rest []string) (flag byte, value string, used int
 		if value == "" && len(rest) > 0 {
 			value, used = rest[0], 1
 		}
-		return flag, value, used, true
+		return flag, value, used, master, true
 	}
-	return 0, "", 0, true
+	return 0, "", 0, master, true
 }
 
-// sshHost is the host a destination of ssh, scp or sftp names, and whether
-// it names one: scp's local paths do not.
-func sshHost(name, d string) (string, bool) {
+// sshHost is the user, host and port a destination of ssh, scp or sftp
+// names, user and port empty where it names none, and whether it names a
+// host: scp's local paths do not. Only a URI names a port; elsewhere a
+// colon starts scp's path.
+func sshHost(name, d string) (user, host, port string, remote bool) {
 	rest, scheme := "", false
 	for _, s := range []string{"ssh://", "scp://", "sftp://"} {
 		if r, ok := strings.CutPrefix(d, s); ok {
@@ -2917,15 +2998,24 @@ func sshHost(name, d string) (string, bool) {
 	} else {
 		colon := strings.Index(d, ":")
 		if name == "scp" && (colon <= 0 || strings.Contains(d[:colon], "/")) {
-			return "", false
+			return "", "", "", false
 		}
 		rest = d
 	}
 	if at := strings.LastIndex(rest, "@"); at >= 0 {
-		rest = rest[at+1:]
+		user, rest = rest[:at], rest[at+1:]
 	}
-	host, _, _ := strings.Cut(rest, ":")
-	return host, host != ""
+	// ssh takes a plain [host] as it is written; a URI, scp and sftp take
+	// the brackets off.
+	if inner, after, ok := strings.Cut(strings.TrimPrefix(rest, "["), "]"); ok && rest[0] == '[' && (scheme || name != "ssh") {
+		host, port = inner, strings.TrimPrefix(after, ":")
+	} else {
+		host, port, _ = strings.Cut(rest, ":")
+	}
+	if !scheme {
+		port = ""
+	}
+	return user, host, port, host != ""
 }
 
 // commitWriters are the git commands that write commits, with the options

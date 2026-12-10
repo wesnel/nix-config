@@ -6,7 +6,8 @@
 
   deploy = {
     # Resolved through the `Host devbox` block that the ngrok machine writes
-    # into ~/.ssh/config, which keeps the real hostname in secrets/wgn.yaml.
+    # into ~/.ssh/config, which finds the devbox by its name in
+    # secrets/wgn.yaml and wakes it if it is hibernated.
     hostname = "devbox";
 
     # This machine is deployed from an aarch64-darwin one, which cannot build
@@ -30,7 +31,6 @@
         helix.enable = true;
         man.enable = true;
         mcp-proxy.enable = true;
-        mosh.enable = true;
         otel-collector.enable = true;
         zellij.enable = true;
       };
@@ -51,19 +51,23 @@
     ({
       config,
       lib,
+      pkgs,
       ...
     }: {
       # The GnuPG and SSH agent sockets under /run/user/1000/gnupg are
-      # RemoteForward'd here from the ngrok machine, which holds the
-      # YubiKey. Anything that starts a local gpg-agent binds those paths
-      # first and breaks the forward, so the local agent stays off and the
-      # distro's socket units are masked on every activation.
+      # RemoteForward'd here by the ngrok machine's interactive ssh, which
+      # holds the YubiKey. Anything that starts a local gpg-agent binds
+      # those paths first and breaks the forward, so the local agent stays
+      # off and the distro's socket units are masked on every activation.
       programs.bash.initExtra = ''
         export SSH_AUTH_SOCK=/run/user/1000/gnupg/S.gpg-agent.ssh
       '';
 
       home = {
         stateVersion = "25.11";
+
+        # Holds ngrok's idle shutdown off while nobody is connected.
+        packages = [pkgs.devbox-awake];
 
         # Ubuntu ships its own ~/.bashrc and ~/.profile, which home-manager
         # replaces; without this, activation refuses to overwrite them.
@@ -80,6 +84,11 @@
       };
 
       services.gpg-agent.enable = lib.mkForce false;
+
+      # The forwards bind into this directory, which sshd does not create
+      # and the masked socket units no longer do; without it each forward
+      # fails, and with ExitOnForwardFailure so does the connection.
+      systemd.user.tmpfiles.rules = ["d %t/gnupg 0700 - - -"];
     })
 
     ({
@@ -93,7 +102,7 @@
       # reached through the forwarded agent. The default GnuPG home resolves
       # to the forwarded socket directory, and each decryption needs a touch
       # on ngrok. Secrets live in /run/user, so after a reboot they are back
-      # only once ngrok's forward is.
+      # only once an ssh from ngrok forwards the agent.
       sops = {
         age = {
           keyFile = lib.mkForce null;
@@ -130,7 +139,11 @@
         };
 
         # Decrypts again when ngrok's forward appears, for a boot that came
-        # before it. After three failures in ten minutes it stops; then
+        # before it. The socket file stays after the ssh that forwarded it
+        # ends, so PathExists can hold true with nothing listening; the
+        # service's RemainAfterExit keeps that from starting it again, and
+        # the next ssh replaces the socket. After three failures in ten
+        # minutes it stops; then
         # `systemctl --user reset-failed sops-nix` and
         # `systemctl --user restart sops-nix sops-nix.path`.
         paths.sops-nix = {

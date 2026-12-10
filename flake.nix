@@ -181,7 +181,6 @@
       ./modules/home-manager/llm
       ./modules/home-manager/man
       ./modules/home-manager/mcp-proxy
-      ./modules/home-manager/mosh
       ./modules/home-manager/music
       ./modules/home-manager/otel-collector
       ./modules/home-manager/photos
@@ -1187,6 +1186,28 @@
           inherit (authorize) plist;
         } ''
           ${pkgs.lib.getExe' nixChecks "mcp-proxy-restart-tests"} -restart "$restart" -plist "$plist"
+          touch $out
+        '';
+
+      # devbox-awake holds ngrok's idle shutdown timer off for the time asked,
+      # within the cap, and what it schedules resets the idle count and
+      # starts the timer whatever the reset returns; sudo, systemctl and
+      # systemd-run are faked, since the units exist only on a devbox.
+      checks.devbox-awake = pkgs.runCommand "devbox-awake" {} ''
+        ${pkgs.lib.getExe' nixChecks "devbox-awake-tests"} -awake ${pkgs.lib.getExe (pkgs.callPackage ./overlays/devbox-awake {})}
+        touch $out
+      '';
+
+      # The ngrok Mac's devbox ProxyCommand finds the devbox's instance by
+      # its tags, logs in to AWS SSO once when the session has expired, and
+      # runs ngrok's proxy with the instance ID, writing nothing else to the
+      # ssh stream; aws and the proxy are faked.
+      checks.${darwinOnly "devbox-ssh-proxy"} = let
+        hm = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
+        proxy = builtins.head (builtins.filter (p: (p.name or "") == "devbox-ssh-proxy") hm.home.packages);
+      in
+        pkgs.runCommand "devbox-ssh-proxy" {} ''
+          ${pkgs.lib.getExe' nixChecks "devbox-ssh-proxy-tests"} -proxy ${pkgs.lib.getExe proxy} -config ${hm.sops.templates."aws-config".path}
           touch $out
         '';
 

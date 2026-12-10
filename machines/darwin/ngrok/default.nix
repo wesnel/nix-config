@@ -73,14 +73,143 @@
       };
     })
 
-    ({config, ...}: {
+    ({
+      config,
+      pkgs,
+      ...
+    }: let
+      # The devbox's ssh ProxyCommand: devbox-ssh-proxy NAME REGION OWNER PORT.
+      # ngrok's proxy (scripts/devbox/ssh-proxy.sh in ngrok, downloaded to
+      # ~/.local/bin) takes the EC2 instance ID, which changes each time the
+      # devbox is recreated, so this finds it by the devbox's Name and Owner
+      # tags, as nd devbox list does, and runs the proxy with it. ngrok's
+      # proxy reads NGROK_DEVBOX_PROXY_AWS as the aws to run, and so does
+      # this; its login lock below is the proxy's too, so the two share one
+      # SSO login. Its stdout is the ssh stream: every command before the
+      # exec writes to stderr.
+      devboxSshProxy = pkgs.writeShellApplication {
+        name = "devbox-ssh-proxy";
+        runtimeInputs = [pkgs.awscli2 pkgs.ssm-session-manager-plugin pkgs.buildkite-cli pkgs.coreutils];
+        text = ''
+          if [[ $# -ne 4 ]]; then
+            echo "usage: devbox-ssh-proxy NAME REGION OWNER PORT" >&2
+            exit 2
+          fi
+          name=$1
+          region=$2
+          owner=$3
+          port=$4
+
+          proxy=$HOME/.local/bin/ngrok-devbox-ssh-proxy
+          if [[ ! -x $proxy ]]; then
+            echo "$proxy, ngrok's devbox ssh proxy, is missing. Download it with:" >&2
+            echo "  mkdir -p ~/.local/bin && gh api -H 'Accept: application/vnd.github.raw+json' repos/ngrok-private/ngrok/contents/scripts/devbox/ssh-proxy.sh > $proxy && chmod 700 $proxy" >&2
+            exit 1
+          fi
+
+          export AWS_CONFIG_FILE=${config.sops.templates."aws-config".path}
+          # The ngrok devenv exports a profile for another account.
+          export AWS_PROFILE=ngrok-devbox-user
+          export AWS_REGION=$region
+          aws=''${NGROK_DEVBOX_PROXY_AWS:-aws}
+          login_lock=''${TMPDIR:-/tmp}/ngrok-devbox-sso-login-$(id -u)
+
+          session_valid() {
+            "$aws" sts get-caller-identity </dev/null >/dev/null 2>&1
+          }
+
+          # The lookup needs a session before the proxy, which would log in
+          # itself, runs. Concurrent connections share one device code
+          # through the lock; one whose holder has exited is taken over.
+          while ! session_valid; do
+            if mkdir "$login_lock" 2>/dev/null; then
+              trap 'rm -rf "$login_lock"' EXIT
+              echo $$ >"$login_lock/pid"
+              # Another connection's login may have landed since the check.
+              if ! session_valid; then
+                echo "The AWS SSO session has expired. Logging in with 'aws sso login --profile ngrok-noop-session-creator --use-device-code'..." >&2
+                if ! "$aws" sso login --profile ngrok-noop-session-creator --use-device-code </dev/null >&2; then
+                  echo "Could not log in to AWS SSO. Run 'AWS_CONFIG_FILE=$AWS_CONFIG_FILE aws sso login --profile ngrok-noop-session-creator --use-device-code', then retry ssh." >&2
+                  exit 1
+                fi
+              fi
+              rm -rf "$login_lock"
+              trap - EXIT
+              break
+            fi
+            echo "Another ssh connection is logging in to AWS SSO. Waiting..." >&2
+            stale=false
+            while [[ -d $login_lock ]]; do
+              pid=$(cat "$login_lock/pid" 2>/dev/null || true)
+              if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+                rm -rf "$login_lock"
+                stale=true
+                break
+              fi
+              sleep 2
+            done
+            if [[ $stale == false ]] && ! session_valid; then
+              echo "The other AWS SSO login failed. Retry ssh to log in again." >&2
+              exit 1
+            fi
+          done
+
+          # A hibernated devbox is stopped; terminated and shutting-down
+          # instances are gone or going.
+          if ! ids=$("$aws" ec2 describe-instances \
+            --filters "Name=tag:Name,Values=$name" "Name=tag:Owner,Values=$owner" \
+            "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'Reservations[].Instances[].InstanceId' --output text </dev/null); then
+            echo "Could not look up the devbox $name in $region." >&2
+            exit 1
+          fi
+          # Text output puts the IDs on one line, or one line per page; read
+          # reaches the end of input with -d "", and so returns 1.
+          read -r -d "" -a found <<<"$ids" || true
+          if [[ ''${#found[@]} -ne 1 ]]; then
+            echo "Found ''${#found[@]} devboxes named $name owned by $owner in $region, where ssh needs one; 'nd devbox list' shows yours." >&2
+            exit 1
+          fi
+
+          exec "$proxy" "$name" "''${found[0]}" "$port"
+        '';
+      };
+    in {
       sops = {
         secrets = {
-          devbox-host = {};
           devbox-user = {};
+          devbox-name = {};
+          devbox-region = {};
+          aws-sso-start-url = {};
+          aws-noop-account-id = {};
+          aws-devbox-account-id = {};
         };
 
         templates = {
+          # The SSO profiles of ngrok's scripts/devbox/README.md, which the
+          # devbox ssh proxy and its login use through AWS_CONFIG_FILE. The
+          # account IDs and start URL are ngrok's, so they stay in sops, and
+          # ~/.aws/config, which the ngrok devenv writes, is left alone.
+          "aws-config" = {
+            content = ''
+              [sso-session ngrok]
+              sso_region = us-east-2
+              sso_start_url = ${config.sops.placeholder.aws-sso-start-url}
+
+              [profile ngrok-noop-session-creator]
+              region = us-west-2
+              sso_session = ngrok
+              sso_account_id = ${config.sops.placeholder.aws-noop-account-id}
+              sso_role_name = NoopSessionCreator
+
+              [profile ngrok-devbox-user]
+              region = us-west-2
+              sso_session = ngrok
+              sso_account_id = ${config.sops.placeholder.aws-devbox-account-id}
+              sso_role_name = DevboxUser
+            '';
+          };
+
           "ssh.inc" = {
             # NOTE: The RemoteForward paths below hardcode UID 1000, which has
             # to be the user's UID on the remote. The remote also needs
@@ -88,29 +217,30 @@
             # files that are already bound and every forward fails; see
             # "replacing the devbox" in the README.
             content = ''
-              Host devbox devbox-* !devbox-agent
-                  HostName ${config.sops.placeholder.devbox-host}
+              # The devbox is found by its Name tag through SSM, so a
+              # recreated one needs no edit here. ssh keeps the first value
+              # it finds for each option, so this block comes before the
+              # shared one, and another devbox is one more block like it.
+              Host devbox
+                  ProxyCommand ${devboxSshProxy}/bin/devbox-ssh-proxy ${config.sops.placeholder.devbox-name} ${config.sops.placeholder.devbox-region} ${config.sops.placeholder.email-work} %p
+
+              # The agent forwards ride the interactive connection, so a
+              # touch only follows a command run in the foreground. A
+              # forward that cannot bind fails the connection rather than
+              # leaving it without one. ControlPersist is bounded so an idle
+              # master does not hold the devbox awake; ConnectTimeout covers
+              # waking a hibernated devbox; ServerAlive ends a master whose
+              # peer went away while this Mac slept.
+              Host devbox devbox-*
                   User ${config.sops.placeholder.devbox-user}
-                  ForwardAgent yes
                   AddKeysToAgent yes
                   ControlMaster auto
                   ControlPath ~/.ssh/control/%r@%h:%p
-                  ControlPersist yes
-
-              # Used only by the devbox-agent-forward launchd service to
-              # maintain RemoteForward sockets independently of Mosh sessions.
-              # It must not share the devbox master, which is excluded above:
-              # ssh keeps the first value it finds for each option. A forward
-              # that cannot bind ends the connection, so the service starts
-              # it again instead of holding one without its forwards.
-              Host devbox-agent
-                  HostName ${config.sops.placeholder.devbox-host}
-                  User ${config.sops.placeholder.devbox-user}
-                  ControlMaster no
-                  ControlPath none
-                  ExitOnForwardFailure yes
+                  ControlPersist 10m
+                  ConnectTimeout 900
                   ServerAliveInterval 30
                   ServerAliveCountMax 3
+                  ExitOnForwardFailure yes
                   RemoteForward /run/user/1000/gnupg/S.gpg-agent ${homeDirectory}/.gnupg/S.gpg-agent.extra
                   RemoteForward /run/user/1000/gnupg/S.gpg-agent.ssh ${homeDirectory}/.gnupg/S.gpg-agent.ssh
             '';
@@ -128,6 +258,18 @@
       };
 
       home.file.".ssh/control/.keep".text = "";
+
+      # buildkite-cli is here for the one-time bk auth login; the devbox ssh
+      # proxy calls bk to wake a hibernated devbox. bk keeps its token in the
+      # login Keychain, which the agents' sandbox already denies.
+      # devbox-ssh-proxy is here for flake.nix's devbox-ssh-proxy check.
+      home.packages = [pkgs.buildkite-cli devboxSshProxy];
+
+      # A command given to ssh runs in a remote bash that is neither
+      # interactive nor a login shell, so neither Home Manager's bashrc nor
+      # the Nix profile's PATH setup runs there: zellij is named by its path
+      # in the devbox's Home Manager profile.
+      programs.fish.shellAbbrs.devz = "ssh -t devbox /home/wesley/.nix-profile/bin/zellij attach -c main";
     })
 
     ({
@@ -248,21 +390,6 @@
       homebrew.casks = [
         "ghostty"
       ];
-    })
-
-    (_: {
-      launchd.user.agents.devbox-agent-forward = {
-        serviceConfig = {
-          ProgramArguments = ["/usr/bin/ssh" "-N" "devbox-agent"];
-          EnvironmentVariables = {
-            SSH_AUTH_SOCK = "${homeDirectory}/.gnupg/S.gpg-agent.ssh";
-          };
-          KeepAlive = true;
-          ThrottleInterval = 30;
-          StandardErrorPath = "/tmp/devbox-agent-forward.log";
-          StandardOutPath = "/tmp/devbox-agent-forward.log";
-        };
-      };
     })
   ];
 in {
