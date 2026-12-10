@@ -938,12 +938,9 @@ func TestKeyTouch(t *testing.T) {
 		{false, dir("sub-https"), "git submodule update --init"},
 		{false, dir("sub-ssh"), "git submodule sync"},
 		{false, dir("sub-ssh"), "git submodule status"},
-		{false, https, "ssh devbox-agent true"},
 		{false, https, "ssh -F " + sshConfig + " box"},
-		{false, https, "ssh -O check devbox"},
 		{false, https, "ssh -G github.com"},
 		{false, https, "ssh -V"},
-		{false, https, "scp notes.txt devbox:/tmp/"},
 		{false, https, "gh pr view 1"},
 	}
 	for _, c := range cases {
@@ -961,6 +958,105 @@ func TestKeyTouch(t *testing.T) {
 			}
 		})
 	}
+
+	// A login to the devbox rides a master connection when one is open, and
+	// otherwise opens a connection whose agent forwards wait for a touch.
+	t.Run("the devbox", func(t *testing.T) {
+		t.Parallel()
+		// A fake ssh stands in for a live master, which only an SSH server
+		// the test cannot run would give: it answers -O check as a master
+		// opened by a plain ssh devbox or ssh devbox-agent does, finding the
+		// control path with the real ssh -G and a ControlPath of user, host
+		// and port the check's own options override, so a check that names
+		// another user, port or control path fails as ssh's does on a
+		// socket with no master. It hands every other call, ssh -G among
+		// them, to the real ssh. Each real ssh reads an empty config of the
+		// test's own, in place of the login user's and the system's, unless
+		// the command names one with a later -F.
+		live := t.TempDir()
+		empty := filepath.Join(t.TempDir(), "ssh_config")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		real := filepath.Join(testBin, "ssh") + " -F " + empty
+		fake := "#!/bin/sh\n" +
+			"[ \"$1\" = -O ] || exec " + real + " \"$@\"\n" +
+			"[ \"$2\" = check ] || exit 1\n" +
+			"shift 2\n" +
+			"path() {\n" +
+			"\t" + real + " -G \"$@\" -o 'ControlPath=" + live + "/%r@%h:%p' |\n" +
+			"\t\twhile read -r k v; do [ \"$k\" = controlpath ] && echo \"$v\"; done\n" +
+			"}\n" +
+			"got=$(path \"$@\")\n" +
+			"[ -n \"$got\" ] && { [ \"$got\" = \"$(path devbox)\" ] || [ \"$got\" = \"$(path devbox-agent)\" ]; }\n"
+		if err := os.WriteFile(filepath.Join(live, "ssh"), []byte(fake), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// The real ssh, reading a config whose ControlPath names no socket.
+		noMaster := filepath.Join(t.TempDir(), "ssh_config")
+		if err := os.WriteFile(noMaster, []byte("Host *\n\tControlPath "+filepath.Join(t.TempDir(), "none")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct {
+			deny    bool
+			path    string
+			command string
+		}{
+			{false, live, "ssh devbox true"},
+			{false, live, "ssh devbox-agent true"},
+			{false, live, "scp notes.txt devbox:/tmp/"},
+			{false, live, "sftp devbox"},
+			{false, live, "ssh ssh://devbox"},
+			{false, live, "ssh -o ControlMaster=auto -p 22 devbox true"},
+			{false, live, "scp -P 22 notes.txt devbox:/tmp/"},
+			{true, live, "ssh -oControlPath=none devbox"},
+			{true, live, "ssh -M devbox"},
+			{true, live, "ssh -tM devbox"},
+			{true, live, "ssh -o ControlMaster=ask devbox"},
+			{true, live, "ssh ssh://devbox:2222"},
+			{true, live, "sftp sftp://devbox:2222"},
+			// ssh takes the first port given, by -p or by a URI.
+			{true, live, "ssh ssh://devbox:2222 -p 22"},
+			{false, live, "ssh -p 22 ssh://devbox:2222"},
+			// scp and sftp give ssh a URI's port in place of -P.
+			{true, live, "scp -P 22 scp://devbox:2222/notes.txt ."},
+			{true, live, "sftp -P 22 sftp://devbox:2222"},
+			{false, live, "sftp -P 2222 sftp://devbox:22"},
+			{true, live, "ssh -l other devbox"},
+			{true, live, "ssh other@devbox"},
+			{true, live, "ssh -p 2222 devbox"},
+			{true, live, "ssh devbox -p 2222 uptime"},
+			{false, live, "ssh devbox uptime -p 2222"},
+			{false, live, "ssh devbox ls -M"},
+			{true, live, "ssh -S none devbox"},
+			{true, live, "ssh -o ControlPath=none devbox"},
+			{true, live, "scp -P 2222 notes.txt devbox:/tmp/"},
+			{true, live, "sftp other@devbox"},
+			{false, testBin, "ssh -F " + noMaster + " devboxes"},
+			{true, testBin, "ssh -F " + noMaster + " devbox true"},
+			{true, testBin, "ssh -F " + noMaster + " devbox-agent"},
+			{true, testBin, "scp -F " + noMaster + " notes.txt devbox:/tmp/"},
+			{true, testBin, "sftp -F " + noMaster + " devbox"},
+			// A URI, scp and sftp take the brackets off a host.
+			{true, testBin, "ssh -F " + noMaster + " ssh://[devbox]"},
+			{true, testBin, "scp -F " + noMaster + " [devbox]:/tmp/notes.txt ."},
+			{true, testBin, "sftp -F " + noMaster + " [devbox]"},
+			{false, testBin, "ssh -F " + noMaster + " -O check devbox"},
+			// The check's own failure, ssh missing here, is no master.
+			{true, t.TempDir(), "ssh devbox true"},
+		} {
+			t.Run(caseName(c.deny, c.command), func(t *testing.T) {
+				t.Parallel()
+				reason := judge(withVars(ctx, "PATH="+c.path), https, c.command)
+				if (reason != "") != c.deny {
+					t.Errorf("%q: deny=%v, reason %q", c.command, !c.deny, reason)
+				}
+				if c.deny && !strings.Contains(reason, "hardware key") {
+					t.Errorf("%q: reason %q does not name the key", c.command, reason)
+				}
+			})
+		}
+	})
 
 	t.Run("an insteadOf in the global configuration", func(t *testing.T) {
 		t.Parallel()
