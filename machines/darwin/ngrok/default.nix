@@ -128,6 +128,12 @@
       };
 
       home.file.".ssh/control/.keep".text = "";
+
+      # A command given to ssh runs in a remote bash that is neither
+      # interactive nor a login shell, so neither Home Manager's bashrc nor
+      # the Nix profile's PATH setup runs there: zellij is named by its path
+      # in the devbox's Home Manager profile.
+      programs.fish.shellAbbrs.devz = "ssh -t devbox /home/wesley/.nix-profile/bin/zellij attach -c main";
     })
 
     ({
