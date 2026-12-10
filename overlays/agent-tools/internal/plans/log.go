@@ -2,7 +2,6 @@ package plans
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/refusal"
+	"github.com/wesnel/agent-tools/internal/uuid"
 )
 
 // Event is one entry of a plan's log.
@@ -353,7 +353,7 @@ func (l *lockedPlan) log(e Event, now time.Time) (Event, error) {
 	if err := l.p.check(e); err != nil {
 		return Event{}, err
 	}
-	e.ID, e.Time = newUUID(), now.Format("[2006-01-02 Mon 15:04]")
+	e.ID, e.Time = uuid.New(), now.Format("[2006-01-02 Mon 15:04]")
 	return e, l.append(eventText(e))
 }
 
@@ -364,7 +364,7 @@ func (p Plan) Reseal(now time.Time) (Event, error) {
 	if err := p.checkOwn(); err != nil {
 		return Event{}, err
 	}
-	e := Event{ID: newUUID(), Time: now.Format("[2006-01-02 Mon 15:04]"), Kind: "resealed", Item: p.Name,
+	e := Event{ID: uuid.New(), Time: now.Format("[2006-01-02 Mon 15:04]"), Kind: "resealed", Item: p.Name,
 		Summary: "log edited outside agent-plan"}
 	return e, p.withLock(func(l *lockedPlan) error {
 		return l.appendWith(func(current []byte, recorded string) (string, error) {
@@ -403,14 +403,6 @@ func eventText(e Event) string {
 	// it as one.
 	b.WriteString(":END:\n" + e.Time + "\n")
 	return b.String()
-}
-
-func newUUID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // lockedPlan is a plan whose log's lock this process holds: every change

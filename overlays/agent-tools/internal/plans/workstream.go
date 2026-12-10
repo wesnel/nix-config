@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/refusal"
+	"github.com/wesnel/agent-tools/internal/uuid"
 )
 
 // A workstream is a line of work that many plans, sessions and
@@ -90,7 +91,7 @@ func (c Config) NewWorkstream(ctx context.Context, title, summary string) (Works
 			return Workstream{}, err
 		}
 	}
-	id := newUUID()
+	id := uuid.New()
 	text := fmt.Sprintf(":PROPERTIES:\n:ID: %s\n:END:\n#+title: %s\n", id, strings.TrimSpace(title))
 	if len(body) > 0 {
 		text += "\n" + strings.Join(body, "\n") + "\n"

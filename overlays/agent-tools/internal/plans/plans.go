@@ -26,6 +26,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/refusal"
 	"github.com/wesnel/agent-tools/internal/repos"
+	"github.com/wesnel/agent-tools/internal/uuid"
 )
 
 // Config is where plans live, from "plans" in the user's
@@ -346,7 +347,7 @@ func fileTags(repos []string, host string) string {
 func planText(o NewOptions, id, host string, extra map[string]string, parent bool) string {
 	var b strings.Builder
 	if parent {
-		fmt.Fprintf(&b, ":PROPERTIES:\n:ID: %s\n:END:\n", newUUID())
+		fmt.Fprintf(&b, ":PROPERTIES:\n:ID: %s\n:END:\n", uuid.New())
 	}
 	fmt.Fprintf(&b, "#+title: %s\n%s#+FILETAGS: %s\n\n* Plan\n:PROPERTIES:\n:CUSTOM_ID: %s\n", o.Title, todoLines(),
 		fileTags(o.Repos, host), id)
