@@ -49,6 +49,10 @@ type Config struct {
 	// Key is the deploy key SSHConfig names; init clones only when it
 	// exists.
 	Key string `json:"key,omitempty"`
+	// pullTimeout, when set, replaces the package's pullTimeout as the
+	// bound on Pull's fetch and merge, so a test's pull does not depend on
+	// how fast its host runs git.
+	pullTimeout time.Duration
 }
 
 var (

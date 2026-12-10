@@ -83,6 +83,7 @@ func TestExcludedAlone(t *testing.T) {
 		{"agent-pr wait ci 5", false, "may run sandboxed"},
 		// gh cannot read its login in the sandbox, in any form.
 		{"gh pr view 5 -R o/r", true, "`gh-read`"},
+		{"gh run watch 5 -R o/r", true, "`gh-read`"},
 	} {
 		for i, form := range forms {
 			line, deny := form(c.cmd), i > 0 || c.aloneDeny
@@ -214,6 +215,9 @@ func TestExcludedAlone(t *testing.T) {
 		{"gh --version", false},
 		// Not a read gh-read runs: it is left to fail, or not, as it would.
 		{"gh api graphql -f query=x", false},
+		{"gh issue view 5 -R o/r", false},
+		{"gh issue list -R o/r", false},
+		{"gh auth status", false},
 		{"cd " + work + " && agent-pr wait ci 5", true},
 		{"gh pr view 5 -R o/r", true},
 	} {

@@ -262,6 +262,9 @@ with lib; let
           exit 2
         }
 
+        # The guard sends gh's reads here by ghReadRuns in
+        # overlays/agent-tools/internal/guard/excluded.go: change the two
+        # together.
         case "''${1-} ''${2-}" in
           "pr view" | "pr list" | "pr diff" | "pr checks" | "pr status") ;;
           "run view" | "run list" | "run watch" | "repo view") ;;

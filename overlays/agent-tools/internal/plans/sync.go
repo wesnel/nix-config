@@ -787,7 +787,11 @@ func (c Config) Pull(ctx context.Context) {
 		return
 	}
 	defer lock.Close()
-	ctx, cancel := context.WithTimeout(ctx, pullTimeout)
+	bound := pullTimeout
+	if c.pullTimeout != 0 {
+		bound = c.pullTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	branch, err := c.target(ctx)
 	if err != nil {
