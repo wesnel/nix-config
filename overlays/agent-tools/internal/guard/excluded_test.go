@@ -18,7 +18,7 @@ func TestExcludedAlone(t *testing.T) {
 	t.Parallel()
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"guard": {"excludedCommands": `+
-		`["gh-read *", "agent-review *", "agent-pr wait *", "agent-plan log *"]}}`), 0o600)
+		`["gh-read *", "agent-review *", "agent-pr wait *", "agent-plan log *", "codex queue *"]}}`), 0o600)
 	ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config)
 	work := t.TempDir()
 	// hook runs the baseline hook on a shell call, as Claude Code makes it
@@ -139,6 +139,36 @@ func TestExcludedAlone(t *testing.T) {
 			}
 		})
 	}
+	// codex queue runs outside the sandbox with only the options the guard
+	// lets through, so a word the shell expands into several, which could
+	// bring others, is refused, beside the same text quoted.
+	for _, c := range []struct{ refused, allowed string }{
+		{"codex queue --remote unix:// --thread t --message {hi,--remote,ws://h}",
+			"codex queue --remote unix:// --thread t --message '{hi,--remote,ws://h}'"},
+		{"codex queue --remote unix:// --thread t${IFS}-c${IFS}x --message m",
+			"codex queue --remote unix:// --thread t --message 'costs ${IFS} and $5'"},
+		{"codex queue --remote unix:// --thread t --message m*",
+			"codex queue --remote unix:// --thread t --message \"done? m*\""},
+		{"codex queue --remote unix:// --thread t --message [-]c",
+			`codex queue --remote unix:// --thread t --message \[-]c`},
+		{`codex queue --remote unix:// --thread t --message "${(@s:,:)${:-hi,-c,x}}"`,
+			`codex queue --remote unix:// --thread t --message '"${(@s:,:)${:-hi,-c,x}}"'`},
+		{`codex queue --remote unix:// --thread t --message a\ # --message {x,-c,y}`,
+			`codex queue --remote unix:// --thread t --message 'a # {x,-c,y}'`},
+	} {
+		t.Run(caseName(true, c.refused), func(t *testing.T) {
+			t.Parallel()
+			if decision, reason := hook(t, c.refused, false); decision != "deny" || !strings.Contains(reason, "quote") {
+				t.Errorf("decision %q, reason %q", decision, reason)
+			}
+		})
+		t.Run(caseName(false, c.allowed), func(t *testing.T) {
+			t.Parallel()
+			if decision, reason := hook(t, c.allowed, false); decision == "deny" {
+				t.Errorf("decision %q, reason %q", decision, reason)
+			}
+		})
+	}
 	// Lines the shell reads otherwise than as the command alone: a
 	// redirection after a # that is no comment's, a program named in a
 	// quoting form, and a command after a comment line.
@@ -146,6 +176,7 @@ func TestExcludedAlone(t *testing.T) {
 		`gh-read pr view $'\' #' > /tmp/zq49`,
 		`gh-read pr view ${x:- #} > /tmp/zq49`,
 		`gh-read pr view $"x #" > /tmp/zq49`,
+		`gh-read pr view a\ # > /tmp/zq49`,
 		`$'gh-read' pr view 1`,
 		`$"gh-read" pr view 1`,
 		"# c\ngh-read pr view 1",

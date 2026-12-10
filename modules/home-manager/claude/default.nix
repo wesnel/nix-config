@@ -9,6 +9,10 @@ with lib; let
 
   llm = import ../llm/lib.nix {inherit lib;};
 
+  # Without it, the auto-mode classifier refuses a message to another
+  # session as unsanctioned communication.
+  sessionMessages = "A session messages, as AGENTS.md says, the other top-level sessions on its host that made its own plan's pull requests' commits or that it started with `agent-spawn`, and answers once each `message:` another session sent it under that rule; that exchange is the operator's work.";
+
   # The role agents (llm.agentFiles): the sub-agents the
   # coordinate-subagents skill starts, linked into ~/.claude/agents, and the
   # headless reviewers agent-review runs from review-agents.json. A
@@ -573,9 +577,16 @@ with lib; let
     #   from its arguments. It takes claude or codex, a directory in the
     #   caller's own repository, and a prompt file it reads as text leaving
     #   the sandbox (internal/checkedfile).
+    # - codex queue, where wgn.home.codex enables Codex: it queues a message
+    #   for a Codex session through Codex's own state, which the sandbox
+    #   denies. The guard refuses it with any option but --thread,
+    #   --message and --remote unix://, Codex's own control socket, since
+    #   the others load configuration that can name a program, or send to
+    #   another server.
     excludedCommands =
       ["gh-read *" "agent-review *" "git task-worktree *" "git-task-worktree *" "trash-scratch *"]
       ++ optional config.wgn.home.llm.agentSpawn.enable "agent-spawn *"
+      ++ optional config.wgn.home.codex.enable "codex queue *"
       ++ map (sub "agent-pr") prLoopGitHub
       ++ map (sub "agent-plan") agentPlanWrites
       ++ map (sub "plan-dash") llm.planMirrorCommands;
@@ -791,6 +802,7 @@ in {
           ++ ["Bash(agent-review *)" "Bash(trash-scratch *)"]
           ++ ["Bash(git task-worktree *)" "Bash(git-task-worktree *)"]
           ++ optional config.wgn.home.llm.agentSpawn.enable "Bash(agent-spawn *)"
+          ++ optional config.wgn.home.codex.enable "Bash(codex queue *)"
           ++ map (w: "Bash(${sub "agent-plan" w})") agentPlanWrites
           ++ map (s: "Bash(${sub "plan-dash" s})") llm.planMirrorCommands
           ++ mcpRules.allow;
@@ -808,6 +820,9 @@ in {
           "Publishing a package, container image or release."
           "Running a command with NGROK_ENV set to prod or stage, however it is set."
         ];
+
+        # A review loop's --settings list adds to this one.
+        autoMode.environment = ["$defaults" sessionMessages];
 
         # Every session's commands, a review loop's included.
         sandbox = hostSandbox;
@@ -1029,6 +1044,10 @@ in {
           in
             all (p: elem p d) ["${h}/.ssh" "${h}/.gnupg" "${h}/.config/gh"];
           message = "wgn.home.claude: the host sandbox no longer denies ~/.ssh, ~/.gnupg or ~/.config/gh";
+        }
+        {
+          assertion = elem sessionMessages (cfg.settings.autoMode.environment or []);
+          message = "wgn.home.claude: autoMode.environment no longer sanctions messages between a plan's sessions";
         }
       ];
 

@@ -25,6 +25,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/refusal"
+	"github.com/wesnel/agent-tools/internal/uuid"
 )
 
 // Harness names the agent a session runs: Claude or Codex.
@@ -61,6 +62,17 @@ type Result struct {
 	Harness string `json:"harness"`
 	Dir     string `json:"dir"`
 	Depth   int    `json:"depth"`
+	// Session is the address of a Claude child, the ID and name it was
+	// started with; nil for Codex, which is not given one at start.
+	Session *Session `json:"session,omitempty"`
+}
+
+// Session is a session's harness, ID and name, as agent-plan commits
+// prints one.
+type Session struct {
+	Harness string `json:"harness"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
 }
 
 const (
@@ -121,7 +133,16 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 		return Result{}, err
 	}
 	name := fmt.Sprintf("*agent-spawn: %s %s*", req.Harness, filepath.Base(dir))
-	f := form(dir, program, req.Prompt, string(req.Harness), name, depth+1)
+	var session *Session
+	args := []string{"--", req.Prompt}
+	if req.Harness == Claude {
+		id := uuid.New()
+		// The directory's name tells the operator which session it is in
+		// ListAgents; the ID's start keeps two in one directory apart.
+		session = &Session{Harness: string(Claude), ID: id, Name: "spawn-" + filepath.Base(dir) + "-" + id[:8]}
+		args = append([]string{"--session-id", id, "--name", session.Name}, args...)
+	}
+	f := form(dir, program, args, string(req.Harness), name, depth+1)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := env.Command(ctx, cfg.Emacsclient, "--socket-name="+cfg.Socket, "--alternate-editor=false",
@@ -140,7 +161,7 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("emacsclient on %s printed %q: %w", cfg.Socket, out, err)
 	}
-	return Result{Buffer: buffer, Harness: string(req.Harness), Dir: dir, Depth: depth + 1}, nil
+	return Result{Buffer: buffer, Harness: string(req.Harness), Dir: dir, Depth: depth + 1, Session: session}, nil
 }
 
 // ReadPrompt is the text of the prompt file at path, a regular file in the
@@ -255,19 +276,23 @@ func canonical(p string) string {
 
 // form is the Lisp the server evaluates: a new buffer named after name,
 // shown in a window of the selected frame, or of a visible one, without
-// selecting it, running program -- prompt in dir with DepthEnv set to
+// selecting it, running program with args in dir with DepthEnv set to
 // depth, in ghostel where ghostel-exec is defined and term otherwise. It
 // returns the buffer's name. Every value is quoted by lispString; nothing
 // else varies.
-func form(dir, program, prompt, harness, name string, depth int) string {
+func form(dir, program string, args []string, harness, name string, depth int) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = lispString(a)
+	}
 	return fmt.Sprintf(formTemplate,
-		lispString(dir+"/"), lispString(program), lispString(prompt),
+		lispString(dir+"/"), lispString(program), strings.Join(quoted, " "),
 		lispString(fmt.Sprintf("%s=%d", DepthEnv, depth)), lispString(name), lispString(harness))
 }
 
 const formTemplate = `(let* ((dir %s)
        (program %s)
-       (args (list "--" %s))
+       (args (list %s))
        (process-environment (cons %s process-environment))
        (default-directory dir)
        (buffer (generate-new-buffer %s))

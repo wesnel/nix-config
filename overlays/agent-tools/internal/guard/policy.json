@@ -341,5 +341,19 @@
     "scope": "baseline",
     "deny": ["agent-plan sync", "agent-plan sync --pull", "agent-plan reseal /p/2026-10-14-x.box.org"],
     "allow": ["agent-plan status /p/2026-10-14-x.box.org", "grep -nE 'agent-plan\\s+sync' SKILL.md"]
+  },
+  {
+    "why": "`codex queue`, which runs outside the sandbox, only queues a message: its config, profile, feature, directory, resume and remote options stay the operator's.",
+    "scope": "baseline",
+    "deny": ["codex queue --thread t --message m -c notify=x", "codex queue --remote ws://h:1 --thread t --message m",
+      "codex queue --thread t --message m --resume", "codex queue -C /r --thread t --message m",
+      "codex queue -p p --thread t --message m", "codex queue --enable f --thread t --message m",
+      "codex queue --thread t --message m --config=x=y", "codex queue --thread t --message m extra",
+      "codex queue --remote unix:///tmp/s.sock --thread t --message m", "codex queue --remote=wss://h --thread t --message m",
+      "codex queue --thread t --message -cnotify=x", "codex queue --thread -c --message m",
+      "codex queue --message m --thread", "codex queue --thread t --message"],
+    "allow": ["codex queue --thread 019a-b --message 'From session x: done'", "codex queue --message=m --thread=t",
+      "codex queue --remote unix:// --thread t --message m", "codex queue --remote=unix:// --thread t --message m",
+      "codex queue --help", "codex resume --last"]
   }
 ]

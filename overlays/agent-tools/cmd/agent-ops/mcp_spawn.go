@@ -20,7 +20,7 @@ func init() {
 	mcpTools = append(mcpTools, mcpTool{
 		name: "agent_spawn",
 		desc: "agent-spawn: start claude or codex, with prompt as its first message, in a new terminal buffer of the operator's " +
-			"Emacs, in dir, a directory of the worktree's repository. The session is the operator's to watch; nothing reports back.",
+			"Emacs, in dir, a directory of the worktree's repository. The session is the operator's to watch; its result does not come back. A claude session's id and name are returned.",
 		params: []mcpParam{
 			{name: "harness", kind: text, required: true, enum: []string{string(agentspawn.Claude), string(agentspawn.Codex)},
 				desc: "the agent the session runs"},

@@ -91,7 +91,9 @@ settled decision is the operator's call.
    decisions NAME --all`, keeping the plan's own and that part's (IDs
    starting `P2.`).
    Scope above says how they bind it. A PR whose commits no plan logged
-   has none.
+   has none. Keep each association's `session` too, this session's left
+   out, for step 10 to message those AGENTS.md says you can reach; name
+   the rest in the hand-back.
 5. Read each PR's discussion with `agent-pr threads <number>`.
 
 ## Bots mode: each round
@@ -101,7 +103,7 @@ step's range starts, and each child's fork point,
 `git merge-base <child> <parent>`, which the restack needs once the parent
 has changed. Bot threads already open on the PRs, such as Qodo's review on
 opening, are answered before any bot is asked again: when `agent-pr status`
-shows a bot's `unansweredThreads`, the first round runs steps 4 to 9 and the
+shows a bot's `unansweredThreads`, the first round runs steps 4 to 10 and the
 next one starts at step 1.
 
 1. **CI.** `agent-pr wait ci PR`, run in the background or under Monitor
@@ -162,6 +164,9 @@ next one starts at step 1.
    commits: `agent-pr reply --from <file> --round N` for each PR's drafted
    replies, N this round's number, which answer and resolve threads as
    their outcomes say and log each as `finding-settled`.
+10. **Tell the authors.** Send each session Setup step 4 kept at most one
+    message, naming the PR and what the loop needs from it or did to its
+    branch. Read its answer next round, without waiting for it.
 
 Then start the next round.
 
@@ -177,8 +182,8 @@ Then start the next round.
    `agent-pr draft THREAD --body-file FILE --outcome OUTCOME`, the outcome as
    Triage settled it. The file lies under the working directory, and is
    removed once drafted.
-4. **Hand back** with the fixups (`git log --format='%h %G? %s'` per branch)
-   and the drafts, which review-guide shows from the record too. The
+4. **Hand back**, once bots mode's step 10 has told the authors, with
+   the fixups (`git log --format='%h %G? %s'` per branch) and the drafts, which review-guide shows from the record too. The
    operator reads both, pushes with `git sign-pass --push`, and posts with
    `agent-pr post PR` from a terminal; post resolves the threads answered
    fix or rebut, and once every person's thread has an answer, asks those
@@ -210,7 +215,9 @@ In bots mode, stop and hand back when any of these holds:
    - the commits added;
    - threads by outcome, with links, and people's threads with their
      proposed or drafted answers;
-   - review findings per round: fixed, rebutted, and any left standing.
+   - review findings per round: fixed, rebutted, and any left standing;
+   - each authoring session the loop could not message, with its
+     `session` as `agent-plan commits` printed it.
 
    Also list the Linear changes and follow-up tickets you propose but did
    not make.

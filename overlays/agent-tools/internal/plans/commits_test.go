@@ -55,6 +55,113 @@ func TestCommitAssociations(t *testing.T) {
 			t.Errorf("holding plan's last event: %+v", last)
 		}
 	})
+	t.Run("each association names the session that made the commit", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		p := newPlan(t, c, "sessions")
+		a, b, d := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 40)
+		// The commit hook logs a bare session ID; the plan's SESSIONS
+		// gives its harness. newPlan's SESSIONS is claude:abc.
+		for _, e := range []Event{
+			{Kind: "committed", Commit: "Bare", Repository: "o/r", Revision: a, Session: "abc"},
+			{Kind: "committed", Commit: "Unlisted", Repository: "o/r", Revision: b, Session: "zzz"},
+			{Kind: "committed", Commit: "None", Repository: "o/r", Revision: d},
+		} {
+			if _, err := p.Record("", e, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := c.Commits(CommitOptions{Repository: "o/r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]*CommitSession{
+			"Bare":     {Harness: "claude", ID: "abc"},
+			"Unlisted": {Harness: "", ID: "zzz"},
+			"None":     nil,
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d associations, want %d: %+v", len(got), len(want), got)
+		}
+		for _, g := range got {
+			w := want[g.Subject]
+			if (g.Session == nil) != (w == nil) || g.Session != nil && *g.Session != *w {
+				t.Errorf("%s: session %+v, want %+v", g.Subject, g.Session, w)
+			}
+		}
+	})
+	t.Run("a part's commit takes its harness from the part's or the plan's sessions", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		p := newPlan(t, c, "part-sessions")
+		// newPlan's SESSIONS is claude:abc; the part's own is codex:cdx.
+		locatePart(t, c, p.File(), "P1", nil, []string{"codex:cdx"})
+		a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		for _, e := range []Event{
+			{Kind: "committed", Commit: "Parent's", Repository: "o/r", Revision: a, Session: "abc"},
+			{Kind: "committed", Commit: "Part's", Repository: "o/r", Revision: b, Session: "cdx"},
+		} {
+			if _, err := p.Record("P1", e, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := c.Commits(CommitOptions{Repository: "o/r"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]CommitSession{
+			"Parent's": {Harness: "claude", ID: "abc"},
+			"Part's":   {Harness: "codex", ID: "cdx"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d associations, want %d: %+v", len(got), len(want), got)
+		}
+		for _, g := range got {
+			if g.Item != "P1" || g.Session == nil || *g.Session != want[g.Subject] {
+				t.Errorf("%s: item %s, session %+v, want P1, %+v", g.Subject, g.Item, g.Session, want[g.Subject])
+			}
+		}
+	})
+	t.Run("a live Claude session carries the name it is addressed by", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		p := newPlan(t, c, "names")
+		a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		// newPlan's SESSIONS is claude:abc; claude:def has no record, as a
+		// session that has ended.
+		if _, err := p.AddToProperty("", "SESSIONS", "claude:def", day); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range []Event{
+			{Kind: "committed", Commit: "Live", Repository: "o/r", Revision: a, Session: "abc"},
+			{Kind: "committed", Commit: "Ended", Repository: "o/r", Revision: b, Session: "def"},
+		} {
+			if _, err := p.Record("", e, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		live := t.TempDir()
+		// Records as Claude Code writes them, one per running process,
+		// named by its pid; an unreadable one is skipped.
+		os.WriteFile(filepath.Join(live, "4242.json"), []byte(`{"pid":4242,"sessionId":"abc","name":"probe","nameSource":"user"}`), 0o600)
+		os.WriteFile(filepath.Join(live, "4243.json"), []byte(`{not json`), 0o600)
+		got, err := c.Commits(CommitOptions{Repository: "o/r", LiveSessions: live})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]CommitSession{
+			"Live":  {Harness: "claude", ID: "abc", Name: "probe"},
+			"Ended": {Harness: "claude", ID: "def"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d associations, want %d: %+v", len(got), len(want), got)
+		}
+		for _, g := range got {
+			if g.Session == nil || *g.Session != want[g.Subject] {
+				t.Errorf("%s: session %+v, want %+v", g.Subject, g.Session, want[g.Subject])
+			}
+		}
+	})
 	t.Run("an unmoved commit does not choose the plan", func(t *testing.T) {
 		t.Parallel()
 		a, b, d := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("d", 40)

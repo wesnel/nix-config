@@ -63,7 +63,9 @@ func sandboxedBy(text string) []string {
 // lines run outside the sandbox too, but not every one, and one that runs
 // in it fails; the command alone always runs outside it, so every other
 // line is refused, and so is the command alone holding sandboxedSyntax,
-// whose refusal names the syntax wherever the line holds it.
+// whose refusal names the syntax wherever the line holds it. A `codex
+// queue` alone holding a word the shell expands is refused too: outside
+// the sandbox, that word could bring options queueOnly never saw.
 func checkExcludedAlone(ctx context.Context, text string) string {
 	patterns := excludedPatterns(ctx)
 	if len(patterns) == 0 {
@@ -76,10 +78,74 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 	if found := sandboxedBy(text); len(found) > 0 {
 		return fmt.Sprintf(excludedSandboxed, strings.Join(named, " "), strings.Join(found, ", "))
 	}
-	if ExcludedAlone(text, named) {
-		return ""
+	if !ExcludedAlone(text, named) {
+		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "))
 	}
-	return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "))
+	if slices.Equal(named, []string{"codex", "queue"}) && (unquoted(text, "${*?[") || dollarOutsideSingleQuotes(text)) {
+		return codexQueueExpands
+	}
+	return ""
+}
+
+// dollarOutsideSingleQuotes reports whether text holds a $ that is not
+// inside single quotes. Inside double quotes zsh still expands it, and its
+// (@) flag there makes one word several.
+func dollarOutsideSingleQuotes(text string) bool {
+	quote := byte(0)
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '$':
+			return true
+		case c == '\\':
+			i++
+		case quote == '"' && c == '"':
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		}
+	}
+	return false
+}
+
+// codexQueueExpands is why a `codex queue` line is refused that holds a
+// word the shell expands.
+const codexQueueExpands = "`codex queue` runs outside the sandbox with only its thread, message and remote, " +
+	"and a word the shell expands ($ outside single quotes, or braces or a glob outside quotes) can become several, " +
+	"bringing other options. Put the thread and the message in single quotes."
+
+// codexQueueOptions is why a `codex queue` holding more than its thread
+// and message is refused.
+const codexQueueOptions = "`codex queue` runs outside the sandbox, so it takes only `--remote unix:// --thread ID --message TEXT`: " +
+	"its config, profile, feature, directory and resume options, and any other remote, could run a program or " +
+	"reach a host the sandbox keeps from you. Queue the message with those alone, and hand the operator anything more."
+
+// queueOnly reports whether args, those after `codex queue`, are only its
+// --thread and --message, --remote to the default control socket, or its
+// help. A separate value starting with - could be read as an option, so
+// it is refused; --message=TEXT carries one. The rest of its options load
+// configuration that can name a program, change its directory, resume the
+// thread or send to another server (codex queue --help), and it runs
+// outside the sandbox (the Claude Code module's excludedCommands).
+func queueOnly(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case (a == "--thread" || a == "--message") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
+			i++
+		// The bare unix:// is Codex's own control socket under its home,
+		// where the operator's live sessions listen; any other remote is
+		// another server.
+		case a == "--remote" && i+1 < len(args) && args[i+1] == "unix://":
+			i++
+		case strings.HasPrefix(a, "--thread=") || strings.HasPrefix(a, "--message="), a == "-h" || a == "--help", a == "--remote=unix://":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // excludedPatterns are the words of each excludedCommands pattern, its
@@ -223,20 +289,22 @@ func ExcludedAlone(text string, pattern []string) bool {
 			}
 		}
 	}
-	if commands != 1 || unquotedRedirect(only) {
+	if commands != 1 || unquoted(only, "<>") {
 		return false
 	}
 	line, prefix := strings.TrimLeft(text, " \t"), strings.Join(pattern, " ")
 	return line == prefix || strings.HasPrefix(line, prefix+" ")
 }
 
-// unquotedRedirect reports whether a simple command holds a < or > outside
-// quotes and before any comment, which the shell reads as a redirection.
-// $'…' quotes take backslash escapes, and a # inside ${…} starts no
-// comment; a < or > inside ${…} counts, which errs on refusing.
-func unquotedRedirect(segment string) bool {
+// unquoted reports whether a simple command holds one of chars outside
+// quotes, unescaped and before any comment: a < or > the shell reads as a
+// redirection, or a $, {, *, ? or [ it expands. $'…' quotes take
+// backslash escapes, and a # inside ${…} or after an escaped blank starts
+// no comment; one of chars inside ${…} counts, which errs on refusing.
+func unquoted(segment, chars string) bool {
 	quote := byte(0) // ', ", or a for $'…'
 	braces := 0      // ${ … } open around this point
+	escaped := -1    // the index of the last character a \ outside quotes escaped
 	for i := 0; i < len(segment); i++ {
 		c := segment[i]
 		next := byte(0)
@@ -257,21 +325,37 @@ func unquotedRedirect(segment string) bool {
 		case quote != 0:
 		case c == '\\':
 			i++
+			escaped = i
 		case c == '$' && next == '\'':
 			quote = 'a'
 			i++
 		case c == '$' && next == '{':
+			if strings.IndexByte(chars, '$') >= 0 {
+				return true
+			}
 			braces++
 			i++
 		case c == '}' && braces > 0:
 			braces--
-		case c == '#' && braces == 0 && (i == 0 || segment[i-1] == ' ' || segment[i-1] == '\t'):
+		case c == '#' && braces == 0 && commentAt(segment, i, escaped):
 			return false
 		case c == '\'' || c == '"':
 			quote = c
-		case c == '<' || c == '>':
+		case strings.IndexByte(chars, c) >= 0:
 			return true
 		}
 	}
 	return false
+}
+
+// commentAt reports whether a # at index i of segment, outside quotes,
+// starts a comment: it does at the start or after a blank, unless a
+// backslash escaped that blank, escaped being the index of the last
+// character a backslash escaped.
+func commentAt(segment string, i, escaped int) bool {
+	if i == 0 {
+		return true
+	}
+	blank := segment[i-1] == ' ' || segment[i-1] == '\t'
+	return blank && escaped != i-1
 }

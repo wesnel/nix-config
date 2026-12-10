@@ -9,8 +9,8 @@ description: Start another Claude Code or Codex session, with a prompt you write
 starts `claude` or `codex` in it with your prompt as the first message, and
 shows the buffer beside what the operator is doing without taking focus. The
 new session is interactive and the operator's: it asks them its questions,
-and nothing it does comes back to you. A sub-agent is the tool when you need
-the result yourself.
+and its result does not come back to you. A sub-agent is the tool when you
+need the result yourself.
 
 ## The session's directory
 
@@ -47,7 +47,10 @@ new session starts in, and `prompt` the prompt's text.
 ## What it prints, and its refusals
 
 It prints JSON naming the `buffer`, `harness`, `dir` and `depth`; tell the
-operator the buffer's name. It refuses, before Emacs is reached, a directory
+operator the buffer's name. For Claude it adds `session`, the `id` and
+`name` the child runs under; message it as AGENTS.md says. A Codex
+child's ID is the `codex:` entry its `agent-plan new` or `pickup` adds to
+that plan's SESSIONS; have your prompt name which it runs. It refuses, before Emacs is reached, a directory
 outside your repository, an empty prompt, and a session already at spawn
 depth 2: a session it started may start one more. On a refusal, or when no
 Emacs server answers, give the operator the prompt in your report instead.
