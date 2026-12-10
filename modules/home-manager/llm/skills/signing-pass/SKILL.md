@@ -14,9 +14,11 @@ the signing to one pass at the end, which the operator runs.
 
 - Keep history atomic: a correction to an earlier commit is folded into the
   commit that owns that code, never added as a commit of its own. Commit it
-  with `--fixup=<commit>`; the signing pass squashes it in. Spread a mixed
-  change across the commits each part belongs to: tests go with the behaviour
-  they test.
+  with `--fixup=<commit>`, and before the branch's pull request opens, fold
+  it in: `git -c commit.gpgsign=false rebase --autosquash BASE`. Later fixups
+  stay, signed, until the squash after approval. Spread a mixed change
+  across the commits each part belongs to: tests go with the behaviour they
+  test.
 - Subjects are imperative ("Add the run loop"), at most 72 characters
   including any `type(scope):` prefix, with no trailing period. The body says
   why, not what. The body of a commit that moves a quality the plan's
@@ -27,6 +29,27 @@ the signing to one pass at the end, which the operator runs.
 - Stage explicit paths. Never sweep a repository's main checkout with
   `git add -A`, `--all` or `.`, with or without a directory: it holds
   the operator's untracked work in progress.
+
+## Chunks for review
+
+A pull request can show a large commit as chunks that reviewers read in
+commit order: the commit carries the first chunk, and each further chunk
+is a `fixup!` of it whose body says what that chunk does. Chunks are
+optional. Cut them after folding the corrections, before the pull request
+opens, with the commit at the branch's tip:
+
+1. `git reset HEAD~1` takes the commit, ORIG, apart into the working tree.
+2. Stage the first chunk by path, or, where a path holds two chunks, by
+   hunk: capture `git diff -- PATH` to a file, keep that chunk's hunks,
+   and `git apply --cached FILE`. Commit it with
+   `git -c commit.gpgsign=false commit -C ORIG`, which makes FIRST.
+3. Stage each further chunk the same way, and commit it with
+   `git -c commit.gpgsign=false commit --fixup=FIRST -m 'What it does.'`.
+
+For a commit ORIG below the branch's tip TIP, `git reset --hard ORIG`, cut
+it, then `git -c commit.gpgsign=false cherry-pick ORIG..TIP`. A
+chunk's body ends on a sentence: a last line shaped `Word: text` reads as
+a trailer, which `agent-pr` refuses.
 
 ## While working
 
@@ -92,8 +115,21 @@ It only reads, and prints one step per branch:
   remote-tracking ref behind GitHub. If GitHub has history the local branch
   lacks, fetch and reconcile it by hand; fix it and ask again.
 - `complete`: publication is complete; its reason distinguishes a published
-  signed tip from a branch with no commits of its own. Use the
+  signed tip from a branch with no commits of its own, or one whose fixups
+  stay until each named pull request is approved at its head. Use the
   `pull-requests` skill for a readiness or merge handoff.
+
+Once every pull request of a stack is approved at its head, `sign` hands
+over `git sign-pass --push --squash` for the stack's top branches, with an
+`--expect BRANCH=OID` for each branch of the stack at its approved head,
+which refuses before any touch if a branch has moved; hand it over as
+printed. Before handing it over, and again
+after it pushes, read each pull request with
+`gh-read pr view PR --json headRefOid,reviewDecision,mergeStateStatus,reviews`
+(`latestReviews` leaves each review's commit empty), and report each
+approval's author, state and commit, `reviewDecision` and
+`mergeStateStatus`, as observed: none names the rule
+that changed it, so give no cause.
 
 The forms of the pass:
 
@@ -101,12 +137,12 @@ The forms of the pass:
 git sign-pass -C WORKTREE                  # sign; nothing is pushed
 git sign-pass -C WORKTREE --push           # sign, then push each moved or ahead branch to its own name upstream
 git sign-pass -C WORKTREE --set-upstream   # the same, and publish those that have no upstream yet
+git sign-pass -C WORKTREE --push --squash  # once approved: fold the fixups, sign, push
 ```
 
 Every `git sign-pass` you hand over carries `-C WORKTREE`, the absolute path
-of the worktree the branch is checked out in, which the plan records. The
-operator's terminal is not in that worktree, and `-C` runs the pass there as
-git's own `-C` does, so they need no `cd`. `agent-pr publication-status` prints it; add it
+of the branch's worktree, which the plan records, so the operator, whose
+terminal is elsewhere, needs no `cd`. `agent-pr publication-status` prints it; add it
 to a command you write yourself.
 
 Each push first checks protected operator signatures outside the destination's
@@ -118,7 +154,8 @@ the named upstream in the operator's terminal before resuming.
 
 The pass pushes one branch per `git push`, bottom up, since GitHub runs a pull
 request's CI twice when one push moves it and its base; any push you suggest
-for a stack does the same, one branch per command, bottom up. `--set-upstream`
+for a stack does the same. `--squash` instead pushes the whole stack
+atomically, one push per URL, so no approved diff briefly changes. `--set-upstream`
 refuses a branch the remote already has, and both refuse, before any touch, a
 branch whose upstream is a branch of another name and any push to the
 remote's default branch.
@@ -127,9 +164,8 @@ When the fixups answer a review bot's threads outside a bots-mode loop,
 the push line you hand over also asks the bots to review again; the
 operator runs it once they have posted the replies, as the
 `review-change` skill's Answering says. Keep it apart from the
-`agent-pr reply --from` line: that one confirms on the operator's
-terminal, which a `!` line has none of, so it goes plain on a line of
-its own.
+`agent-pr reply --from` line: it confirms on a terminal, which a `!`
+line lacks, so it goes plain on its own line.
 
 For more than one branch to sign, hand over one command that names the top of
 every stack, with `-C` any worktree of the repository:
@@ -148,34 +184,34 @@ It re-signs every commit from the oldest unsigned one to the tip, and moves any
 branch stacked inside that range along with it. A stacked branch checked out in
 another worktree moves too, and that worktree's files with it, so the worktree
 must have no uncommitted or untracked files (ignored ones may stay); otherwise
-the pass refuses before any touch. A stacked branch lands on the signed copy
-of the last of its commits that squashing keeps: one whose tip is a fixup
-lands on the nearest commit below the tip that remains. `fixup!`, `amend!`
-and `squash!` commits are squashed into the commits they name as part of the
-same pass; an `amend!` replaces its target's whole message with its own body,
-and a `squash!` appends its body, without opening an editor. It tries the
-squash unsigned first and refuses before any touch if it would conflict. If
-nothing is squashed, it refuses when a commit's files, author or message
-would change. If any of the three kinds is squashed, it refuses when the
-remaining commits or the files at the tip would differ from that. Before the
-first touch it names any branch lower in the stack that gains a fix from
-commits it does not contain, and it reports each again once signed. It needs
-one touch per commit in the range, folds included, since git signs each step
-of a squash, plus one for each push URL. At a missed touch in a terminal, it
-asks to retry that step. With no terminal (an agent's run, or a `!` run) it
-retries once by itself, after a wait and under a timeout, because one missed
-touch locks the key and the next request then waits on pinentry without end.
-If it stops, it prints the exact commands that carry on and the touches they
+the pass refuses before any touch. It keeps `fixup!`, `amend!` and
+`squash!` commits, signing each as a commit of its own, and refuses when a
+commit's files, author or message would change. It needs one touch per
+commit in the range, plus one for each push URL.
+
+`--squash` first folds those commits into the commits they name, unsigned:
+an `amend!` replaces its target's whole message with its own body, and a
+`squash!` appends its body. Before any touch, it refuses a branch not at
+its remote-tracking ref, a fold into a lower branch's commit, and a change
+to the tip's files; it then signs one touch per commit kept. Each push URL
+is read at its login after signing, one touch each: one holding neither a
+branch's approved tip nor its signed squash refuses the push, undoing the
+squash unless something was pushed or a branch moved since. At a missed
+touch in a terminal, it asks to retry that step. With no terminal (an
+agent's run, or a `!` run) it retries once, after a wait and under a
+timeout, because one missed touch locks the key and the next request then
+waits on pinentry without end.
+If it stops, it prints the commands that carry on and the touches they
 need, which `--resume` only reports, never changing a rebase in progress, and
 the unsigned branch is kept under `refs/sign-pass/backup/`. After a stop that
 mentions pinentry, the operator unlocks the key before the resume.
 
 Run in a session or with `!`, where standard output is not a terminal, it
 prints brief output: one line of what it will sign, a line to touch the key,
-a progress line every 25 signatures, one line per push and the JSON summary,
-with git's own output only when a command fails (`--no-brief` brings it
-back). The operator's `!` run in the session is fine: its output will not
-flood the context.
+a progress line every 25 signatures and at the last, one line per branch
+for each push URL and the JSON summary, with git's standard error, less
+rebase progress, only when a command fails (`--no-brief` shows it all). So
+a `!` run will not flood the context.
 
 Aim a fixup at the commit that introduced the code. If a later commit changed
 the same lines, aim it there instead, or the squash will conflict. To change
@@ -184,10 +220,10 @@ changes), whose message after the `amend!` line becomes that commit's whole
 message.
 
 During a review loop (the `review-loop` skill), the commits are also
-fixups, which this pass squashes as well as signing them, once `agent-pr
-sign-check` has passed. On a ready PR, `agent-pr push` takes only
-`--fixup=<commit>`, never `amend!` or `squash!`, since the loop must not
-change the PR's commit messages.
+fixups, which this pass signs as they are, once `agent-pr sign-check` has
+passed. On a ready PR, `agent-pr push` takes only `--fixup=<commit>`, never
+`amend!` or `squash!`, since the loop must not change the PR's commit
+messages.
 
 ## Hearing how it ended
 

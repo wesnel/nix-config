@@ -833,7 +833,7 @@ In a terminal of your own, in the repository:
 ``` sh
 git sign-pass --push TOP           # sign the fixups and push the stack, TOP its top branch
 agent-pr post 12                    # people mode: post the drafted answers, each after you confirm it
-git sign-pass --push --squash TOP   # once every PR of the stack is approved at its head: fold the fixups
+git sign-pass --push --squash --expect BRANCH=OID... TOP   # once every PR of the stack is approved at its head: fold the fixups, as agent-pr publication-status prints it
 agent-pr merge 14                   # merge PR 14 and every open PR below it in its GitHub stack, after you confirm
 ```
 

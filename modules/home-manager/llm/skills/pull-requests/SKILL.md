@@ -28,7 +28,9 @@ before writing, so hand it over plain, on a line of its own: a `!` line
 has no terminal. Readiness can notify reviewers; merging is irreversible.
 The merge request pins the top head; lower heads can still change between
 the final read and GitHub's asynchronous merge. Report GitHub's returned
-status; `pending` and `enqueued` do not mean merged.
+status; `pending` and `enqueued` do not mean merged. `agent-pr merge`
+refuses a head still holding `fixup!`, `amend!` or `squash!` commits until
+the squash (the `signing-pass` skill's Handing over).
 
 The operator explicitly launches `review-loop` when they want its bot or
 people automation. Ordinary inspection and publication use these commands
@@ -70,6 +72,10 @@ without a loop mode.
 - Explain the approach, not each file in turn; the diff already gives that
   tour. A validation section names only what was checked that a reviewer
   cannot see from CI, never a lint, format, typecheck or codegen run.
+- When a commit is cut into chunks (the `signing-pass` skill's Chunks for
+  review), the description opens by asking reviewers to read the commits
+  in order, each `fixup!` the next chunk of the commit it names, folded in
+  once approved.
 - Under `## Weak spots, assumptions and decisions`, point reviewers, and
   the review bots that read the description, at what deserves their doubt,
   one line per item; a small change may have a single item:

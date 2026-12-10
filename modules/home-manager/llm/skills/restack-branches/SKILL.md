@@ -56,8 +56,8 @@ the last loop left you. Edits landing on the wrong branch of a stack are painful
 to unpick.
 
 **3. Fold the change into the commit that owns it**, unsigned, and confirm it
-landed. Commit it as a fixup of that commit, which the signing pass squashes in
-(the `signing-pass` skill covers this):
+landed. Commit it as a fixup of that commit, folded in as the `signing-pass`
+skill's Commits says:
 
 ```bash
 BEFORE=$(git rev-parse HEAD)

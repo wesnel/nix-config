@@ -32,9 +32,9 @@ push, reply and review request also notifies its reviewers and code owners.
 
 Every commit the loop makes is a fixup of one of the PR's own commits, one
 per review item, with the trailers the `review-change` skill's Answering
-gives. On a ready PR, `agent-pr push` takes nothing else, and the signing
-pass squashes the fixups into the commits they name, leaving each PR with
-exactly the commits it began with.
+gives. On a ready PR, `agent-pr push` takes nothing else. The signing pass
+keeps the fixups until every PR of the stack is approved at its head; the
+squash then folds them, leaving each PR only its atomic commits.
 
 Never change Linear, post a top-level PR comment yourself, submit a review,
 edit a PR, mark it ready for review, or merge. Put any of those you think
@@ -228,7 +228,7 @@ In bots mode, stop and hand back when any of these holds:
 
    Also list the Linear changes and follow-up tickets you propose but did
    not make.
-3. Run `agent-pr sign-check` on the top branch. It squashes the fixups
+3. Run `agent-pr sign-check` on the top branch. It rehearses the squash
    unsigned in a throwaway worktree and says whether each PR would end with
    exactly its own commits and unchanged files; settle what it names before
    handing over. Then hand over the signing pass as the `signing-pass`
