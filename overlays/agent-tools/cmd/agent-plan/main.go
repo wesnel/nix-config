@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -81,7 +82,10 @@ have (see status) is refused and writes nothing.
                      object ID alone; without it, --repo leaves out only
                      associations labelled with another repository. --item
                      requires PLAN. Subject-only events have no exact
-                     association. No matches prints []
+                     association. No matches prints []. Each session a
+                     commit names has its id, its harness where the plan's
+                     or part's SESSIONS list it, and a Claude session
+                     running here its name, from $HOME/.claude/sessions
   resolve-commit --revision FULL-OID [--repo OWNER/NAME]
                      JSON repository (the --repo given, if any),
                      original_revision and resolved revision, even without an
@@ -737,7 +741,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 			Branch: branch, Commit: *commit, Evidence: *evidence, Review: *review, Outcome: *outcome,
 			Command: *run, Dir: *runDir}, *revision, report, wantPlan)
 	case "commits":
-		return runCommits(*item, *revision, repos, c, positional, report)
+		return runCommits(e, *item, *revision, repos, c, positional, report)
 	case "resolve-commit":
 		return runResolveCommit(*revision, repos, c, positional, report)
 	case "waiting":
@@ -932,7 +936,7 @@ func runLog(ctx context.Context, e plans.Event, revision string, report func(any
 	return report(p.Log(e, time.Now()))
 }
 
-func runCommits(item string, revision string, repos multi, c plans.Config, positional []string, report func(any, error) int) int {
+func runCommits(e env.Env, item string, revision string, repos multi, c plans.Config, positional []string, report func(any, error) int) int {
 	if len(positional) > 1 || len(repos) > 1 {
 		return report(nil, fmt.Errorf("commits takes at most one PLAN and --repo"))
 	}
@@ -940,7 +944,12 @@ func runCommits(item string, revision string, repos multi, c plans.Config, posit
 	if len(positional) == 1 {
 		plan = positional[0]
 	}
-	return report(c.Commits(plans.CommitOptions{Plan: plan, Repository: lastValue(repos), Revision: revision, Item: item}))
+	// Claude Code keeps a record of each session it runs here.
+	live := ""
+	if home := e.Get("HOME"); home != "" {
+		live = filepath.Join(home, ".claude", "sessions")
+	}
+	return report(c.Commits(plans.CommitOptions{Plan: plan, Repository: lastValue(repos), Revision: revision, Item: item, LiveSessions: live}))
 }
 
 func runResolveCommit(revision string, repos multi, c plans.Config, positional []string, report func(any, error) int) int {

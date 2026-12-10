@@ -47,6 +47,32 @@ func TestResolveCommit(t *testing.T) {
 
 func TestCommits(t *testing.T) {
 	t.Parallel()
+	t.Run("a live Claude session's name comes from its record under HOME", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		home := t.TempDir()
+		ctx = withVars(ctx, "HOME="+home)
+		p, err := c.Open(newPlan(ctx, t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.AddToProperty("", "SESSIONS", "claude:abc", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Record("", plans.Event{Kind: "committed", Commit: "Add the loop", Repository: "o/r", Revision: strings.Repeat("a", 40), Session: "abc"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		os.MkdirAll(filepath.Join(home, ".claude", "sessions"), 0o700)
+		os.WriteFile(filepath.Join(home, ".claude", "sessions", "4242.json"), []byte(`{"sessionId":"abc","name":"probe"}`), 0o600)
+		code, out, errs := agentPlan(ctx, t, "", "commits", "--repo", "o/r")
+		if code != 0 {
+			t.Fatalf("commits: %d %s %s", code, out, errs)
+		}
+		var got []struct{ Session map[string]string }
+		if err := json.Unmarshal([]byte(out), &got); err != nil || len(got) != 1 || got[0].Session["name"] != "probe" || got[0].Session["id"] != "abc" {
+			t.Fatalf("associations: %s, %v", out, err)
+		}
+	})
 	t.Run("legacy subjects are unresolved", func(t *testing.T) {
 		t.Parallel()
 		ctx, _ := setup(t)

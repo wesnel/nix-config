@@ -2,7 +2,9 @@ package plans
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -71,7 +73,12 @@ func localLabel(common string) string {
 }
 
 // CommitOptions selects exact associations; Item is local to Plan.
-type CommitOptions struct{ Plan, Repository, Revision, Item string }
+type CommitOptions struct {
+	Plan, Repository, Revision, Item string
+	// LiveSessions is the directory of Claude Code's records of its running
+	// sessions, which give each session's name; empty, no name is read.
+	LiveSessions string
+}
 
 // CommitAssociation is a recorded identity and the commit it resolves to now.
 type CommitAssociation struct {
@@ -93,6 +100,9 @@ type CommitAssociation struct {
 type CommitSession struct {
 	Harness string `json:"harness"`
 	ID      string `json:"id"`
+	// Name is the name ListAgents shows for a Claude session running on
+	// this host, which SendMessage takes; absent when none is running.
+	Name string `json:"name,omitempty"`
 }
 
 // CommitResolution follows aliases even when no plan associates the
@@ -161,7 +171,40 @@ func (c Config) Commits(o CommitOptions) ([]CommitAssociation, error) {
 		}
 		out = append(out, associations...)
 	}
+	names := liveSessionNames(o.LiveSessions)
+	for _, a := range out {
+		if a.Session != nil && a.Session.Harness == "claude" {
+			a.Session.Name = names[a.Session.ID]
+		}
+	}
 	return out, nil
+}
+
+// liveSessionNames maps the ID of each Claude session running on this host
+// to its name, from the records Claude Code keeps in dir, one per process,
+// as {"sessionId": ID, "name": NAME}. Their form is Claude Code's own and
+// undocumented, so a record that does not parse is skipped, as is a
+// missing dir.
+func liveSessionNames(dir string) map[string]string {
+	names := map[string]string{}
+	if dir == "" {
+		return names
+	}
+	records, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	for _, file := range records {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		var r struct {
+			SessionID string `json:"sessionId"`
+			Name      string `json:"name"`
+		}
+		if json.Unmarshal(data, &r) == nil && r.SessionID != "" && r.Name != "" {
+			names[r.SessionID] = r.Name
+		}
+	}
+	return names
 }
 
 // aliases maps a rewritten commit's object ID to its rewrite's. Object IDs
