@@ -619,11 +619,16 @@
       # For the checks run by hand: `nix shell .#nix-checks --command CHECK`.
       packages.nix-checks = nixChecks;
 
-      # agent-tools built, which runs its tests. The devbox deploys it built
-      # with its own settings (homeConfigurations.devbox's
-      # wgn.home.llm.agentTools), on x86_64-linux, which no machine here
-      # can build; .github/workflows/agent-tools-lint.yml builds that one.
-      checks.agent-tools = agentTools;
+      # agent-tools built with its tests, which the package machines deploy
+      # leaves out. The devbox deploys it built with its own settings
+      # (homeConfigurations.devbox's wgn.home.llm.agentTools), on
+      # x86_64-linux, which no machine here can build;
+      # .github/workflows/agent-tools-lint.yml builds that one's tested.
+      # The assertion fails the check if the tests move back into the
+      # deployed package or out of this one.
+      checks.agent-tools = assert pkgs.lib.assertMsg (!agentTools.doCheck && agentTools.tested.doCheck)
+      "agent-tools: only passthru.tested may run the tests";
+        agentTools.tested;
 
       # emacs-config's plan views read what agent-plan writes: this runs
       # their tests, at the emacs-config this flake locks, against the

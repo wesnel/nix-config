@@ -85,6 +85,11 @@
     # fixtures compile and run with rustc.
     nativeCheckInputs = [(lib.getBin bash) git gnupg nodejs openssh rustc];
 
+    # The tests run in passthru.tested alone, which checks.agent-tools and CI
+    # build: what machines deploy never waits on, or fails with, a test.
+    doCheck = false;
+    passthru.tested = agent-tools.overrideAttrs {doCheck = true;};
+
     # The MCP tools the guard lets through (reads) or asks the operator
     # about (confirms), per service, for mcp-proxy's tool filters.
     passthru.mcpTools = builtins.fromJSON (builtins.readFile ./internal/guard/mcp.json);
@@ -113,7 +118,7 @@
 
   # Built from the same module and vendored dependencies, which do not
   # depend on the target; only the build is cross-compiled, so the shim's
-  # tests, which agent-tools runs, are not run here.
+  # tests, which agent-tools.tested runs, are not run here.
   guestShim = buildGoModule {
     pname = "lima-udp-shim";
     inherit (agent-tools) version src vendorHash;

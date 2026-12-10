@@ -39,8 +39,7 @@ jobs:
       # review reads a flake's inputs from flake.lock alone.
       - name: Check agent-tools security and complexity
         run: nix build --no-update-lock-file --print-build-logs .#checks.x86_64-linux.agent-tools-lint
-      # The agent-tools the devbox deploys, built with the devbox's settings,
-      # which runs its tests on Linux; the devbox's switch would otherwise
-      # be the first to run them.
+      # The agent-tools the devbox deploys, built with the devbox's settings
+      # and its tests, on Linux, where no other CI step runs them.
       - name: Build the devbox's agent-tools and run its tests
-        run: nix build --no-update-lock-file --print-build-logs .#homeConfigurations.devbox.config.wgn.home.llm.agentTools
+        run: nix build --no-update-lock-file --print-build-logs .#homeConfigurations.devbox.config.wgn.home.llm.agentTools.tested
