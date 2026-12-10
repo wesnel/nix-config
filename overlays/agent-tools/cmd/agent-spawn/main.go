@@ -24,7 +24,8 @@ const usage = `usage: agent-spawn --harness claude|codex --dir DIR --prompt-file
 Starts HARNESS in a new terminal buffer of the operator's Emacs, in DIR,
 with the text of FILE as its first prompt, and shows the buffer without
 moving the operator's focus. The session is interactive and the
-operator's to watch and answer; nothing reports back to the caller.
+operator's to watch and answer; its result does not come back to the
+caller.
 
 DIR is an absolute directory in the caller's repository: its own work
 tree or a linked worktree of it. FILE is a regular file in the caller's
@@ -33,7 +34,8 @@ agent-spawn started may start one more, and no deeper (AGENT_SPAWN_DEPTH).
 The Emacs socket and the programs come from agent-tools' config, which a
 home-manager switch writes on a host that enables agent-spawn.
 
-Writes JSON on stdout: buffer, harness, dir and depth. Exit status: 0
+Writes JSON on stdout: buffer, harness, dir and depth, and for claude the
+session (harness, id and name) it was started with. Exit status: 0
 started, 2 refused or a usage error, 1 otherwise.
 `
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -113,6 +114,43 @@ func TestRun(t *testing.T) {
 		}
 		if strings.Contains(form, "/opt/bin/codex") {
 			t.Errorf("form names codex:\n%s", form)
+		}
+	})
+	// The caller gets the child's address with no lookup: the id and name
+	// the child was started with, which SendMessage and ListAgents use.
+	t.Run("names the claude session it starts", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		got, err := f.run(t, f.main, Request{Harness: "claude", Dir: f.linked, Prompt: "Review it"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := got.Session
+		if s == nil || s.Harness != "claude" || !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(s.ID) ||
+			s.Name != "spawn-linked-"+s.ID[:8] {
+			t.Fatalf("session %+v", s)
+		}
+		form := f.sent(t)[len(f.sent(t))-1]
+		if want := `(list "--session-id" "` + s.ID + `" "--name" "` + s.Name + `" "--" "Review it")`; !strings.Contains(form, want) {
+			t.Errorf("form lacks %s:\n%s", want, form)
+		}
+		other, err := f.run(t, f.main, Request{Harness: "claude", Dir: f.linked, Prompt: "Review it"})
+		if err != nil || other.Session == nil || other.Session.ID == s.ID {
+			t.Errorf("a second spawn reuses the id: %+v %v", other.Session, err)
+		}
+	})
+	// Codex takes no session ID at start: its caller finds it in the SESSIONS
+	// of the plan its prompt names.
+	t.Run("names no codex session", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		got, err := f.run(t, f.main, Request{Harness: "codex", Dir: f.linked, Prompt: "Go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := f.sent(t)[len(f.sent(t))-1]
+		if got.Session != nil || !strings.Contains(form, `(list "--" "Go")`) {
+			t.Errorf("session %+v, form:\n%s", got.Session, form)
 		}
 	})
 	t.Run("starts codex at the next depth", func(t *testing.T) {

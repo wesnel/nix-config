@@ -701,7 +701,6 @@
           # Quotes, a backslash, Lisp's own escape syntax, a newline, a
           # leading dash and characters outside ASCII.
           printf '%s\n%s' '- say "hi" \ (car x) \N{U+41} \x41' 'café ✓ done' > "$TMPDIR/prompt"
-          printf '%s\0%s\0' -- "$(cat "$TMPDIR/prompt")" > "$TMPDIR/want"
           for backend in ghostel term; do
             RECORD=$TMPDIR/record-$backend
             mkdir -p "$RECORD"
@@ -715,6 +714,18 @@
               echo "agent-spawn-form: $backend: agent-spawn failed" >&2
               exit 1
             }
+            # A Claude child is started with the ID and name agent-spawn
+            # reports, by which another session addresses it.
+            id=$(jq -r .session.id <<<"$result")
+            name=$(jq -r .session.name <<<"$result")
+            case $name in
+              spawn-repo-*) ;;
+              *)
+                echo "agent-spawn-form: $backend: reported session $(jq -c .session <<<"$result")" >&2
+                exit 1
+                ;;
+            esac
+            printf '%s\0%s\0%s\0%s\0%s\0%s\0' --session-id "$id" --name "$name" -- "$(cat "$TMPDIR/prompt")" > "$TMPDIR/want"
             cmp "$TMPDIR/want" "$RECORD/argv" || {
               echo "agent-spawn-form: $backend: the harness got other arguments:" >&2
               od -c "$RECORD/argv" >&2
