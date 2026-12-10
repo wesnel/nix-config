@@ -1198,6 +1198,19 @@
         touch $out
       '';
 
+      # The ngrok Mac's devbox ProxyCommand finds the devbox's instance by
+      # its tags, logs in to AWS SSO once when the session has expired, and
+      # runs ngrok's proxy with the instance ID, writing nothing else to the
+      # ssh stream; aws and the proxy are faked.
+      checks.${darwinOnly "devbox-ssh-proxy"} = let
+        hm = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
+        proxy = builtins.head (builtins.filter (p: (p.name or "") == "devbox-ssh-proxy") hm.home.packages);
+      in
+        pkgs.runCommand "devbox-ssh-proxy" {} ''
+          ${pkgs.lib.getExe' nixChecks "devbox-ssh-proxy-tests"} -proxy ${pkgs.lib.getExe proxy} -config ${hm.sops.templates."aws-config".path}
+          touch $out
+        '';
+
       checks.${darwinOnly "git-fetch-urls"} = let
         git = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username}.programs.git;
       in

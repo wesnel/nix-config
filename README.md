@@ -1062,43 +1062,85 @@ settings to keep Claude to the proxy.
 
 # replacing the devbox
 
-A replacement devbox arrives as an Ubuntu host with Nix already on it, reachable
-as `wesley` with UID 1000. The home-manager generation is carried over by
-deploying it, but the following are not.
+The devbox is an Ubuntu host with Nix already on it, in ngrok's devbox AWS
+account, reachable as `wesley` with UID 1000 through AWS SSM only. Create it
+with ngrok's `nd devbox create`, under the name in the `devbox-name` secret
+and in the region in `devbox-region`, passing `--idle-shutdown-timeout 30m`;
+`nd devbox idle-shutdown --status` reads the timeout back. When nobody has
+been connected for that long, it hibernates, and the next `ssh devbox` wakes
+it, which can take several minutes. Processes left running there, agents in
+zellij included, freeze until then.
 
-`devbox-host` holds a bare IPv4 address, which the replacement will not reuse:
+`ssh devbox` runs `devbox-ssh-proxy`, which finds the instance by its `Name`
+and `Owner` tags and hands it to ngrok's wake proxy. These are set up once on
+the ngrok Mac, the first being the proxy itself:
 
 ``` bash
-nix-shell --run "sops secrets/wgn.yaml"
+mkdir -p ~/.local/bin && gh api -H 'Accept: application/vnd.github.raw+json' repos/ngrok-private/ngrok/contents/scripts/devbox/ssh-proxy.sh > ~/.local/bin/ngrok-devbox-ssh-proxy && chmod 700 ~/.local/bin/ngrok-devbox-ssh-proxy
+bk auth login
 ```
 
-The `Host devbox` block is rendered from that secret during activation, so ngrok
-has to be rebuilt before `devbox` resolves anywhere new:
+The AWS SSO login needs no command of its own: when the session has expired,
+`ssh devbox` prints a device code to approve.
+
+A recreated devbox needs no secret edit or rebuild, since it is found by name,
+but it has a new host key, which ssh refuses until the old one is forgotten:
 
 ``` bash
-darwin-rebuild switch --flake '.#ngrok'
-ssh-keygen -R <previous address>
+ssh-keygen -R devbox
+```
+
+The home-manager generation is carried over by deploying it, but the following
+are not. Each runs on the devbox. Until the first is done, the stock GnuPG
+socket units hold the paths the agent forwards bind, so a plain `ssh devbox`
+fails; run them over a connection without the forwards:
+
+``` bash
+ssh -t -o ClearAllForwardings=yes -o ControlPath=none devbox
 ```
 
 Permit the forwarded GnuPG agent sockets to replace the ones already bound on
-the host. The `RemoteForward` lines in the ngrok machine depend on this, and it
-is not stored anywhere Nix manages:
+the host. The `RemoteForward` lines in the ngrok machine depend on this:
 
 ``` bash
 echo 'StreamLocalBindUnlink yes' | sudo tee /etc/ssh/sshd_config.d/99-streamlocal-bind-unlink.conf
 sudo sshd -t && sudo systemctl reload ssh.service
 ```
 
-Then start the forward, touching the YubiKey when it flashes:
+Keep the user's systemd manager running after the last connection closes, so
+zellij sessions and the decrypted secrets survive a disconnect. This does not
+keep the devbox awake, since the idle shutdown counts SSH sessions:
 
 ``` bash
-launchctl kickstart -k gui/$(id -u)/org.nixos.devbox-agent-forward
+sudo loginctl enable-linger wesley
 ```
 
-`ssh devbox "ssh-add -l"` naming the card means the agent is through and the
-deploy can decrypt. Note that `gpg --card-status` on the devbox answers
-`Forbidden` even when everything is working, because the socket it reaches is
-ngrok's restricted one.
+The agent forwards ride the interactive `ssh devbox`, so the YubiKey is touched
+only for a command run in the foreground. This naming the card means the SSH
+agent is through:
+
+``` bash
+ssh devbox 'SSH_AUTH_SOCK=/run/user/1000/gnupg/S.gpg-agent.ssh ssh-add -l'
+```
+
+Secrets are decrypted through the other forward, `S.gpg-agent`, and once a
+deploy has decrypted them this answers `active`:
+
+``` bash
+ssh devbox 'systemctl --user is-active sops-nix'
+```
+
+`gpg --card-status` on the devbox answers `Forbidden` even when everything is
+working, because the socket it reaches is ngrok's restricted one.
+
+`devz` on the ngrok Mac opens, or reattaches to, the zellij session `main` on
+the devbox.
+
+To keep the devbox awake with nobody connected, run `devbox-awake` there: it
+holds the idle shutdown off for 4 hours, or for a duration such as `30m` or
+`12h`, at most 24 hours. `devbox-awake off` ends it early and
+`devbox-awake status` says whether it is on. A reboot, or a later
+`nd devbox idle-shutdown`, also ends it.
 
 # updating systems
 
@@ -1137,7 +1179,7 @@ deploy --skip-checks '.#devbox'
 ```
 
 The `devbox` host alias is written into `~/.ssh/config` by the ngrok machine, so
-this only resolves where that machine's sops secrets are decrypted.
+this only resolves there, and wakes the devbox if it is hibernated.
 
 `--skip-checks` is required from a darwin machine. It suppresses one thing,
 deploy-rs's `nix flake check`, which covers every machine in the flake rather
