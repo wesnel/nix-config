@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
@@ -61,8 +62,8 @@ func gitStageProbe(args []string, stdout, stderr io.Writer) int {
 // the repository's objects, so Git writes every blob it stages there
 // rather than reusing one; gitstage.Install checks each. It writes
 // nothing else; Install decides what of its result reaches the repository.
-func gitStageChild(args []string, stdout, stderr io.Writer) int {
-	output, err := stageInChild(args)
+func gitStageChild(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	output, err := stageInChild(ctx, args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -72,8 +73,12 @@ func gitStageChild(args []string, stdout, stderr io.Writer) int {
 }
 
 // stageInChild is gitStageChild's work, each check in the order it is
-// made: git add's output, or why the child refused.
-func stageInChild(args []string) ([]byte, error) {
+// made: git add's output, or why the child refused. Git runs in ctx's Env
+// with none of the GIT_ variables it or this process inherited, so it
+// reads no configuration but the repository's, and so does every program
+// this process starts. The GIT_ variables git sees are the ones set here:
+// gitenv.NoConfig, literal pathspecs, and the private index and objects.
+func stageInChild(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) < 4 || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[1]) || !filepath.IsAbs(args[2]) {
 		return nil, errors.New("staging requires an absolute worktree, private index and object directory, and literal paths")
 	}
@@ -89,12 +94,13 @@ func stageInChild(args []string) ([]byte, error) {
 		}
 	}
 	gitenv.SetNoConfig()
-	if err := git.In(context.Background()).CheckConfigStrict(worktree); err != nil {
+	ctx = env.With(ctx, withoutGitVars(env.From(ctx)))
+	if err := git.In(ctx).CheckConfigStrict(worktree); err != nil {
 		return nil, err
 	}
 	// Git looks for a repository's objects to recognise it; its sandbox
 	// hides the shared ones, so every command names the private ones.
-	ctx := git.WithEnv(context.Background(), "GIT_LITERAL_PATHSPECS=1", "GIT_OBJECT_DIRECTORY="+objectPath)
+	ctx = git.WithEnv(ctx, "GIT_LITERAL_PATHSPECS=1", "GIT_OBJECT_DIRECTORY="+objectPath)
 	if err := checkNoConversion(ctx, worktree); err != nil {
 		return nil, err
 	}
@@ -136,6 +142,18 @@ func stageInChild(args []string) ([]byte, error) {
 		}
 	}
 	return output, nil
+}
+
+// withoutGitVars is e as stageInChild leaves this process's environment:
+// without any GIT_ variable, and reading no git configuration.
+func withoutGitVars(e env.Env) env.Env {
+	var names []string
+	for _, entry := range e.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "GIT_") {
+			names = append(names, name)
+		}
+	}
+	return gitenv.WithNoConfig(e.Without(names...))
 }
 
 // childPaths checks each path is literal, outside Git metadata and a

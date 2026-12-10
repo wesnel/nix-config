@@ -203,7 +203,7 @@ func TestMirrorNative(t *testing.T) {
 		t.Helper()
 		e, _ := json.Marshal(map[string]any{"tool_name": tool, "tool_use_id": call, "session_id": "session", "turn_id": "turn", "agent_id": agent, "tool_input": args})
 		var out bytes.Buffer
-		if code := Main([]string{"--baseline"}, bytes.NewReader(e), &out, io.Discard); code != 0 {
+		if code := Main(env.With(t.Context(), env.Process()), []string{"--baseline"}, bytes.NewReader(e), &out, io.Discard); code != 0 {
 			t.Fatalf("hook status %d", code)
 		}
 		return !bytes.Contains(out.Bytes(), []byte(`"permissionDecision":"deny"`))

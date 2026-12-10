@@ -14,7 +14,6 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -445,7 +444,7 @@ const defaultCloneTimeout = 30 * time.Second
 func cloneGit(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := env.Command(ctx, "git", append(append([]string{"--no-replace-objects", "-C", dir}, cloneConfig...), args...)...)
+	cmd := git.Command(ctx, append(append([]string{"--no-replace-objects", "-C", dir}, cloneConfig...), args...)...)
 	cmd.Dir = os.TempDir()
 	vars := slices.DeleteFunc(gitenv.Without(cmd.Env), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -730,7 +729,7 @@ func notePaths(old, next string, extra []string) map[string]bool {
 func diffPaths(ctx context.Context, dir, a, z string, limit int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, diffTimeout)
 	defer cancel()
-	cmd := env.Command(ctx, "git", "-c", "core.hooksPath=/dev/null", "diff", "--no-index", "--no-color",
+	cmd := git.Command(ctx, "-c", "core.hooksPath=/dev/null", "diff", "--no-index", "--no-color",
 		"--no-ext-diff", "--no-textconv", "-U1", "--", a, z)
 	cmd.Dir = dir
 	cmd.Env = append(gitenv.Without(cmd.Env), gitenv.NoConfig...)
@@ -747,7 +746,7 @@ func diffPaths(ctx context.Context, dir, a, z string, limit int) ([]byte, error)
 		cancel()
 	}
 	err = cmd.Wait()
-	var exit *exec.ExitError
+	code, exited := git.ExitCode(err)
 	switch {
 	case full:
 		return out, nil
@@ -755,7 +754,7 @@ func diffPaths(ctx context.Context, dir, a, z string, limit int) ([]byte, error)
 		return nil, readErr
 	case ctx.Err() != nil:
 		return nil, fmt.Errorf("stopped after %s", diffTimeout)
-	case err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1):
+	case err != nil && !(exited && code == 1):
 		return nil, err
 	}
 	return out, nil

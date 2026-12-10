@@ -49,10 +49,23 @@ type span struct {
 	cleanup func()
 	// env is the environment the review runs in: its context's Env.
 	env env.Env
+	// under is the context r was resolved in, without its cancellation, so
+	// that its git commands are answered as that context's git.Fake says;
+	// nil is context.Background().
+	under context.Context
+}
+
+// ctx is r's Env under r's context.
+func (r *span) ctx() context.Context {
+	under := r.under
+	if under == nil {
+		under = context.Background()
+	}
+	return env.With(under, r.env)
 }
 
 // git runs git in r's Env.
-func (r *span) git() git.Where { return git.In(env.With(context.Background(), r.env)) }
+func (r *span) git() git.Where { return git.In(r.ctx()) }
 
 // release removes what resolving r made, once the review is done with it.
 func (r *span) release() {
@@ -64,7 +77,7 @@ func (r *span) release() {
 // settings are the agent settings of the clone r is in: for a pull
 // request, the operator's clone's, or none in its own bare clone.
 func (r *span) settings() (*repos.Settings, error) {
-	return repos.Lookup(git.At(env.With(context.Background(), r.env), r.top))
+	return repos.Lookup(git.At(r.ctx(), r.top))
 }
 
 // resolve resolves the range given in the repository at dir, or, for "", the
@@ -75,7 +88,7 @@ func resolve(ctx context.Context, dir, given string) (*span, error) {
 		return nil, refusal.New("%q is not a range BASE..TIP; pass the range whose commits make up the change, "+
 			"such as `origin/main..HEAD`", given)
 	}
-	r := &span{given: given, top: dir, env: env.From(ctx)}
+	r := &span{given: given, top: dir, env: env.From(ctx), under: context.WithoutCancel(ctx)}
 	g := r.git()
 	var err error
 	if r.top == "" {

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -3328,7 +3329,7 @@ func timedGit(ctx context.Context, vars []string, args ...string) (string, bool)
 	}
 	ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 	defer cancel()
-	cmd := env.Command(ctx, "git", args...)
+	cmd := git.Command(ctx, args...)
 	cmd.Env = vars
 	cmd.WaitDelay = repoTimeout
 	out, err := cmd.Output()

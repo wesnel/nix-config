@@ -58,7 +58,7 @@ func TestPendingPlanReview(t *testing.T) {
 			}
 			event, _ := json.Marshal(fields)
 			var out bytes.Buffer
-			Main([]string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
+			Main(env.With(t.Context(), env.Process()), []string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
 			var got struct {
 				Specific struct {
 					Decision string `json:"permissionDecision"`

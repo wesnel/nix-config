@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -75,13 +76,13 @@ const (
 // runs; `--reviewer` the one a reviewer agent's definition adds beside it,
 // which also keeps the agent to reading. An event it cannot read, or a
 // denial it cannot write, goes to stderr with exit 2, Claude Code's status
-// for a blocked call, and a tool input it cannot read is denied.
-func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return mainIn(env.With(context.Background(), env.Process()), args, stdin, stdout, stderr)
+// for a blocked call, and a tool input it cannot read is denied. The Env
+// of ctx, its variables and working directory, stands for the guard's own.
+func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return mainIn(ctx, args, stdin, stdout, stderr)
 }
 
-// mainIn is Main run under the Env of ctx: its variables and working
-// directory stand for the guard's own.
+// mainIn is Main, which the tests call by this name.
 func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	who := baseline
 	switch {
@@ -1571,7 +1572,7 @@ func openedRepo(ctx context.Context, dir string) (paths []string, ok bool) {
 	run := func(args ...string) (string, string, error) {
 		ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 		defer cancel()
-		cmd := env.Command(ctx, "git", append([]string{"-C", dir}, args...)...)
+		cmd := git.Command(ctx, append([]string{"-C", dir}, args...)...)
 		cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -1615,7 +1616,7 @@ func configFileEntries(ctx context.Context, path string) (entries [][2]string, r
 	}
 	ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 	defer cancel()
-	cmd := env.Command(ctx, "git", "config", "--file", path, "--null", "--list")
+	cmd := git.Command(ctx, "config", "--file", path, "--null", "--list")
 	cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {

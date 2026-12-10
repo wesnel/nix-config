@@ -16,14 +16,14 @@ import (
 )
 
 // AuthorizeGitStage rechecks that agent, in session, may still edit
-// worktree, as checkOwner judges a git_stage call there.
-func AuthorizeGitStage(session, agent, worktree string) error {
+// worktree, as checkOwner judges a git_stage call there in the Env of ctx.
+func AuthorizeGitStage(ctx context.Context, session, agent, worktree string) error {
 	data, err := json.Marshal(map[string]string{"worktree": worktree})
 	if err != nil {
 		return err
 	}
 	in := input{ToolName: gitStageTool, ToolInput: data, SessionID: session, AgentID: agent}
-	ctx := withStallRecord(env.With(context.Background(), env.Process()))
+	ctx = withStallRecord(ctx)
 	edits, _, reason := editPaths(ctx, in)
 	if reason == "" {
 		conf, confErr := loadPlans(ctx)
