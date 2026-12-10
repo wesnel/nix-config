@@ -165,15 +165,16 @@ func excludedPatterns(ctx context.Context) [][]string {
 // login, and fails with an error that reads as if there were no gh at all.
 const plainGh = "`gh` runs in the sandbox, which hides its login, so it cannot reach GitHub from here. " +
 	"Run `gh-read` with the same arguments, as a command of its own; it runs gh's reads of pull requests, runs " +
-	"and repositories, and says which when it refuses one. Make changes on GitHub with `agent-pr`, or put them in " +
-	"your report for the operator."
+	"and repositories and the pull-requests skill's pronoun query, and says which when it refuses one. " +
+	"Make changes on GitHub with `agent-pr`, or put them in your report for the operator."
 
 // ghReadRuns is what gh-read runs: the case at the top of mkGhRead in
 // modules/home-manager/claude/default.nix. Change the two together; a
 // read only one names is sent to a gh-read that refuses it, or left to
 // fail in the sandbox while gh-read could run it.
 var ghReadRuns = map[string]bool{"pr view": true, "pr list": true, "pr diff": true, "pr checks": true,
-	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true}
+	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true,
+	"api graphql": true}
 
 // checkPlainGh refuses a Claude Code command line that runs one of the
 // reads gh-read runs (ghReadRuns), where the sandbox excludes gh-read.

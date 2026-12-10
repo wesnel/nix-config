@@ -125,7 +125,10 @@ next one starts at step 1.
 3. **Status.** `agent-pr status`. Check the stop conditions below.
 4. **Triage.** `agent-pr threads <number>` lists each PR's unresolved
    threads. Also read the body of each bot review submitted since the last
-   round, with `gh api repos/OWNER/NAME/pulls/<number>/reviews --paginate`:
+   round, with `gh-read pr view <number> --json reviews`, each review's
+   `author`, `submittedAt` and `body` (plain `gh` cannot reach GitHub from
+   the sandbox; in Codex, where gh-read has no login, the `github_pr_view`
+   MCP tool with `repo` and `number`):
    a review is the parent of its inline threads, and its body can hold a
    finding no thread carries, such as Copilot's "previously missed issue"
    in a later round. Decide each bot thread's outcome, and each finding

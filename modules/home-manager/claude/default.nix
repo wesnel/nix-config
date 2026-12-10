@@ -230,8 +230,9 @@ with lib; let
 
   # `gh` for the host sandbox's excluded commands, which run with the
   # operator's login and network: only gh's reads of pull requests,
-  # workflow runs and repositories, and never `--web`, which opens a
-  # browser. A short flag cluster holding `w` is `--web` too, but in `run
+  # workflow runs and repositories, and the pull-requests skill's GraphQL
+  # query for one person's name and pronouns, and never `--web`, which
+  # opens a browser. A short flag cluster holding `w` is `--web` too, but in `run
   # list`, whose -w is --workflow. Its arguments may name any host gh takes
   # (`-R HOST/OWNER/REPO`, a pull request's URL).
   #
@@ -241,8 +242,9 @@ with lib; let
   # GIT_* variable of the session's, and GIT_CEILING_DIRECTORIES keeping
   # git from looking above it. gh gets no GH_* variable of the session's
   # either (GH_REPO, GH_HOST, GH_CONFIG_DIR, GH_TOKEN), so the operator's
-  # own gh config and login are what it reads with. Where the arguments
-  # name no repository,
+  # own gh config and login are what it reads with. The pronoun query reads
+  # a user, in no repository, and passes through with none. Where the other
+  # reads' arguments name no repository,
   # gh-read names the working directory's base repository as gh would pick
   # it, from its remotes' URLs, and where `pr view`, `checks` or `diff`
   # names no pull request, the branch checked out there: `git config` and
@@ -268,7 +270,19 @@ with lib; let
         case "''${1-} ''${2-}" in
           "pr view" | "pr list" | "pr diff" | "pr checks" | "pr status") ;;
           "run view" | "run list" | "run watch" | "repo view") ;;
-          *) refuse "gh-read runs only gh pr view|list|diff|checks|status, gh run view|list|watch and gh repo view" ;;
+          "api graphql")
+            # The pull-requests skill's query for one person's name and
+            # pronouns, LOGIN a GitHub login, exactly as that skill writes
+            # it; gh api runs nothing else here.
+            login=''${4-}
+            login=''${login#'query=query{user(login:"'}
+            login=''${login%'"){name pronouns}}'}
+            if [[ $# -ne 4 || "$3" != -f || "$4" != "query=query{user(login:\"$login\"){name pronouns}}" ||
+              ''${#login} -gt 39 || ! "$login" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*$ ]]; then
+              refuse "of gh api, gh-read runs only gh api graphql -f query='query{user(login:\"LOGIN\"){name pronouns}}', LOGIN a GitHub login"
+            fi
+            ;;
+          *) refuse "gh-read runs only gh pr view|list|diff|checks|status, gh run view|list|watch, gh repo view and the pull-requests skill's pronoun query" ;;
         esac
 
         # Each subcommand's short flags that take a value, as gh 2.102's
@@ -285,6 +299,7 @@ with lib; let
           "run list") short=RbceLqstuw web="" ;;
           "run watch") short=Ri web="" ;;
           "repo view") short=bqt web=1 ;;
+          "api graphql") short="" web="" ;;
         esac
         # The long flags of those subcommands that take a value, given
         # after = or as the next argument.
@@ -363,7 +378,8 @@ with lib; let
             ;;
         esac
 
-        if [[ -z "$named" ]]; then
+        # The pronoun query reads a user, in no repository.
+        if [[ -z "$named" && "$1" != api ]]; then
           # The base repository, as gh picks it: the remote `gh repo
           # set-default` marked (remote.NAME.gh-resolved = base), else
           # upstream, else origin.
@@ -550,7 +566,8 @@ with lib; let
     # - `gh-read` runs only gh's reads and refuses `--web`, so it reads with
     #   the operator's gh login and prints what it read: pull requests, their
     #   diffs and checks, workflow runs and logs, and repositories, private
-    #   ones included, from whichever host its arguments name.
+    #   ones included, from whichever host its arguments name, and a user's
+    #   name and pronouns, the one GraphQL query it runs.
     # - trash-scratch validates every path before moving untracked files of
     #   the working directory's worktree or of a linked worktree this
     #   session's plan names and OWNERS gives no other agent, or files in this

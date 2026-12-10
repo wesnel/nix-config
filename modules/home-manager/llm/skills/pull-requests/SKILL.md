@@ -130,10 +130,11 @@ A reply is written for the same reader as the description.
 
 Before naming or referring to a reviewer, author or code owner, read the
 name and pronouns their GitHub profile lists, which only the GraphQL API
-returns:
+returns. `gh-read` runs this query, written exactly so, and no other
+`gh api` call:
 
 ```sh
-gh api graphql -f query='query{user(login:"LOGIN"){name pronouns}}'
+gh-read api graphql -f query='query{user(login:"LOGIN"){name pronouns}}'
 ```
 
 In Codex, the `agent_ops` server's `github_profile` tool reads them.
