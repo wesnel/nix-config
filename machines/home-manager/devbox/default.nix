@@ -120,6 +120,18 @@
         ''}";
       };
 
+      # gpg finds the card's key only through the public key, which
+      # importGpgKeys puts in the keyring. On a new devbox the keyring starts
+      # empty, so decrypting before the import fails. A definition without
+      # all of data, after and before is read as the entry's data, so this
+      # gives all three, with data at the lowest priority so sops-nix's own
+      # script stays the entry's data.
+      home.activation.sops-nix = {
+        data = lib.mkOptionDefault "";
+        after = ["importGpgKeys"];
+        before = [];
+      };
+
       systemd.user = {
         # Setting sops.gnupg.home makes sops-nix wait for
         # graphical-session-pre.target, which never activates on this headless
