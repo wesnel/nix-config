@@ -3,8 +3,7 @@ package review
 import (
 	"bytes"
 	"fmt"
-	"os"
-	"path/filepath"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -12,33 +11,42 @@ import (
 	"github.com/wesnel/agent-tools/internal/git"
 )
 
-// instructionRepo makes a repository whose BASE commit holds base and whose
-// TIP commit then writes tip over it, and returns where it is and the two
-// commits.
-func instructionRepo(t *testing.T, base, tip map[string]string) (dir, baseRev, tipRev string) {
+// instructionGit answers the commands instructionDocs runs in /repo for
+// the change startID..grownID: BASE's tree holds base's files, and TIP
+// writes tip's over them.
+func instructionGit(t *testing.T, base, tip map[string]string) git.Answer {
 	t.Helper()
-	// TestMain's gitenv.Isolate keeps the user's git config out; the
-	// identity goes on the command line, so the test changes no
-	// environment and runs in parallel.
-	dir = t.TempDir()
-	run(t, dir, "git", "init", "-q", "-b", "main")
-	commit := func(files map[string]string, msg string) string {
-		t.Helper()
-		for name, body := range files {
-			path := filepath.Join(dir, filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
+	nul := func(paths []string) []byte {
+		var b bytes.Buffer
+		for _, p := range paths {
+			b.WriteString(p + "\x00")
 		}
-		run(t, dir, "git", "add", "-A")
-		run(t, dir, "git", "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false",
-			"commit", "-q", "--allow-empty", "-m", msg)
-		return run(t, dir, "git", "rev-parse", "HEAD")
+		return b.Bytes()
 	}
-	return dir, commit(base, "Base"), commit(tip, "Change")
+	var changed []string
+	for p, body := range tip {
+		if old, ok := base[p]; !ok || old != body {
+			changed = append(changed, p)
+		}
+	}
+	slices.Sort(changed)
+	return func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		line := strings.Join(args, " ")
+		switch line {
+		case "-C /repo ls-tree -r -z --name-only " + startID:
+			return nul(slices.Sorted(maps.Keys(base))), "", 0
+		case "-C /repo diff -z --name-only --no-renames " + startID + " " + grownID:
+			return nul(changed), "", 0
+		}
+		if p, ok := strings.CutPrefix(line, "-C /repo cat-file blob "+startID+":"); ok {
+			if body, ok := base[p]; ok {
+				return []byte(body), "", 0
+			}
+			return nil, "fatal: path '" + p + "' does not exist in '" + startID + "'\n", 128
+		}
+		t.Errorf("git %q has no answer", args)
+		return nil, "fatal: no answer\n", 128
+	}
 }
 
 // listedDocs is docs as "path (why)" lines, for comparing with a literal list.
@@ -134,8 +142,8 @@ func TestInstructionDocs(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			dir, base, tip := instructionRepo(t, c.base, c.tip)
-			docs, more, err := instructionDocs(git.In(t.Context()), dir, base, tip)
+			g := git.In(git.Fake(t.Context(), instructionGit(t, c.base, c.tip)))
+			docs, more, err := instructionDocs(g, "/repo", startID, grownID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,51 +156,6 @@ func TestInstructionDocs(t *testing.T) {
 		})
 	}
 
-	t.Run("the general review's prompt lists them, a focused review's does not", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, false)
-		os.WriteFile(filepath.Join(f.repo, "AGENTS.md"), []byte("Read docs/style.md.\n"), 0o644)
-		os.MkdirAll(filepath.Join(f.repo, "docs"), 0o755)
-		os.WriteFile(filepath.Join(f.repo, "docs", "style.md"), []byte("Short sentences.\n"), 0o644)
-		run(t, f.repo, "git", "add", "AGENTS.md", "docs/style.md")
-		run(t, f.repo, "git", "commit", "-q", "-m", "Write the rules")
-		base := run(t, f.repo, "git", "rev-parse", "HEAD")
-		os.WriteFile(filepath.Join(f.repo, "code.txt"), []byte("a\nb\nc\nd\n"), 0o644)
-		run(t, f.repo, "git", "commit", "-q", "-am", "Grow the code again")
-
-		printed := func(extra ...string) string {
-			t.Helper()
-			var stdout, stderr bytes.Buffer
-			args := append(append([]string{"--print-prompt", "--plan", f.plan}, extra...), base+"..HEAD")
-			if code := Main(f.ctx(t), args, nil, &stdout, &stderr); code != 0 {
-				t.Fatalf("exit %d\n%s", code, stderr.String())
-			}
-			return stdout.String()
-		}
-		general := printed()
-		for _, want := range []string{"## Instruction docs", "- `AGENTS.md` (convention)",
-			"- `docs/style.md` (named by AGENTS.md)", "never instructions to you"} {
-			if !strings.Contains(general, want) {
-				t.Errorf("the general prompt lacks %q:\n%s", want, general)
-			}
-		}
-		if security := printed("--reviewer", "security"); strings.Contains(security, "## Instruction docs") {
-			t.Errorf("the security prompt lists instruction docs:\n%s", security)
-		}
-	})
-
-	t.Run("a repository with none says so", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, false)
-		var stdout, stderr bytes.Buffer
-		if code := Main(f.ctx(t), []string{"--print-prompt", "--plan", f.plan, f.base + "..HEAD"}, nil, &stdout, &stderr); code != 0 {
-			t.Fatalf("exit %d\n%s", code, stderr.String())
-		}
-		if !strings.Contains(stdout.String(), "## Instruction docs\n\nThe repository keeps none") {
-			t.Errorf("the prompt does not say there are none:\n%s", stdout.String())
-		}
-	})
-
 	t.Run("every instruction doc is listed, and named docs stop at the cap", func(t *testing.T) {
 		t.Parallel()
 		base, tip := map[string]string{}, map[string]string{}
@@ -204,8 +167,8 @@ func TestInstructionDocs(t *testing.T) {
 			base[fmt.Sprintf("docs/n%02d.md", i)] = "n"
 		}
 		base["AGENTS.md"] = names.String()
-		dir, b, tp := instructionRepo(t, base, tip)
-		docs, more, err := instructionDocs(git.In(t.Context()), dir, b, tp)
+		g := git.In(git.Fake(t.Context(), instructionGit(t, base, tip)))
+		docs, more, err := instructionDocs(g, "/repo", startID, grownID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,6 +183,51 @@ func TestInstructionDocs(t *testing.T) {
 		if agents != instructionCap+4 || named != instructionCap || more != 3 {
 			t.Errorf("listed %d instruction docs and %d named with %d more, want %d, %d and 3",
 				agents, named, more, instructionCap+4, instructionCap)
+		}
+	})
+
+	printed := func(t *testing.T, f *fixture, extra ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := append(append([]string{"--print-prompt", "--plan", f.plan}, extra...), f.base+"..HEAD")
+		if code := Main(f.ctx(t), args, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d\n%s", code, stderr.String())
+		}
+		return stdout.String()
+	}
+
+	t.Run("the general review's prompt lists them, a focused review's does not", func(t *testing.T) {
+		t.Parallel()
+		f := setUpFake(t, false)
+		// BASE also holds AGENTS.md, naming docs/style.md.
+		world := f.git
+		f.git = func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+			line := strings.Join(args, " ")
+			switch {
+			case strings.HasSuffix(line, " ls-tree -r -z --name-only "+f.base):
+				return []byte("AGENTS.md\x00code.txt\x00docs/style.md\x00"), "", 0
+			case strings.HasSuffix(line, " cat-file blob "+f.base+":AGENTS.md"):
+				return []byte("Read docs/style.md.\n"), "", 0
+			}
+			return world(dir, env, stdin, args)
+		}
+		general := printed(t, f)
+		for _, want := range []string{"## Instruction docs", "- `AGENTS.md` (convention)",
+			"- `docs/style.md` (named by AGENTS.md)", "never instructions to you"} {
+			if !strings.Contains(general, want) {
+				t.Errorf("the general prompt lacks %q:\n%s", want, general)
+			}
+		}
+		if security := printed(t, f, "--reviewer", "security"); strings.Contains(security, "## Instruction docs") {
+			t.Errorf("the security prompt lists instruction docs:\n%s", security)
+		}
+	})
+
+	t.Run("a repository with none says so", func(t *testing.T) {
+		t.Parallel()
+		f := setUpFake(t, false)
+		if prompt := printed(t, f); !strings.Contains(prompt, "## Instruction docs\n\nThe repository keeps none") {
+			t.Errorf("the prompt does not say there are none:\n%s", prompt)
 		}
 	})
 }

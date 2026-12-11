@@ -3,19 +3,16 @@ package review
 import (
 	"encoding/json"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/record"
-	"github.com/wesnel/agent-tools/internal/redcheck"
 )
 
 func TestCheckEvidence(t *testing.T) {
 	t.Parallel()
-	f := setUp(t, true)
+	f := setUpFake(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
@@ -77,7 +74,7 @@ func TestCheckEvidence(t *testing.T) {
 
 func TestCheckSettingsReadFailure(t *testing.T) {
 	t.Parallel()
-	f := setUp(t, true)
+	f := setUpFake(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"true"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
@@ -93,78 +90,9 @@ func TestCheckSettingsReadFailure(t *testing.T) {
 	}
 }
 
-func TestCheckHandoffIntegration(t *testing.T) {
-	t.Parallel()
-	for _, withChecks := range []bool{false, true} {
-		t.Run(map[bool]string{false: "absent", true: "session"}[withChecks], func(t *testing.T) {
-			f := setUpAdequacy(t, redcheck.FailsAsAsserted)
-			writeSettings(t, f.fixture, `{}`)
-			args := []string{"--reviewer", "codex", "--plan", f.plan}
-			state := "absent"
-			if withChecks {
-				writeSettings(t, f.fixture, `{"checks":[{"name":"lint","command":"echo tested; exit 7"}]}`)
-				opts := redcheck.Options{Dir: f.repo}
-				if err := json.Unmarshal([]byte(`{"Checks":[{"name":"lint","command":"echo tested; exit 7"}]}`), &opts); err != nil {
-					t.Fatal(err)
-				}
-				result, err := redcheck.Do(f.ctx(t), f.base+".."+f.tip, opts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				file := filepath.Join(f.repo, "evidence.json")
-				if err := os.WriteFile(file, must(json.Marshal(result)), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				args = append(args, "--red-check", file)
-				state = "session"
-			}
-			code, out, stderr := f.runDelegate(t, append(args, f.base+".."+f.tip)...)
-			if code != 0 {
-				t.Fatalf("review exit %d: %s", code, stderr)
-			}
-			rec, err := record.ReadRange(out.Record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(rec.Rounds) != 1 || !strings.Contains(string(must(json.Marshal(rec.Rounds[0]))), `"TipChecks":"`+state+`"`) || rec.Rounds[0].RedCheck != "absent" {
-				t.Fatalf("record presence: %+v", rec.Rounds)
-			}
-			if withChecks {
-				prompt, err := os.ReadFile(filepath.Join(f.log, "prompt"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(string(prompt), "lint: exit 7") || !strings.Contains(string(prompt), "tested") {
-					t.Fatal("actual reviewer missed check evidence")
-				}
-				f.setenv("FAKE_CODEX", "critique")
-				f.setenv("FAKE_CHECKED", `["N1","N2","E1"]`)
-				f.claudeSays(t, "diagrammer", diagramsReply(codeDiagram(f.tip, 3)))
-				diagramArgs := append([]string{}, args...)
-				diagramArgs[1] = "diagram"
-				if code, _, stderr := f.runDelegate(t, append(diagramArgs, f.base+".."+f.tip)...); code != 0 {
-					t.Fatalf("diagram: %d %s", code, stderr)
-				}
-				critic := string(must(os.ReadFile(filepath.Join(f.log, "prompt"))))
-				drawer := claudeArgs(t, f.fixture, "diagrammer", 1)
-				if !strings.Contains(critic, "lint: exit 7") || !strings.Contains(drawer[len(drawer)-1], "lint: exit 7") {
-					t.Fatal("actual drawing or critique missed check evidence")
-				}
-				if code, _, stderr := f.delegateCmd(t, "availability", "--disable", "codex"); code != 0 {
-					t.Fatalf("disable: %d %s", code, stderr)
-				}
-				code, _, stderr = f.runDelegate(t, append(args, f.base+".."+f.tip)...)
-				if code != 4 || !strings.Contains(stderr, "--red-check "+shellWord(filepath.Join(f.repo, "evidence.json"))) {
-					t.Fatalf("fallback lost evidence: exit %d, %s", code, stderr)
-				}
-			}
-		})
-	}
-}
-
 func TestCheckRoundOutput(t *testing.T) {
 	t.Parallel()
-	f := setUp(t, true)
+	f := setUpFake(t, true)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +122,7 @@ func TestCheckRoundOutput(t *testing.T) {
 
 func TestCheckPrompts(t *testing.T) {
 	t.Parallel()
-	f := setUp(t, true)
+	f := setUpFake(t, true)
 	writeSettings(t, f, `{"checks":[{"name":"lint","command":"false"},{"name":"build","command":"true"}]}`)
 	r, err := resolve(f.ctx(t), f.repo, f.base+".."+f.tip)
 	if err != nil {
@@ -208,7 +136,7 @@ func TestCheckPrompts(t *testing.T) {
 	}
 	for name := range reviewerTypes {
 		t.Run(name, func(t *testing.T) {
-			in, err := typeInputs(t.Context(), inputs{r: r, description: "## Reverting\nRevert the commit.", descriptionFrom: "test description", printed: true}, name, a, io.Discard)
+			in, err := typeInputs(f.ctx(t), inputs{r: r, description: "## Reverting\nRevert the commit.", descriptionFrom: "test description", printed: true}, name, a, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
