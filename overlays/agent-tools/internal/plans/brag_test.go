@@ -117,7 +117,7 @@ func TestPendingBrags(t *testing.T) {
 	mac := Config{Dir: c.Dir, Host: "mac"}
 	q := newPlan(t, mac, "theirs")
 	addItems(t, q.file(""), "** Distribution", "P1")
-	if _, err := mac.New(t.Context(), NewOptions{Title: "Part", Parent: q.file(""), Part: "P1"}, day); err != nil {
+	if _, err := mac.New(testCtx(t), NewOptions{Title: "Part", Parent: q.file(""), Part: "P1"}, day); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.SetProperty("P1", "PULL_REQUESTS", []string{"https://github.com/o/r/pull/9"}, day); err != nil {
@@ -159,7 +159,7 @@ func TestPendingBragsSameTitle(t *testing.T) {
 	p := newPlan(t, c, "loop")
 	addItems(t, p.file(""), "** Distribution", "P1", "P2")
 	for _, part := range []string{"P1", "P2"} {
-		if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: part}, day); err != nil {
+		if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: part}, day); err != nil {
 			t.Fatal(err)
 		}
 	}

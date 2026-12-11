@@ -91,15 +91,16 @@ func planFiles(t *testing.T, p Plan) string {
 func TestCarryHandover(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c, p := carryFixture(t)
-	_, linked := mainCheckout(t)
+	ctx := testCtx(t)
+	_, linked := mainCheckout(ctx, t)
 	if err := p.SetProperty("", "WORKTREES", []string{linked}, day); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, day.Add(time.Hour))
+	got, err := c.Carry(ctx, p.File(), CarryOptions{}, day.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := c.SessionHook(t.Context(), []byte(`{"session_id":"abc","source":"compact","cwd":"`+linked+`"}`), "claude")
+	out, err := c.SessionHook(ctx, []byte(`{"session_id":"abc","source":"compact","cwd":"`+linked+`"}`), "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +108,10 @@ func TestCarryHandover(t *testing.T) {
 		t.Errorf("after a compaction the old session is not given its own plan: %q", context)
 	}
 	end := `{"session_id":"abc","hook_event_name":"SessionEnd","reason":"clear","cwd":"/nowhere"}`
-	if err := c.SessionEndHook(t.Context(), []byte(end), time.Now()); err != nil {
+	if err := c.SessionEndHook(ctx, []byte(end), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	out, err = c.SessionHook(t.Context(), []byte(`{"session_id":"def","source":"clear","cwd":"/nowhere"}`), "claude")
+	out, err = c.SessionHook(ctx, []byte(`{"session_id":"def","source":"clear","cwd":"/nowhere"}`), "claude")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestCarryHandover(t *testing.T) {
 func TestCarryBriefs(t *testing.T) {
 	t.Parallel()
 	c, p := carryFixture(t)
-	got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, day.Add(time.Hour))
+	got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, day.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestCarry(t *testing.T) {
 
 	t.Run("moves what is left", func(t *testing.T) {
 		c, p := carryFixture(t)
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +244,7 @@ func TestCarry(t *testing.T) {
 		if err := os.WriteFile(p.file(""), []byte(old), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +261,7 @@ func TestCarry(t *testing.T) {
 	})
 	t.Run("refused/a goal passed without a Qualities line", func(t *testing.T) {
 		c, p := carryFixture(t)
-		_, err := c.Carry(t.Context(), p.File(), CarryOptions{Goal: "Add the flag.\nBuilds on: the loop.\nLikely next changes: none."}, later)
+		_, err := c.Carry(testCtx(t), p.File(), CarryOptions{Goal: "Add the flag.\nBuilds on: the loop.\nLikely next changes: none."}, later)
 		if err == nil || !strings.Contains(err.Error(), "no `Qualities:` line") {
 			t.Fatalf("carry with a goal lacking Qualities: %v", err)
 		}
@@ -270,7 +271,7 @@ func TestCarry(t *testing.T) {
 	// carried: the work goes on in the plan it went to.
 	t.Run("stops a carried step's work time", func(t *testing.T) {
 		c, p := carryFixture(t)
-		if _, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later); err != nil {
+		if _, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later); err != nil {
 			t.Fatal(err)
 		}
 		s, err := p.StatusAt(later.Add(2 * time.Hour))
@@ -304,7 +305,7 @@ func TestCarry(t *testing.T) {
 		if _, err := p.Log(Event{Kind: "abandoned", Item: "S1", Summary: "not needed"}, day); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +330,7 @@ func TestCarry(t *testing.T) {
 
 	t.Run("a re-run changes nothing", func(t *testing.T) {
 		c, p := carryFixture(t)
-		first, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		first, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +343,7 @@ func TestCarry(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := planFiles(t, p) + planFiles(t, n)
-		again, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later.Add(time.Minute))
+		again, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +360,7 @@ func TestCarry(t *testing.T) {
 	t.Run("after a stop", func(t *testing.T) {
 		stages := map[string]func(t *testing.T, c Config, p Plan){
 			"once the new plan is made": func(t *testing.T, c Config, p Plan) {
-				if _, err := c.carryTarget(t.Context(), p, CarryOptions{}, later); err != nil {
+				if _, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -368,7 +369,7 @@ func TestCarry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				n, err := c.carryTarget(t.Context(), p, CarryOptions{}, later)
+				n, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -384,7 +385,7 @@ func TestCarry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				n, err := c.carryTarget(t.Context(), p, CarryOptions{}, later)
+				n, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -407,7 +408,7 @@ func TestCarry(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				c, p := carryFixture(t)
 				stop(t, c, p)
-				got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+				got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -433,7 +434,7 @@ func TestCarry(t *testing.T) {
 	// the next plan never hands out one the old plan used.
 	t.Run("new IDs continue past the old plan", func(t *testing.T) {
 		c, p := carryFixture(t)
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -458,7 +459,7 @@ func TestCarry(t *testing.T) {
 	// so none is handed out.
 	t.Run("no new ID past a plan that cannot be read", func(t *testing.T) {
 		c, p := carryFixture(t)
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -483,7 +484,7 @@ func TestCarry(t *testing.T) {
 		if err := os.WriteFile(c.Templates+"/review.org", []byte(review), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{Template: "review"}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{Template: "review"}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,7 +503,7 @@ func TestCarry(t *testing.T) {
 			t.Errorf("ready steps %v, want the carried S2 alone", s.ReadySteps)
 		}
 		before := planFiles(t, n)
-		if _, err := c.Carry(t.Context(), p.File(), CarryOptions{Template: "review"}, later); err != nil {
+		if _, err := c.Carry(testCtx(t), p.File(), CarryOptions{Template: "review"}, later); err != nil {
 			t.Fatal(err)
 		}
 		if planFiles(t, n) != before {
@@ -515,7 +516,7 @@ func TestCarry(t *testing.T) {
 	// hand-back and the events about what it kept.
 	t.Run("a carried plan is closed to new work", func(t *testing.T) {
 		c, p := carryFixture(t)
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +554,7 @@ func TestCarry(t *testing.T) {
 		if err := os.WriteFile(p.file(""), []byte(old), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil || !strings.Contains(got.Unlinked, "old form") {
 			t.Errorf("carry: %+v, %v", got, err)
 		}
@@ -564,7 +565,7 @@ func TestCarry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, err := c.carryTarget(t.Context(), p, CarryOptions{}, later)
+		n, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,14 +588,14 @@ func TestCarry(t *testing.T) {
 		if err := os.Chmod(c.Dir, 0o555); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err := os.Chmod(c.Dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err == nil {
 			t.Errorf("a carry whose link could not be written succeeded: %+v", got)
 		}
-		if _, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later); err != nil {
+		if _, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(fileText(t, n.file("")), "Carried from it") {
@@ -617,17 +618,17 @@ func TestCarry(t *testing.T) {
 	} {
 		t.Run("the old plan's workstream/"+tc.name, func(t *testing.T) {
 			c := testConfig(t)
-			mine, err := c.NewWorkstream(t.Context(), "Loop", "")
+			mine, err := c.NewWorkstream(testCtx(t), "Loop", "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			other, err := c.NewWorkstream(t.Context(), "Flags", "")
+			other, err := c.NewWorkstream(testCtx(t), "Flags", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			made := func(slug, ws string, at time.Time) Plan {
 				t.Helper()
-				m, err := c.New(t.Context(), NewOptions{Title: "Plan " + slug, Slug: slug, Repos: []string{"o/r"},
+				m, err := c.New(testCtx(t), NewOptions{Title: "Plan " + slug, Slug: slug, Repos: []string{"o/r"},
 					Branches: []string{"main..loop"}, Workstream: ws}, at)
 				if err != nil {
 					t.Fatal(err)
@@ -657,7 +658,7 @@ func TestCarry(t *testing.T) {
 			if _, err := p.AddEntry(EntryOptions{Section: "Steps", Title: "Finish it"}, day); err != nil {
 				t.Fatal(err)
 			}
-			got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+			got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -675,12 +676,12 @@ func TestCarry(t *testing.T) {
 	t.Run("refused/a part's steps open", func(t *testing.T) {
 		c, p := carryFixture(t)
 		addItems(t, p.file(""), "** Distribution", "P1")
-		part, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+		part, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
 		addItems(t, part.File, "** Steps", "P1.S1")
-		_, err = c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		_, err = c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		isRefusal(t, "a carry with P1.S1 open", err)
 		if own, _ := c.ownPlans(); len(own) != 1 {
 			t.Errorf("a refused carry made a plan: %d plans", len(own))
@@ -696,7 +697,7 @@ func TestCarry(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		_, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		isRefusal(t, "a carry with every item settled", err)
 	})
 
@@ -707,7 +708,7 @@ func TestCarry(t *testing.T) {
 		if _, err := p.Log(Event{Kind: "done", Item: "S2"}, day); err != nil {
 			t.Fatal(err)
 		}
-		got, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+		got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -738,7 +739,7 @@ func TestCarry(t *testing.T) {
 		},
 		"a part's follow-up open": func(t *testing.T, c Config, p Plan) {
 			addItems(t, p.file(""), "** Distribution", "P1")
-			part, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+			part, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -751,7 +752,7 @@ func TestCarry(t *testing.T) {
 		t.Run("refused/"+what, func(t *testing.T) {
 			c, p := carryFixture(t)
 			leave(t, c, p)
-			_, err := c.Carry(t.Context(), p.File(), CarryOptions{}, later)
+			_, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
 			isRefusal(t, what, err)
 			if own, _ := c.ownPlans(); len(own) != 1 {
 				t.Errorf("a refused carry made a plan: %d plans", len(own))

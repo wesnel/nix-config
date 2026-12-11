@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
 
 // otherHosts opens, as this host, a plan of another host's beside p.
@@ -173,7 +175,7 @@ func TestStatusLine(t *testing.T) {
 	t.Parallel()
 	t.Run("the session's open questions", func(t *testing.T) {
 		c, _ := openQuestions(t)
-		if got := c.StatusLine(t.Context(), []byte(`{"session_id":"abc","cwd":"/nowhere","workspace":{"current_dir":"/nowhere"}}`)); got != "3 open questions · /questions" {
+		if got := c.StatusLine(testCtx(t), []byte(`{"session_id":"abc","cwd":"/nowhere","workspace":{"current_dir":"/nowhere"}}`)); got != "3 open questions · /questions" {
 			t.Errorf("status line %q", got)
 		}
 	})
@@ -185,7 +187,7 @@ func TestStatusLine(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := openQuestions(t)
-			if got := c.StatusLine(t.Context(), []byte(in)); got != "" {
+			if got := c.StatusLine(testCtx(t), []byte(in)); got != "" {
 				t.Errorf("%q: status line %q", in, got)
 			}
 		})
@@ -193,22 +195,25 @@ func TestStatusLine(t *testing.T) {
 
 	// Emacs's mode line sends only the directory of the buffer's file.
 	t.Run("a linked worktree's plan, given only a directory in it", func(t *testing.T) {
-		c := testConfig(t)
-		_, linked := checkouts(t, 1)
+		ctx, c := testCtx(t), testConfig(t)
+		_, linked := checkouts(ctx, t, 1)
 		top := linked[0]
 		sub := filepath.Join(top, "lisp")
 		os.MkdirAll(sub, 0o755)
-		made, err := c.New(t.Context(), NewOptions{Title: "T", Slug: "x", Worktrees: []string{top}}, day)
+		answerIn(ctx, t, sub,
+			gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: top + "\n"},
+			gittest.Reply{Args: []string{"branch", "--show-current"}, Stdout: "w0\n"})
+		made, err := c.New(ctx, NewOptions{Title: "T", Slug: "x", Worktrees: []string{top}}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
 		insertUnder(t, made.File, "** Questions", question("Q1", "Keep it?", ""))
 		in, _ := json.Marshal(map[string]string{"cwd": sub})
-		if got := c.StatusLine(t.Context(), in); got != "1 open question · /questions" {
+		if got := c.StatusLine(ctx, in); got != "1 open question · /questions" {
 			t.Errorf("status line %q", got)
 		}
 		elsewhere, _ := json.Marshal(map[string]string{"cwd": t.TempDir()})
-		if got := c.StatusLine(t.Context(), elsewhere); got != "" {
+		if got := c.StatusLine(ctx, elsewhere); got != "" {
 			t.Errorf("status line outside the worktree %q", got)
 		}
 	})
@@ -217,13 +222,13 @@ func TestStatusLine(t *testing.T) {
 	// worktree it runs in is where its commits go, though the other is
 	// newer.
 	t.Run("the plan Locate gives the session in its worktree", func(t *testing.T) {
-		c := testConfig(t)
-		_, linked := checkouts(t, 1)
-		here := locatePlan(t, c, "here", day, []string{linked[0]}, []string{"claude:abc"})
+		ctx, c := testCtx(t), testConfig(t)
+		_, linked := checkouts(ctx, t, 1)
+		here := locatePlan(ctx, t, c, "here", day, []string{linked[0]}, []string{"claude:abc"})
 		insertUnder(t, here, "** Questions", question("Q1", "Keep it?", ""))
-		locatePlan(t, c, "newer", day.Add(time.Hour), nil, []string{"claude:abc"})
+		locatePlan(ctx, t, c, "newer", day.Add(time.Hour), nil, []string{"claude:abc"})
 		in, _ := json.Marshal(map[string]string{"session_id": "abc", "cwd": linked[0]})
-		if got := c.StatusLine(t.Context(), in); got != "1 open question · /questions" {
+		if got := c.StatusLine(ctx, in); got != "1 open question · /questions" {
 			t.Errorf("status line %q, want the question of the plan naming the worktree", got)
 		}
 	})

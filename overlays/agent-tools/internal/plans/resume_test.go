@@ -114,7 +114,7 @@ func TestResumeBrief(t *testing.T) {
 	t.Run("after /clear and a compaction in Claude Code", func(t *testing.T) {
 		c, p := resumed(t)
 		for _, source := range []string{"clear", "compact"} {
-			out, err := c.SessionHook(t.Context(), []byte(`{"session_id":"abc","source":"`+source+`","cwd":"/nowhere"}`), "claude")
+			out, err := c.SessionHook(testCtx(t), []byte(`{"session_id":"abc","source":"`+source+`","cwd":"/nowhere"}`), "claude")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,7 @@ func TestResumeBrief(t *testing.T) {
 				t.Errorf("%s: %d characters", source, len(context))
 			}
 		}
-		out, _ := c.SessionHook(t.Context(), []byte(`{"session_id":"abc","source":"resume","cwd":"/nowhere"}`), "claude")
+		out, _ := c.SessionHook(testCtx(t), []byte(`{"session_id":"abc","source":"resume","cwd":"/nowhere"}`), "claude")
 		if context := hookContext(t, out, "SessionStart"); strings.Contains(context, "brief of") {
 			t.Errorf("a resume carries a brief: %q", context)
 		}
@@ -135,7 +135,7 @@ func TestResumeBrief(t *testing.T) {
 	t.Run("after /clear, which starts a new session", func(t *testing.T) {
 		t.Parallel()
 		state := t.TempDir()
-		ctx := env.With(t.Context(), env.Process().Set("XDG_STATE_HOME="+state))
+		ctx := env.With(testCtx(t), env.Process().Set("XDG_STATE_HOME="+state))
 		c, p := resumed(t)
 		end := `{"session_id":"abc","hook_event_name":"SessionEnd","reason":"clear","cwd":"/nowhere"}`
 		if err := c.SessionEndHook(ctx, []byte(end), time.Now()); err != nil {
@@ -163,7 +163,7 @@ func TestResumeBrief(t *testing.T) {
 
 	t.Run("no plan prints nothing", func(t *testing.T) {
 		c := testConfig(t)
-		out, err := c.SessionHook(t.Context(), []byte(`{"session_id":"nobody","source":"clear","cwd":"/nowhere"}`), "claude")
+		out, err := c.SessionHook(testCtx(t), []byte(`{"session_id":"nobody","source":"clear","cwd":"/nowhere"}`), "claude")
 		if err != nil || len(out) != 0 {
 			t.Errorf("%q %v", out, err)
 		}

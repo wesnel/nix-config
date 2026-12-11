@@ -82,7 +82,7 @@ func TestHandoffs(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		file := transcript(t, codexReply, codexBang("git sign-pass --push", 0), codexBang("trash /w/a /w/b", 127), codexPrompt)
-		out := string(c.Remind(t.Context(), codexEvent(file), "codex"))
+		out := string(c.Remind(testCtx(t), codexEvent(file), "codex"))
 		qs := retros(t, p)
 		if len(qs) != 1 {
 			t.Fatalf("filed %d retro questions, want 1: %+v", len(qs), qs)
@@ -101,7 +101,7 @@ func TestHandoffs(t *testing.T) {
 	t.Run("codex keeps the line itself out of the plan", func(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
-		c.Remind(t.Context(), codexEvent(transcript(t, codexReply, codexBang("GITHUB_TOKEN=ghp_s3cret gh api user", 1), codexPrompt)), "codex")
+		c.Remind(testCtx(t), codexEvent(transcript(t, codexReply, codexBang("GITHUB_TOKEN=ghp_s3cret gh api user", 1), codexPrompt)), "codex")
 		if qs := retros(t, p); len(qs) != 1 {
 			t.Fatalf("filed %d retro questions, want 1: %+v", len(qs), qs)
 		}
@@ -116,7 +116,7 @@ func TestHandoffs(t *testing.T) {
 	t.Run("codex leaves a line the agent already answered", func(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
-		out := string(c.Remind(t.Context(), codexEvent(transcript(t, codexBang("trash /w/a", 1), codexReply, codexPrompt)), "codex"))
+		out := string(c.Remind(testCtx(t), codexEvent(transcript(t, codexBang("trash /w/a", 1), codexReply, codexPrompt)), "codex"))
 		if qs := retros(t, p); len(qs) != 0 || strings.Contains(out, "trash") {
 			t.Errorf("filed %+v and printed %q for a line before the agent's reply", qs, out)
 		}
@@ -127,8 +127,8 @@ func TestHandoffs(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		file := transcript(t, codexReply, codexBang("trash /w/a", 1), codexPrompt)
-		c.Remind(t.Context(), codexEvent(file), "codex")
-		out := string(c.Remind(t.Context(), codexEvent(file), "codex"))
+		c.Remind(testCtx(t), codexEvent(file), "codex")
+		out := string(c.Remind(testCtx(t), codexEvent(file), "codex"))
 		if qs := retros(t, p); len(qs) != 1 || strings.Contains(out, "trash") {
 			t.Errorf("filed %d retro questions and printed %q on the second prompt, want 1 and nothing of it", len(qs), out)
 		}
@@ -137,7 +137,7 @@ func TestHandoffs(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		file := transcript(t, codexReply, codexBang("trash /w/a", 1), codexPrompt)
-		c.Remind(t.Context(), codexEvent(file), "codex")
+		c.Remind(testCtx(t), codexEvent(file), "codex")
 		qs := retros(t, p)
 		if len(qs) != 1 {
 			t.Fatalf("filed %d retro questions, want 1", len(qs))
@@ -145,7 +145,7 @@ func TestHandoffs(t *testing.T) {
 		if _, err := p.Decide(qs[0].ID, DecideOptions{Answer: "replaced", Drop: true}, day); err != nil {
 			t.Fatal(err)
 		}
-		if out := string(c.Remind(t.Context(), codexEvent(file), "codex")); strings.Contains(out, "trash") || len(retros(t, p)) != 0 {
+		if out := string(c.Remind(testCtx(t), codexEvent(file), "codex")); strings.Contains(out, "trash") || len(retros(t, p)) != 0 {
 			t.Errorf("filed the line again after its question was dropped: printed %q", out)
 		}
 	})
@@ -154,8 +154,8 @@ func TestHandoffs(t *testing.T) {
 		p := newPlan(t, c, "x")
 		codex := transcript(t, codexReply, codexBang("trash /w/a", 1), codexPrompt)
 		claude := transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply)
-		prompt := string(c.Remind(t.Context(), codexEvent(codex), "claude"))
-		stop := string(c.Remind(t.Context(), stopEvent(claude, false), "codex"))
+		prompt := string(c.Remind(testCtx(t), codexEvent(codex), "claude"))
+		stop := string(c.Remind(testCtx(t), stopEvent(claude, false), "codex"))
 		if qs := retros(t, p); len(qs) != 0 || strings.Contains(prompt, "trash") || stop != "" {
 			t.Errorf("filed %+v, printed %q on a Claude Code prompt and %q on a Codex Stop", qs, prompt, stop)
 		}
@@ -166,15 +166,15 @@ func TestHandoffs(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		line := "git sign-pass --push --notify 20261116-x.box.ab12 wgn/loop"
-		prompt := string(c.Remind(t.Context(), codexEvent(transcript(t, codexReply, codexBang(line, 1), codexPrompt)), "codex"))
-		stop := string(c.Remind(t.Context(), stopEvent(transcript(t, claudeBang(line, "git-sign-pass: refused: x\n"), claudeReply), false), "claude"))
+		prompt := string(c.Remind(testCtx(t), codexEvent(transcript(t, codexReply, codexBang(line, 1), codexPrompt)), "codex"))
+		stop := string(c.Remind(testCtx(t), stopEvent(transcript(t, claudeBang(line, "git-sign-pass: refused: x\n"), claudeReply), false), "claude"))
 		if qs := retros(t, p); len(qs) != 0 || strings.Contains(prompt, "sign-pass") || stop != "" {
 			t.Errorf("filed %+v, printed %q on a Codex prompt and %q on a Claude Code Stop", qs, prompt, stop)
 		}
 	})
 	t.Run("codex without a plan asks the agent", func(t *testing.T) {
 		c := testConfig(t)
-		out := string(c.Remind(t.Context(), codexEvent(transcript(t, codexReply, codexBang("trash /w/a", 1), codexPrompt)), "codex"))
+		out := string(c.Remind(testCtx(t), codexEvent(transcript(t, codexReply, codexBang("trash /w/a", 1), codexPrompt)), "codex"))
 		if !strings.Contains(out, "trash /w/a") || !strings.Contains(out, "retro") {
 			t.Errorf("printed %q, want the failed line and the retro skill", out)
 		}
@@ -184,7 +184,7 @@ func TestHandoffs(t *testing.T) {
 		t.Helper()
 		c := testConfig(t)
 		p = newPlan(t, c, "x")
-		return string(c.Remind(t.Context(), stopEvent(transcript(t, lines...), false), "claude")), p
+		return string(c.Remind(testCtx(t), stopEvent(transcript(t, lines...), false), "claude")), p
 	}
 	t.Run("claude stop after a line with stderr blocks once", func(t *testing.T) {
 		out, p := stop(t, claudePrompt, claudeReply, claudeBang("trash /w/a && git -C /w branch -D x", "error: branch not found\n"), claudeReply, claudeStopHook)
@@ -206,7 +206,7 @@ func TestHandoffs(t *testing.T) {
 	})
 	t.Run("claude stop without a plan", func(t *testing.T) {
 		c := testConfig(t)
-		out := string(c.Remind(t.Context(), stopEvent(transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply), false), "claude"))
+		out := string(c.Remind(testCtx(t), stopEvent(transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply), false), "claude"))
 		if !strings.Contains(out, "agent-plan ask PLAN --kind retro") {
 			t.Errorf("printed %q, want the command with PLAN in its place", out)
 		}
@@ -225,10 +225,10 @@ func TestHandoffs(t *testing.T) {
 		c := testConfig(t)
 		newPlan(t, c, "x")
 		file := transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply)
-		if out := string(c.Remind(t.Context(), stopEvent(file, true), "claude")); out != "" {
+		if out := string(c.Remind(testCtx(t), stopEvent(file, true), "claude")); out != "" {
 			t.Errorf("printed %q", out)
 		}
-		if out := string(c.Remind(t.Context(), stopEvent(file, false), "claude")); !strings.Contains(out, "block") {
+		if out := string(c.Remind(testCtx(t), stopEvent(file, false), "claude")); !strings.Contains(out, "block") {
 			t.Errorf("printed %q without stop_hook_active, want a block", out)
 		}
 	})

@@ -1,12 +1,14 @@
 package plans
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -27,14 +29,15 @@ const (
 
 // reviewedRepo is a repository whose origin is o/r on GitHub, with two
 // commits, and a review record of HEAD~1..HEAD under a state directory of
-// the test's own, holding diagrams. It returns the repository and the
-// range as full SHAs.
-func reviewedRepo(t *testing.T, diagrams ...record.Diagram) (string, string) {
+// the test's own, holding diagrams. It returns the context whose git
+// answers in the repository, the repository, and the range as full SHAs.
+func reviewedRepo(t *testing.T, diagrams ...record.Diagram) (context.Context, string, string) {
 	t.Helper()
-	repo := commitRepo(t)
-	gitIn(t, repo, "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "tip")
-	base := strings.TrimSpace(gitIn(t, repo, "rev-parse", "HEAD~1"))
-	head := strings.TrimSpace(gitIn(t, repo, "rev-parse", "HEAD"))
+	ctx := testCtx(t)
+	repo := repoDir(t)
+	answerIn(ctx, t, repo, reviewedReplies(gittest.Reply{Args: []string{"remote", "get-url", "origin"},
+		Stdout: "https://github.com/o/r.git\n"})...)
+	base, head := baseID, tipID
 	t.Setenv(hostpaths.TestConfigHomeEnv, t.TempDir())
 	t.Setenv(hostpaths.TestStateHomeEnv, t.TempDir())
 	path, err := record.RangeFile(env.Process(), base, head)
@@ -47,7 +50,17 @@ func reviewedRepo(t *testing.T, diagrams ...record.Diagram) (string, string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return repo, base + ".." + head
+	return ctx, repo, base + ".." + head
+}
+
+// reviewedReplies are git's replies in reviewedRepo's repository, at tip
+// on base, with origin its reply to `git remote get-url origin`.
+func reviewedReplies(origin gittest.Reply) []gittest.Reply {
+	return []gittest.Reply{
+		origin,
+		{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: tipID + "\n"},
+		{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD~1^{commit}"}, Stdout: baseID + "\n"},
+	}
 }
 
 func keptDiagram(id, verdict string) record.Diagram {
@@ -60,9 +73,9 @@ func keptDiagram(id, verdict string) record.Diagram {
 // attachment's URL, with a caption.
 func TestVisual(t *testing.T) {
 	t.Run("a kept diagram", func(t *testing.T) {
-		repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
+		ctx, repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
 		p := newPlan(t, testConfig(t), "x")
-		d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1")
+		d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,14 +97,16 @@ func TestVisual(t *testing.T) {
 	})
 
 	t.Run("a kept diagram of a repository with no GitHub origin", func(t *testing.T) {
-		repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
-		gitIn(t, repo, "remote", "set-url", "origin", "https://git.sr.ht/~o/r")
-		d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1")
+		ctx, repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
+		answerIn(ctx, t, repo, reviewedReplies(gittest.Reply{Args: []string{"remote", "get-url", "origin"},
+			Stdout: "https://git.sr.ht/~o/r\n"})...)
+		d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1")
 		if err != nil || d.ID != "D1" || d.Range != span {
 			t.Errorf("read %+v, %v", d, err)
 		}
-		gitIn(t, repo, "remote", "remove", "origin")
-		if d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1"); err != nil || d.ID != "D1" {
+		answerIn(ctx, t, repo, reviewedReplies(gittest.Reply{Args: []string{"remote", "get-url", "origin"},
+			Stderr: "error: No such remote 'origin'\n", Code: 2})...)
+		if d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1"); err != nil || d.ID != "D1" {
 			t.Errorf("with no remote, read %+v, %v", d, err)
 		}
 	})
@@ -99,7 +114,7 @@ func TestVisual(t *testing.T) {
 	// A record kept under OWNER/NAME before records moved to ranges/ is
 	// read where it is.
 	t.Run("a kept diagram under its GitHub name", func(t *testing.T) {
-		repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
+		ctx, repo, span := reviewedRepo(t, keptDiagram("D1", "holds"))
 		kept := filepath.Join(record.Dir(env.Process()), "ranges", span+".org")
 		old := filepath.Join(record.Dir(env.Process()), "o", "r", span+".org")
 		if err := os.MkdirAll(filepath.Dir(old), 0o700); err != nil {
@@ -108,16 +123,16 @@ func TestVisual(t *testing.T) {
 		if err := os.Rename(kept, old); err != nil {
 			t.Fatal(err)
 		}
-		if d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1"); err != nil || d.ID != "D1" {
+		if d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1"); err != nil || d.ID != "D1" {
 			t.Errorf("read %+v, %v", d, err)
 		}
 	})
 
 	t.Run("a corrected diagram, captioned", func(t *testing.T) {
-		repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"), keptDiagram("D2", "corrected"))
+		ctx, repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"), keptDiagram("D2", "corrected"))
 		p := newPlan(t, testConfig(t), "x")
 		for _, id := range []string{"D1", "D2"} {
-			d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", id)
+			d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,10 +148,10 @@ func TestVisual(t *testing.T) {
 	})
 
 	t.Run("refused/an unresolved diagram", func(t *testing.T) {
-		repo, _ := reviewedRepo(t, keptDiagram("D1", "unresolved"))
+		ctx, repo, _ := reviewedRepo(t, keptDiagram("D1", "unresolved"))
 		p := newPlan(t, testConfig(t), "x")
 		before := fileText(t, p.file(""))
-		d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1")
+		d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1")
 		if err != nil || d.Verdict != "unresolved" {
 			t.Fatalf("read %+v, %v", d, err)
 		}
@@ -151,23 +166,23 @@ func TestVisual(t *testing.T) {
 	})
 
 	t.Run("refused/a diagram the review does not hold", func(t *testing.T) {
-		repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
-		_, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D7")
+		ctx, repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
+		_, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D7")
 		isRefusal(t, "an unknown diagram", err)
 	})
 
 	t.Run("refused/a range never reviewed", func(t *testing.T) {
-		repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
-		_, err := ReadDiagram(t.Context(), repo, "HEAD..HEAD", "D1")
+		ctx, repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
+		_, err := ReadDiagram(ctx, repo, "HEAD..HEAD", "D1")
 		isRefusal(t, "a range never reviewed", err)
 	})
 
 	// The same diagram of the same range again changes nothing, and logs
 	// nothing.
 	t.Run("again changes nothing", func(t *testing.T) {
-		repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
+		ctx, repo, _ := reviewedRepo(t, keptDiagram("D1", "holds"))
 		p := newPlan(t, testConfig(t), "x")
-		d, err := ReadDiagram(t.Context(), repo, "HEAD~1..HEAD", "D1")
+		d, err := ReadDiagram(ctx, repo, "HEAD~1..HEAD", "D1")
 		if err != nil {
 			t.Fatal(err)
 		}
