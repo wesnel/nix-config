@@ -103,7 +103,9 @@ A review loop over a stack, which the operator starts with
   the guard never matches. Have the sub-agent try one edit in its worktree,
   report the ID its refusal names ("Sub-agent ID owns no worktree"), and wait
   for your word; pass that ID to `--agent`, then tell the sub-agent with
-  `followup_task` that it owns the worktree and goes on.
+  `followup_task` that it owns the worktree and goes on. An edit that goes
+  through means the guard hook is not running (Codex skips hooks until they
+  are trusted): there is no owner to set, so say so in the hand-back.
 
 ## Agent types
 
@@ -141,8 +143,8 @@ asks for either.
 
 In Codex, `builder` is a role in `~/.codex/agents`, built from the same
 definition. Start it with `spawn_agent`, its `agent_type` set to the role
-where the session has it (`builder` above says what to do where it does
-not), since Codex picks a role only when told, and `fork_turns: "none"`, so the
+(a session that lacks the role: see `builder` above), since Codex picks a
+role only when told, and `fork_turns: "none"`, so the
 task is all it is given; the rules file then names the working agreements
 to read (`~/.codex/AGENTS.md`). Codex's own `explorer` role takes
 `Explore`'s lookups. A Codex agent runs in its parent's sandbox whatever
