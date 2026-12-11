@@ -90,7 +90,8 @@ TYPEs (--reviewer, repeated):
             (stored state, flags, output others parse, config keys and
             options, what another host or branch reads).
             Its prompt adds the open branches that change the same files,
-            and the ## Reverting section of the pull request description,
+            and the ## Rollout and reverting section of the pull request
+            description,
             the file --description names or a pull request's own, without
             which it does not run. Its reply must name every category of its
             checklist as checked.
@@ -220,8 +221,8 @@ upgrade prompt, whose reply delegate never sees, lists those pins
 instead, for the reviewer to report as such findings itself.
 
 Known secret shapes are taken out of the goal, the items, the earlier
-findings, red-check's output, the threat notes, the Reverting section and
-the upstream text before a reviewer sees them. For a pull request the
+findings, red-check's output, the threat notes, the Rollout and reverting
+section and the upstream text before a reviewer sees them. For a pull request the
 earlier findings include those of its newest review at another head.
 
   --reviewer TYPE   a type to run, as above; repeat for more
@@ -233,9 +234,9 @@ earlier findings include those of its newest review at another head.
   --items FILE      the items the change answers, and how each was settled
   --red-check FILE  git red-check BASE..TIP's JSON
   --description FILE
-                    the pull request description, whose ## Reverting section
-                    the compat review checks; for a pull request, its own
-                    unless this names another
+                    the pull request description, whose ## Rollout and
+                    reverting section the compat review checks; for a pull
+                    request, its own unless this names another
   --model M         the Codex model (default: Codex's own)
   --timeout S       seconds before a reviewer is stopped (default 1800)
   --print-prompt    print the selected type's prompt for a sub-agent the
@@ -254,7 +255,8 @@ and why, the routes, and the record's counts. Exit status:
   4  a type could not run: Codex is not installed or signed in, its
      sandbox cannot start; its provider is held; claude or agent-tools'
      delegate config is missing; a compat
-     review the scan routed has no description with a Reverting section;
+     review the scan routed has no description with a Rollout and
+     reverting section;
      an upgrade review cannot read the change's pins; or a reply did not
      fit twice
   5  the record fails its structure check
@@ -508,7 +510,7 @@ func reviewInputs(ctx context.Context, s *source, r *span, opts reviewOptions, s
 		}
 	}
 	if slices.Contains(opts.reviewers, "compat") {
-		if _, err := base.reverting(); err != nil {
+		if _, err := base.rollout(); err != nil {
 			return base, "", nil, err
 		}
 	}
@@ -648,8 +650,8 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 		}
 		in.focused += notesSection(notes)
 	}
-	if fc.reverting {
-		section, err := in.reverting()
+	if fc.rollout {
+		section, err := in.rollout()
 		if err != nil {
 			return in, err
 		}
@@ -676,7 +678,7 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 // of a range the description.
 func typeFlags(s *source, t, goal string) string {
 	flags := goal
-	if s.number == 0 && focuses[reviewerTypes[t].focus].reverting {
+	if s.number == 0 && focuses[reviewerTypes[t].focus].rollout {
 		flags += "--description FILE "
 	}
 	return flags
@@ -734,15 +736,15 @@ func planGoal(e env.Env, plan, part string) (string, error) {
 	return p.Goal(part)
 }
 
-// reverting is the compat prompt's section of in's pull request
+// rollout is the compat prompt's section of in's pull request
 // description, or a refusal where there is none to check.
-func (in inputs) reverting() (string, error) {
+func (in inputs) rollout() (string, error) {
 	if in.descriptionFrom == "" {
 		return "", refusal.New("a compat review checks the pull request description's `## %s` section; write the "+
 			"description to a file under the working directory as the pull-requests skill says and pass "+
-			"`--description FILE`", Reverting)
+			"`--description FILE`", Rollout)
 	}
-	return revertingSection(in.description, in.descriptionFrom)
+	return rolloutSection(in.description, in.descriptionFrom)
 }
 
 // runnable says why type ty's reviewer cannot run here, in ctx's Env, or

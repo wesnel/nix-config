@@ -21,8 +21,14 @@ state came about.
   duplicate what is already written at the point of use. A central document should
   hold only what has no such home.
 - **Keep contracts true.** A change that makes a doc comment, an option
-  description, a skill or a README untrue corrects it in the same commit. A
-  stale contract misleads more than a missing one.
+  description, a skill, a README, or a spec or design doc that the
+  repository's agent config (its AGENTS.md or CLAUDE.md) declares untrue
+  corrects it in the same commit as the code. A stale contract misleads
+  more than a missing one. That commit's body holds the one copy of the
+  why: the pull request's `## Weak spots, assumptions and decisions`
+  summarizes it in an item naming the commit by short SHA, and a comment
+  on the ticket says what changed in one line and links the pull request,
+  posted only once the operator approves its draft.
 - **Check each claim before committing it.** For every command, flag, alias,
   path, default or behaviour the prose you write states, find the code,
   manifest or build file that shows it, or run it. Check the rest of the

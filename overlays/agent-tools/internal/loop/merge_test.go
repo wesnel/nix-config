@@ -147,6 +147,18 @@ func TestMerge(t *testing.T) {
 		"someone else's top":      func(*fakeStacks) (string, string) { return "6", "" },
 		"a default branch":        func(*fakeStacks) (string, string) { return "main", "" },
 		"an unknown merge method": func(*fakeStacks) (string, string) { return "3", "fast-forward" },
+		"a fixup below": func(f *fakeStacks) (string, string) {
+			f.prs[2].commits = []string{"Add b", "fixup! Add b"}
+			return "3", ""
+		},
+		"an amend! on the top": func(f *fakeStacks) (string, string) {
+			f.prs[3].commits = []string{"amend! Add c"}
+			return "3", ""
+		},
+		"a squash! past GitHub's first page": func(f *fakeStacks) (string, string) {
+			f.prs[5].commits = []string{"Add e", "Add more e", "squash! Add e"}
+			return "5", ""
+		},
 		"someone else's PR below": func(f *fakeStacks) (string, string) {
 			f.prs[9] = &fakeStackPR{head: "y", base: "x", author: "me", state: "OPEN"}
 			f.stacks[11] = []int{6, 9}
@@ -165,6 +177,19 @@ func TestMerge(t *testing.T) {
 			}
 		})
 	}
+
+	// The squash must expect each branch at its approved head, which only
+	// publication-status's command does; a bare pass would skip that.
+	t.Run("refused/a fold names publication-status for the squash", func(t *testing.T) {
+		t.Parallel()
+		f, _ := mergeRepo(t, "y\n")
+		f.prs[2].commits = []string{"Add b", "fixup! Add b"}
+		_, err := Merge(f.ctx, "3", "")
+		if err == nil || !strings.Contains(err.Error(), "#2") || !strings.Contains(err.Error(), "fixup! Add b") ||
+			!strings.Contains(err.Error(), "`agent-pr publication-status TOP`") || strings.Contains(err.Error(), "git sign-pass") {
+			t.Errorf("a fixup below: %v", err)
+		}
+	})
 
 	// Without a terminal, the line handed over keeps the method and runs
 	// alike pasted in fish, zsh and bash: a number without its #, and a

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/git"
@@ -102,6 +103,11 @@ func FormatNext(steps []NextStep) string {
 // GitHub lacks is opened unsigned.
 // Policy refusals become the branch's Blocked step rather than an error.
 func Next(ctx context.Context, branches []string) ([]NextStep, error) {
+	return nextSteps(ctx, branches, readApprovals)
+}
+
+// nextSteps is Next, reading pull requests' approvals with read.
+func nextSteps(ctx context.Context, branches []string, read approvalsReader) ([]NextStep, error) {
 	repo, err := repository(ctx)
 	if err != nil {
 		return nil, err
@@ -113,9 +119,11 @@ func Next(ctx context.Context, branches []string) ([]NextStep, error) {
 		}
 		branches = []string{b}
 	}
+	run := &stackReads{read: read, approved: map[int]prApproval{}, prs: map[string]int{}}
 	var steps []NextStep
 	for _, b := range branches {
-		step, err := next(ctx, repo, b)
+		run.row = len(steps)
+		step, err := next(ctx, repo, run, b)
 		var r Refusal
 		if errors.As(err, &r) {
 			step, err = Blocked{Kind: "blocked", Branch: b, Why: r.Error()}, nil
@@ -125,11 +133,18 @@ func Next(ctx context.Context, branches []string) ([]NextStep, error) {
 		}
 		steps = append(steps, step)
 	}
+	// A later row may have read, for a stack member, another pull request
+	// than the one whose approval an earlier row's squash counted.
+	for _, s := range run.squashes {
+		if waiting := run.waiting(s.order); len(waiting) > 0 {
+			steps[s.row] = awaitingApproval(s.branch, s.pr, waiting)
+		}
+	}
 	return steps, nil
 }
 
 // next is branch's step, or the refusal that blocks it.
-func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
+func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (NextStep, error) {
 	tip, err := git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/heads/"+branch)
 	if err != nil {
 		return nil, refuse("no local branch %s; name a branch that `git branch --list` shows", branch)
@@ -143,7 +158,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		return nil, err
 	}
 	empty := n == "0"
-	start, _, err := signpass.RangeStart(ctx, base, tip)
+	start, folds, err := signpass.RangeStart(ctx, base, tip, false)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +178,7 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 		}
 		pr = p.Number
 	}
+	run.prs[branch] = pr
 	if empty && (onGitHub == "" || onGitHub == tip) {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
@@ -186,11 +202,242 @@ func next(ctx context.Context, repo *Repo, branch string) (NextStep, error) {
 	switch {
 	case unsigned:
 		return ToSign{Kind: "sign", Branch: branch, Why: "it has commits to sign", Command: pass, Notify: notify, PR: pr}, nil
+	case onGitHub == tip && folds:
+		return nextSquash(ctx, repo, run, branch, pr, dest, top)
 	case onGitHub == tip:
 		return Done{Kind: "complete", Branch: branch, Why: fmt.Sprintf("GitHub has its signed tip, in #%d", pr), PR: pr}, nil
 	default:
 		return ToPush{Kind: "push", Branch: branch, Why: "GitHub is behind its signed tip", Command: pass, Notify: notify, PR: pr}, nil
 	}
+}
+
+// nextSquash is the step of branch, signed and on GitHub at its tip in pull
+// request pr, while it holds fixup!, amend! or squash! commits, which review
+// reads as chunks: complete until every pull request of its stack is
+// approved at its head, and then the operator's git sign-pass --squash,
+// which folds them for the whole stack at once, top branches named, run in
+// the worktree top. It hands over no squash when the listing of open pull
+// requests is cut short, since an unlisted one could be a branch above
+// those listed, which a squash naming the listed tops would strand. The
+// command expects each branch of the stack at the head its approval is of
+// (git sign-pass --expect), which the pass checks against the local branch
+// before it touches the key, so a branch that moves after its approval is
+// read, during this run or after it, is not squashed. The approvals are
+// read once a run, so each counts only for the pull request its branch's
+// own step reads, which nextSteps checks again once the steps after this
+// one have read theirs.
+func nextSquash(ctx context.Context, repo *Repo, run *stackReads, branch string, pr int, dest signpass.Destination, top string) (NextStep, error) {
+	prs, err := run.openPRs(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := checkBranch(repo, prs.byHead, branch); err != nil {
+		return nil, err
+	}
+	if prs.count > len(prs.byHead) {
+		return nil, refuse("GitHub lists %d of %d open pull requests by %s, so the stack of #%d may hold more; "+
+			"its fixups stay until the squash can see the whole stack", len(prs.byHead), prs.count, repo.Viewer, pr)
+	}
+	order := stackOrder(prs.byHead, branch)
+	numbers := make([]int, len(order))
+	for i, b := range order {
+		numbers[i] = prs.byHead[b].Number
+	}
+	if err := run.approvals(ctx, repo, numbers); err != nil {
+		return nil, err
+	}
+	if waiting := run.waiting(order); len(waiting) > 0 {
+		return awaitingApproval(branch, pr, waiting), nil
+	}
+	var tops []string
+	for _, b := range order {
+		if !slices.ContainsFunc(order, func(c string) bool { return prs.byHead[c].BaseRefName == b }) {
+			tops = append(tops, b)
+		}
+	}
+	if dest.Flag != "--push" {
+		return nil, refuse("%s has no upstream of its own name, which `git sign-pass --squash` pushes to; run "+
+			"`git branch --set-upstream-to=%s/%s %s`, then run `agent-pr publication-status` again",
+			branch, shellQuote(dest.Remote), shellQuote(branch), shellQuote(branch))
+	}
+	quoted := make([]string, len(tops))
+	notify := "agent-plan sign-id"
+	for i, b := range tops {
+		quoted[i] = shellQuote(b)
+		notify += " --branch " + quoted[i]
+	}
+	var expect strings.Builder
+	for i, b := range order {
+		expect.WriteString(" --expect " + shellQuote(b+"="+run.approved[numbers[i]].Head))
+	}
+	run.squashes = append(run.squashes, squashRow{row: run.row, branch: branch, pr: pr, order: order})
+	return ToSign{Kind: "sign", Branch: branch, PR: pr, Notify: notify,
+		Why: "every pull request of its stack is approved at its head, so its fixups are folded",
+		Command: fmt.Sprintf("git sign-pass -C %s --push --squash%s --notify ID %s", shellQuote(top), expect.String(),
+			strings.Join(quoted, " "))}, nil
+}
+
+// prApproval is what GitHub says of a pull request's approval: its head
+// commit, its review decision ("" where its base requires no review), its
+// state (OPEN, CLOSED or MERGED), and the commits that the latest reviews
+// approving it, one per user with write access, are of.
+type prApproval struct {
+	Head, Decision, State string
+	Approved              []string
+}
+
+// atHead is whether the pull request is approved at its current head: it is
+// open, its review decision, if its base requires review, is APPROVED, and
+// the latest review of someone with write access is an approval of the head
+// commit. A closed one's approval counts for no pull request, since an open
+// one that replaced it at the same head was not reviewed.
+func (a prApproval) atHead() bool {
+	if a.Head == "" || a.State != "OPEN" || a.Decision != "" && a.Decision != "APPROVED" {
+		return false
+	}
+	return slices.Contains(a.Approved, a.Head)
+}
+
+// approvalsReader reads the approvals of the pull requests numbered in
+// repo, by number; one missing from GitHub is missing from the map.
+type approvalsReader func(ctx context.Context, repo *Repo, numbers []int) (map[int]prApproval, error)
+
+// readApprovals is the approvalsReader that asks GitHub, in one query
+// whatever the count. A pull request with more writers' reviews than one
+// page holds gets no approved commits, since a review left unread could
+// request changes.
+func readApprovals(ctx context.Context, repo *Repo, numbers []int) (map[int]prApproval, error) {
+	owner, name, _ := strings.Cut(repo.Slug, "/")
+	var fields strings.Builder
+	for _, n := range numbers {
+		fmt.Fprintf(&fields, `pr%d: pullRequest(number: %d) { headRefOid state reviewDecision
+			latestOpinionatedReviews(first: 100, writersOnly: true) { nodes { state commit { oid } } pageInfo { hasNextPage } } }
+		`, n, n)
+	}
+	var data struct {
+		Repository map[string]*struct {
+			HeadRefOid, State, ReviewDecision string
+			LatestOpinionatedReviews          struct {
+				Nodes []struct {
+					State  string
+					Commit *struct{ Oid string }
+				}
+				PageInfo struct{ HasNextPage bool }
+			}
+		}
+	}
+	err := graphQL(ctx, `query($owner: String!, $name: String!) {
+		repository(owner: $owner, name: $name) { `+fields.String()+` }
+	}`, map[string]any{"owner": owner, "name": name}, &data)
+	if err != nil {
+		return nil, err
+	}
+	got := map[int]prApproval{}
+	for _, n := range numbers {
+		p := data.Repository[fmt.Sprintf("pr%d", n)]
+		if p == nil {
+			continue
+		}
+		a := prApproval{Head: p.HeadRefOid, Decision: p.ReviewDecision, State: p.State}
+		if p.LatestOpinionatedReviews.PageInfo.HasNextPage {
+			got[n] = a
+			continue
+		}
+		for _, r := range p.LatestOpinionatedReviews.Nodes {
+			if r.State == "APPROVED" && r.Commit != nil {
+				a.Approved = append(a.Approved, r.Commit.Oid)
+			}
+		}
+		got[n] = a
+	}
+	return got, nil
+}
+
+// awaitingApproval is branch's step, in pull request pr, while the pull
+// requests waiting of its stack are not approved at their heads.
+func awaitingApproval(branch string, pr int, waiting []string) Done {
+	return Done{Kind: "complete", Branch: branch, PR: pr, Why: fmt.Sprintf("GitHub has its signed tip, in #%d, "+
+		"whose fixups stay until %s is approved at its head", pr, strings.Join(waiting, " and "))}
+}
+
+// stackReads is what one run of Next reads of GitHub for its squashes,
+// each once however many branches it names: the viewer's open pull
+// requests, and each pull request's approval, read with read. It keeps
+// the number of the pull request each branch's step read for it (0 for
+// none), and each squash handed over, by its row, the index of its step, so
+// that a squash whose stack a later step finds in another pull request is
+// withdrawn.
+type stackReads struct {
+	read     approvalsReader
+	listed   *prListing
+	approved map[int]prApproval
+	prs      map[string]int
+	row      int
+	squashes []squashRow
+}
+
+// squashRow is the squash handed over at step row, for branch in pull
+// request pr, of the stack order.
+type squashRow struct {
+	row    int
+	branch string
+	pr     int
+	order  []string
+}
+
+// waiting is each pull request of the stack order, by its number, not
+// approved at the head read with its approval. A branch whose step read
+// another pull request than the listing, or none, waits on that one, whose
+// approval was not read.
+func (s *stackReads) waiting(order []string) []string {
+	var waiting []string
+	for _, b := range order {
+		n := s.listed.byHead[b].Number
+		if viewed, stepped := s.prs[b]; stepped && viewed != n {
+			if viewed == 0 {
+				waiting = append(waiting, "a pull request of "+b)
+			} else {
+				waiting = append(waiting, fmt.Sprintf("#%d", viewed))
+			}
+			continue
+		}
+		if !s.approved[n].atHead() {
+			waiting = append(waiting, fmt.Sprintf("#%d", n))
+		}
+	}
+	return waiting
+}
+
+func (s *stackReads) openPRs(ctx context.Context, repo *Repo) (*prListing, error) {
+	if s.listed == nil {
+		listed, err := listOpenPRs(ctx, repo)
+		if err != nil {
+			return nil, err
+		}
+		s.listed = listed
+	}
+	return s.listed, nil
+}
+
+// approvals reads the approval of each of numbers not read already, in one
+// call of s.read.
+func (s *stackReads) approvals(ctx context.Context, repo *Repo, numbers []int) error {
+	var unread []int
+	for _, n := range numbers {
+		if _, ok := s.approved[n]; !ok {
+			unread = append(unread, n)
+		}
+	}
+	if len(unread) > 0 {
+		got, err := s.read(ctx, repo, unread)
+		if err != nil {
+			return err
+		}
+		for _, n := range unread {
+			s.approved[n] = got[n]
+		}
+	}
+	return nil
 }
 
 func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpass.Destination, error) {

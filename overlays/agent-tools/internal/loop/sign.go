@@ -12,8 +12,9 @@ import (
 // `agent-pr stack` chains it, unsigned in a throwaway worktree and checks
 // that every branch would end with exactly its own commits, those that are
 // no fixup, and exactly the files it has now, so a conflict, a stray commit
-// or a fixup in the wrong branch shows up before the operator's
-// `git sign-pass --push`. It changes no branch.
+// or a fixup in the wrong branch shows up long before the operator's
+// `git sign-pass --push --squash` folds them once the stack is approved. It
+// changes no branch.
 func SignCheck(ctx context.Context) (any, error) {
 	repo, err := repository(ctx)
 	if err != nil {

@@ -1,6 +1,9 @@
 package loop
 
 import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -8,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +23,7 @@ import (
 // nextStep is the one step Next gives for branch in f's checkout.
 func nextStep(t *testing.T, f *fakeOpen, branch string) NextStep {
 	t.Helper()
-	steps, err := Next(f.ctx(t), []string{branch})
+	steps, err := nextSteps(f.ctx(t), []string{branch}, f.approvals)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,6 +336,403 @@ func TestNext(t *testing.T) {
 			t.Errorf("JSON: %s", data)
 		}
 	})
+}
+
+// madeCommit is a commit a chunked test lays out beyond pushedHistory's:
+// empty, by T <t@e>, authored and committed at 2026-01-01T00:00:00Z, on
+// parent, with message, signed with signedFeatRaw's signature lines. Its ID
+// is its object's, which operatorkey checks; its signature is not, since
+// what git says of it, operatorSigned, is chunkHistory's answer.
+type madeCommit struct{ id, parent, message string }
+
+// operatorSignature is signedFeatRaw's signature lines.
+const operatorSignature = " U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgiXjiHwMEL2aFF93kCFRMDTyUCN\n 0Ji3wN1PTe8qoce/UAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5\n AAAAQLG7YEgJNOSQ1uFhT248uMhsMRNezeNlcXZo0oGcwRow9LpxYeCRh7rBjAq/fU7YQ4\n XFK1KWOAmRi0ptfPYdZw0=\n"
+
+// signedOn is the madeCommit on parent with message.
+func signedOn(parent, message string) madeCommit {
+	raw := rawCommit(parent, "T <t@e>", operatorSignature, message)
+	sum := sha1.Sum([]byte(fmt.Sprintf("commit %d\x00%s", len(raw), raw))) //nolint:gosec // git's object ID
+	return madeCommit{id: hex.EncodeToString(sum[:]), parent: parent, message: message}
+}
+
+// The chunked tests' commits, a stack on signedFeatID: feat's chunk, then
+// upper's "Add upper" and its chunk, then top's; and plain's "Add plain",
+// with no chunk, on startID.
+var (
+	featChunk  = signedOn(signedFeatID, "fixup! Add feat\n\nThe chunk that adds feat's tests.")
+	upperAdd   = signedOn(featChunk.id, "Add upper")
+	upperChunk = signedOn(upperAdd.id, "fixup! Add upper\n\nThe chunk that tests upper.")
+	topAdd     = signedOn(upperChunk.id, "Add top")
+	topChunk   = signedOn(topAdd.id, "fixup! Add top\n\nThe chunk that tests top.")
+	plainAdd   = signedOn(startID, "Add plain")
+)
+
+// chunkHistory is what git says of the chunked tests' commits to the
+// commands pushedHistory answers of its own, in the same forms: each
+// commit's object and signature, and the commits past startID up to it.
+var chunkHistory = func() []gittest.Reply {
+	made := []madeCommit{featChunk, upperAdd, upperChunk, topAdd, topChunk, plainAdd}
+	parents := map[string]string{signedFeatID: startID}
+	subjects := map[string]string{signedFeatID: "Add feat"}
+	for _, c := range made {
+		parents[c.id] = c.parent
+		subjects[c.id], _, _ = strings.Cut(c.message, "\n")
+	}
+	var replies []gittest.Reply
+	for _, c := range made {
+		var past []string // newest first
+		for id := c.id; id != startID; id = parents[id] {
+			past = append(past, id)
+		}
+		var newest, oldest strings.Builder
+		for i := range past {
+			newest.WriteString(past[i] + "\n")
+			old := past[len(past)-1-i]
+			oldest.WriteString(old + "\x00" + subjects[old] + "\n")
+		}
+		replies = append(replies,
+			gittest.Reply{Args: []string{"cat-file", "commit", c.id}, Stdout: rawCommit(c.parent, "T <t@e>", operatorSignature, c.message)},
+			gittest.Reply{Args: []string{"log", "-1", "--format=%G?%x00%GF%x00%GP", c.id}, Stdout: operatorSigned},
+			gittest.Reply{Args: []string{"rev-list", "--count", startID + ".." + c.id}, Stdout: fmt.Sprintf("%d\n", len(past))},
+			gittest.Reply{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + c.id}, Stdout: oldest.String()},
+			gittest.Reply{Args: []string{"rev-list", startID + ".." + c.id}, Stdout: newest.String()},
+			gittest.Reply{Args: []string{"rev-list", c.id, "--not", startID}, Stdout: newest.String()})
+		for _, ancestor := range past[1:] {
+			replies = append(replies, gittest.Reply{Args: []string{"merge-base", "--is-ancestor", ancestor, c.id}})
+		}
+	}
+	for _, b := range []string{"upper", "top", "plain"} {
+		replies = append(replies, gittest.Reply{Args: []string{"merge-base", "refs/heads/" + b, "refs/remotes/origin/main"}, Stdout: startID + "\n"})
+	}
+	// feat's commits, as Open lists them.
+	opened := []string{featChunk.id, "--not", startID, "--exclude=origin/feat", "--remotes=origin/*"}
+	return append(replies,
+		gittest.Reply{Args: append([]string{"rev-list", "--count"}, opened...), Stdout: "2\n"},
+		gittest.Reply{Args: append([]string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01"}, opened...),
+			Stdout: "Add feat\n\x00T <t@e>\x01\n" + featChunk.message + "\n\x00T <t@e>\x01\n"})
+}()
+
+// chunked is pushedOperatorBranch with featChunk, a signed chunk "fixup!
+// Add feat", on feat, which GitHub has at that tip in pull request #7.
+func chunked(t *testing.T) *fakeOpen {
+	t.Helper()
+	f := pushedOperatorBranch(t)
+	f.repo.reply(chunkHistory...)
+	f.repo.ref("refs/heads/feat", featChunk.id)
+	published(f, "feat")
+	f.prs["feat"] = 7
+	f.reviews = map[string]approval{}
+	return f
+}
+
+// stacked checks out branch at c, as `git switch -c BRANCH` and committing
+// there leave it, and publishes it, with pull request n based on base.
+func stacked(f *fakeOpen, branch string, c madeCommit, n int, base string) {
+	f.repo.switchTo(branch, c.id)
+	published(f, branch)
+	if f.bases == nil {
+		f.bases = map[string]string{}
+	}
+	f.prs[branch], f.bases[branch] = n, base
+}
+
+// TestNextSquash keeps a signed branch's chunks, its fixup!, amend! and
+// squash! commits, until every pull request of its stack is approved at its
+// head, and then hands over the squash for the whole stack.
+func TestNextSquash(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		review approval
+	}{
+		{"unapproved: complete, awaiting approval", approval{decision: "REVIEW_REQUIRED"}},
+		{"approved at an older head: complete", approval{decision: "APPROVED", approvedAt: signedFeatID}},
+		{"approved at its head but still short of approvals: complete", approval{decision: "REVIEW_REQUIRED", approvedAt: featChunk.id}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := chunked(t)
+			f.reviews["feat"] = c.review
+			step, ok := nextStep(t, f, "feat").(Done)
+			if !ok || step.PR != 7 || !strings.Contains(step.Why, "until #7 is approved at its head") {
+				t.Errorf("feat: %#v", nextStep(t, f, "feat"))
+			}
+		})
+	}
+	for _, decision := range []string{"APPROVED", ""} {
+		t.Run("approved at its head: the squash/decision "+decision, func(t *testing.T) {
+			t.Parallel()
+			f := chunked(t)
+			f.reviews["feat"] = approval{decision: decision, approvedAt: f.heads["feat"]}
+			step, ok := nextStep(t, f, "feat").(ToSign)
+			if !ok || step.Command != signPass(f.repo)+" --push --squash --expect feat="+f.heads["feat"]+" --notify ID feat" ||
+				step.Notify != "agent-plan sign-id --branch feat" || step.PR != 7 {
+				t.Errorf("feat: %#v", nextStep(t, f, "feat"))
+			}
+		})
+	}
+	t.Run("a stack is squashed whole, once each pull request is approved at its head", func(t *testing.T) {
+		t.Parallel()
+		f := chunked(t)
+		stacked(f, "upper", upperAdd, 8, "feat")
+		f.reviews["feat"] = approval{decision: "APPROVED", approvedAt: f.heads["feat"]}
+		f.reviews["upper"] = approval{decision: "REVIEW_REQUIRED"}
+		if step, ok := nextStep(t, f, "feat").(Done); !ok || !strings.Contains(step.Why, "until #8 is approved at its head") {
+			t.Errorf("upper unapproved: %#v", nextStep(t, f, "feat"))
+		}
+		f.reviews["upper"] = approval{decision: "APPROVED", approvedAt: f.heads["upper"]}
+		step, ok := nextStep(t, f, "feat").(ToSign)
+		want := signPass(f.repo) + " --push --squash --expect feat=" + f.heads["feat"] + " --expect upper=" + f.heads["upper"] + " --notify ID upper"
+		if !ok || step.Command != want || step.Notify != "agent-plan sign-id --branch upper" {
+			t.Errorf("both approved: %#v", nextStep(t, f, "feat"))
+		}
+	})
+	// The stack's approvals are read once a run, at feat's step; upper's
+	// approval read there is of a head GitHub and the checkout have left by
+	// upper's own step, so each row's squash expects upper at the head
+	// approved, which git sign-pass refuses to squash from anywhere else.
+	t.Run("a head moved since the stack's approvals were read: the squash expects the approved head", func(t *testing.T) {
+		t.Parallel()
+		f := chunked(t)
+		stacked(f, "upper", upperAdd, 8, "feat")
+		approved := f.heads["upper"]
+		f.reviews["feat"] = approval{decision: "APPROVED", approvedAt: f.heads["feat"]}
+		f.reviews["upper"] = approval{decision: "APPROVED", approvedAt: approved}
+		moving := func(ctx context.Context, repo *Repo, numbers []int) (map[int]prApproval, error) {
+			got, err := f.approvals(ctx, repo, numbers)
+			f.repo.ref("refs/heads/upper", upperChunk.id)
+			published(f, "upper")
+			return got, err
+		}
+		steps, err := nextSteps(f.ctx(t), []string{"feat", "upper"}, moving)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tip := f.repo.at("refs/heads/upper"); tip == approved {
+			t.Fatalf("upper did not move past its approved head %s", approved)
+		}
+		for i, b := range []string{"feat", "upper"} {
+			if step, ok := steps[i].(ToSign); !ok || !strings.Contains(step.Command, " --expect upper="+approved+" ") {
+				t.Errorf("%s, with upper moved past its approval: %#v, want the squash expecting upper at %s", b, steps[i], approved)
+			}
+		}
+	})
+	// The open pull requests are listed once a run, at feat's step, where
+	// upper's is #8, approved at its head; #8 is then closed and #9 opened
+	// for upper at the same head, unapproved, which upper's own step reads,
+	// so neither row counts #8's approval for #9.
+	t.Run("a pull request replaced at the same head: no squash", func(t *testing.T) {
+		t.Parallel()
+		f := chunked(t)
+		stacked(f, "upper", upperChunk, 8, "feat")
+		f.reviews["feat"] = approval{decision: "APPROVED", approvedAt: f.heads["feat"]}
+		f.reviews["upper"] = approval{decision: "APPROVED", approvedAt: f.heads["upper"]}
+		replacing := func(ctx context.Context, repo *Repo, numbers []int) (map[int]prApproval, error) {
+			got, err := f.approvals(ctx, repo, numbers)
+			f.prs["upper"], f.reviews["upper"] = 9, approval{decision: "REVIEW_REQUIRED"}
+			return got, err
+		}
+		steps, err := nextSteps(f.ctx(t), []string{"feat", "upper"}, replacing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, b := range []string{"feat", "upper"} {
+			if step, ok := steps[i].(Done); !ok || !strings.Contains(step.Why, "until #9 is approved at its head") {
+				t.Errorf("%s, with upper's #8 replaced by #9: %#v", b, steps[i])
+			}
+		}
+	})
+	// The same replacement with only feat named: no step of upper's reads
+	// #9, and GitHub still gives closed #8's approval of the head, which
+	// counts for no open pull request.
+	t.Run("a pull request closed after the listing, at its approved head: no squash", func(t *testing.T) {
+		t.Parallel()
+		f := chunked(t)
+		stacked(f, "upper", upperAdd, 8, "feat")
+		f.reviews["feat"] = approval{decision: "APPROVED", approvedAt: f.heads["feat"]}
+		f.reviews["upper"] = approval{decision: "APPROVED", approvedAt: f.heads["upper"]}
+		replacing := func(ctx context.Context, repo *Repo, numbers []int) (map[int]prApproval, error) {
+			f.reviews["upper"] = approval{decision: "APPROVED", approvedAt: f.heads["upper"], state: "CLOSED"}
+			got, err := f.approvals(ctx, repo, numbers)
+			f.prs["upper"], f.reviews["upper"] = 9, approval{decision: "REVIEW_REQUIRED"}
+			return got, err
+		}
+		steps, err := nextSteps(f.ctx(t), []string{"feat"}, replacing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if step, ok := steps[0].(Done); !ok || !strings.Contains(step.Why, "until #8 is approved at its head") {
+			t.Errorf("feat, with upper's approved #8 closed: %#v, want no squash", steps[0])
+		}
+	})
+	// A pull request past the search's one page could be a branch above
+	// the ones listed, which a squash naming the listed tops would strand.
+	t.Run("an open pull request listing cut short: no squash", func(t *testing.T) {
+		t.Parallel()
+		f := chunked(t)
+		f.reviews["feat"] = approval{decision: "APPROVED", approvedAt: f.heads["feat"]}
+		f.unlisted = 1
+		if step, ok := nextStep(t, f, "feat").(Blocked); !ok || !strings.Contains(step.Why, "lists 1 of 2 open pull requests") {
+			t.Errorf("a cut-short listing: %#v", nextStep(t, f, "feat"))
+		}
+	})
+}
+
+// reviewsGitHub is GitHub answering readApprovals' query: under each alias
+// the query names, and only those, the pull request its pullRequest(number:)
+// argument names, numbered N, has head hN, review decision "", and as its
+// latest reviews an outsider's approval of hN, which GitHub leaves out when
+// asked for writers only, then a writer's approval of hN when writer is set,
+// with more reviews on a further page when more is set, which the query sees
+// only by asking for pageInfo, and state CLOSED when closed is set, else
+// OPEN, which the query sees only by asking for the pull request's state.
+type reviewsGitHub struct {
+	writer  bool
+	more    bool
+	closed  bool
+	queries int
+}
+
+var (
+	prAlias = regexp.MustCompile(`(pr\d+): pullRequest\(number: (\d+)\) \{([^{]*)`)
+	prState = regexp.MustCompile(`\bstate\b`)
+)
+
+func (g *reviewsGitHub) graphQL(_ context.Context, query string, _ map[string]any, out any) error {
+	g.queries++
+	repository := map[string]any{}
+	for _, m := range prAlias.FindAllStringSubmatch(query, -1) {
+		pr := map[string]any{"headRefOid": "h" + m[2], "reviewDecision": ""}
+		if prState.MatchString(m[3]) {
+			pr["state"] = map[bool]string{false: "OPEN", true: "CLOSED"}[g.closed]
+		}
+		approvalOfHead := map[string]any{"state": "APPROVED", "commit": map[string]any{"oid": "h" + m[2]}}
+		nodes := []any{}
+		if !strings.Contains(query, "writersOnly: true") {
+			nodes = append(nodes, approvalOfHead)
+		}
+		if g.writer {
+			nodes = append(nodes, approvalOfHead)
+		}
+		reviews := map[string]any{"nodes": nodes}
+		if strings.Contains(query, "pageInfo { hasNextPage }") {
+			reviews["pageInfo"] = map[string]any{"hasNextPage": g.more}
+		}
+		pr["latestOpinionatedReviews"] = reviews
+		repository[m[1]] = pr
+	}
+	encoded, _ := json.Marshal(map[string]any{"repository": repository})
+	return json.Unmarshal(encoded, out)
+}
+
+// TestReadApprovals reads the approvals of several pull requests in one
+// query, from GitHub's latest review of each user with write access.
+func TestReadApprovals(t *testing.T) {
+	t.Parallel()
+	read := func(t *testing.T, g *reviewsGitHub) map[int]prApproval {
+		t.Helper()
+		got, err := readApprovals(withOutside(t.Context(), outside{graphQL: g.graphQL}), &Repo{Slug: "o/r"}, []int{7, 8, 9})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.queries != 1 {
+			t.Errorf("three pull requests' approvals took %d queries, want 1", g.queries)
+		}
+		return got
+	}
+	heads := map[int]string{7: "h7", 8: "h8", 9: "h9"}
+	t.Run("an outsider's approval: none at the head", func(t *testing.T) {
+		t.Parallel()
+		got := read(t, &reviewsGitHub{})
+		for n, head := range heads {
+			if a, ok := got[n]; !ok || a.Head != head || a.atHead() {
+				t.Errorf("#%d: %+v (read %v), want no writer's approval at its head %s", n, a, ok, head)
+			}
+		}
+	})
+	t.Run("a writer's approval of the head: approved", func(t *testing.T) {
+		t.Parallel()
+		got := read(t, &reviewsGitHub{writer: true})
+		for n, head := range heads {
+			if a := got[n]; a.Head != head || !a.atHead() {
+				t.Errorf("#%d: %+v, want approved at its head %s", n, a, head)
+			}
+		}
+	})
+	// pullRequest(number:) gives a closed pull request too, with its head
+	// and reviews, which an open one replacing it at that head must not
+	// inherit.
+	t.Run("a writer's approval of a closed pull request's head: not approved", func(t *testing.T) {
+		t.Parallel()
+		got := read(t, &reviewsGitHub{closed: true, writer: true})
+		for n, head := range heads {
+			if a := got[n]; a.Head != head || a.atHead() {
+				t.Errorf("#%d: %+v, want its head %s not approved, since it is closed", n, a, head)
+			}
+		}
+	})
+	// A writer's review past the first page could be a later request for
+	// changes, so an approval on that page does not stand.
+	t.Run("a writer's approval of the head, with more reviews on a further page: not approved", func(t *testing.T) {
+		t.Parallel()
+		got := read(t, &reviewsGitHub{more: true, writer: true})
+		for n, head := range heads {
+			if a := got[n]; a.Head != head || a.atHead() {
+				t.Errorf("#%d: %+v, want its head %s not approved, since its reviews run past the page read", n, a, head)
+			}
+		}
+	})
+}
+
+// TestNextSquashReads counts the GraphQL queries publication-status makes
+// over a stack of three pull requests, each holding a chunk and approved at
+// its head, named by all its branches: the stack's approvals are read once
+// for the run (one readApprovals, which TestReadApprovals shows is one
+// query), and not at all for a branch with no fold commits.
+func TestNextSquashReads(t *testing.T) {
+	t.Parallel()
+	f := chunked(t)
+	stacked(f, "upper", upperChunk, 8, "feat")
+	stacked(f, "top", topChunk, 9, "upper")
+	for _, b := range []string{"feat", "upper", "top"} {
+		f.reviews[b] = approval{decision: "APPROVED", approvedAt: f.heads[b]}
+	}
+	count := func(branches ...string) map[string]int {
+		t.Helper()
+		kinds := map[string]int{}
+		counting := func(ctx context.Context, query string, vars map[string]any, out any) error {
+			for kind, marker := range map[string]string{"repository": "viewer { login }", "view": "headPRs:",
+				"search": "search(query", "approvals": "latestOpinionatedReviews("} {
+				if strings.Contains(query, marker) {
+					kinds[kind]++
+				}
+			}
+			return f.graphQL(ctx, query, vars, out)
+		}
+		f.approvalReads = 0
+		steps, err := nextSteps(alsoOutside(f.ctx(t), func(o *outside) { o.graphQL = counting }), branches, f.approvals)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds["approvals"] += f.approvalReads
+		for _, s := range steps {
+			if _, ok := s.(ToSign); !ok && len(branches) > 1 {
+				t.Errorf("step %#v, want the squash", s)
+			}
+		}
+		return kinds
+	}
+	got := count("feat", "upper", "top")
+	t.Logf("GraphQL queries for three branches: %v", got)
+	if got["approvals"] != 1 {
+		t.Errorf("the stack's approvals were read in %d queries, want 1", got["approvals"])
+	}
+	stacked(f, "plain", plainAdd, 10, "main")
+	got = count("plain")
+	t.Logf("GraphQL queries for a branch with no fold commits: %v", got)
+	if got["approvals"] != 0 {
+		t.Errorf("a branch with no fold commits read approvals in %d queries", got["approvals"])
+	}
 }
 
 // Next only reads, so the guard runs it as a read: with its config and state

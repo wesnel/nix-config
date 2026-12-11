@@ -103,7 +103,8 @@ printed on stderr and fails nothing.
   merge [--method M] [PR|BRANCH]
                               the operator's: merge the PR (default HEAD's) and every open
                               PR below it in its GitHub stack, by M (merge, the default,
-                              squash or rebase), once answered y on the terminal (see below)
+                              squash or rebase), once answered y on the terminal (see below);
+                              refused while a head holds fixup!, amend! or squash! commits
   request [--bot B] [--accept-failure CHECK] [PR...]
                               ask each bot that has not reviewed the head, once CI allows
                               and every thread it started has a reply
@@ -117,8 +118,8 @@ printed on stderr and fails nothing.
                               block until requested reviews land (exit 3 on timeout)
   sign-check                  squash the fixups of HEAD's stack unsigned in a throwaway
                               worktree and check every branch keeps its own commits and
-                              its files, before the stack is handed to the operator's
-                              git sign-pass --push
+                              its files, as the operator's git sign-pass --squash will
+                              once the stack is approved
   end [PR...]                 delete your trigger comments, those holding a bot's
                               request comment
 

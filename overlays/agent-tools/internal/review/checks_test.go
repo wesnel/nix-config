@@ -136,7 +136,7 @@ func TestCheckPrompts(t *testing.T) {
 	}
 	for name := range reviewerTypes {
 		t.Run(name, func(t *testing.T) {
-			in, err := typeInputs(f.ctx(t), inputs{r: r, description: "## Reverting\nRevert the commit.", descriptionFrom: "test description", printed: true}, name, a, io.Discard)
+			in, err := typeInputs(f.ctx(t), inputs{r: r, description: "## Rollout and reverting\nRevert the commit.", descriptionFrom: "test description", printed: true}, name, a, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
