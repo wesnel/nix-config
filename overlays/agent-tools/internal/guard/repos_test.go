@@ -257,7 +257,7 @@ func reposAnswer(t *testing.T, repos []*repo, replies ...gittest.Reply) git.Answ
 		if w == nil {
 			return gittest.Script(t, outsideReplies(args)...)(dir, env, stdin, args)
 		}
-		return gittest.Script(t, slices.Concat(w.replies, w.usualReplies(inGitDir, args))...)(dir, env, stdin, args)
+		return gittest.Script(t, gittest.Over(w.replies, w.usualReplies(inGitDir, args))...)(dir, env, stdin, args)
 	}
 }
 

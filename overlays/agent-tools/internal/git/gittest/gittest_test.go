@@ -3,6 +3,8 @@ package gittest
 import (
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/gitenv"
@@ -54,6 +56,34 @@ func TestScript(t *testing.T) {
 		}
 	})
 
+	t.Run("a reply an earlier one shadows fails the test", func(t *testing.T) {
+		t.Parallel()
+		f := &failures{TB: t}
+		Script(f,
+			Reply{Args: []string{"rev-parse"}, Stdout: "first\n"},
+			Reply{Args: []string{"status"}},
+			Reply{Args: []string{"rev-parse", "HEAD"}, Stdout: head + "\n"},
+		)
+		if len(f.said) != 1 || !strings.Contains(f.said[0], `["rev-parse" "HEAD"]`) || !strings.Contains(f.said[0], `["rev-parse"] `) {
+			t.Errorf("shadowed reply failed the test with %q, want one failure naming both replies", f.said)
+		}
+	})
+
+	t.Run("a reply overriding a later one of the same args answers", func(t *testing.T) {
+		t.Parallel()
+		f := &failures{TB: t}
+		answer := Script(f,
+			Reply{Args: []string{"status"}, Code: 1},
+			Reply{Args: []string{"status"}},
+		)
+		if _, _, code := answer("/repo", nil, nil, []string{"status", "--porcelain"}); code != 1 {
+			t.Errorf("overridden status: code %d, want 1", code)
+		}
+		if len(f.said) != 0 {
+			t.Errorf("an override failed the test: %q", f.said)
+		}
+	})
+
 	t.Run("an unscripted command fails the test", func(t *testing.T) {
 		t.Parallel()
 		f := &failures{TB: t}
@@ -64,4 +94,36 @@ func TestScript(t *testing.T) {
 			t.Errorf("unscripted status failed the test with %q, want %q", f.said, want)
 		}
 	})
+}
+
+func TestOver(t *testing.T) {
+	t.Parallel()
+	args := func(replies []Reply) []string {
+		var all []string
+		for _, r := range replies {
+			all = append(all, strings.Join(r.Args, " "))
+		}
+		return all
+	}
+	replies := Over(
+		[]Reply{
+			{Args: []string{"rev-parse", "--verify", "-q"}, Code: 1},
+			{Args: []string{"status"}, Code: 1},
+		},
+		[]Reply{
+			{Args: []string{"rev-parse", "--verify", "-q", "a.go^{commit}"}},
+			{Args: []string{"status"}},
+			{Args: []string{"rev-parse"}},
+			{Args: []string{"diff"}},
+		},
+	)
+	want := []string{"rev-parse --verify -q", "status", "rev-parse", "diff"}
+	if got := args(replies); !slices.Equal(got, want) {
+		t.Errorf("Over kept %q, want %q", got, want)
+	}
+	f := &failures{TB: t}
+	Script(f, replies...)
+	if len(f.said) != 0 {
+		t.Errorf("a script of Over's replies failed the test: %q", f.said)
+	}
 }
