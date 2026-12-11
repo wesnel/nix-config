@@ -107,12 +107,36 @@
             exit 1
           fi
 
+          # The agent forwards ride on the one connection ssh shares. A
+          # connection that does not share it binds the forwards over the
+          # shared one's and leaves them dead when it ends. Only such a
+          # connection runs this ProxyCommand, so a second one while the
+          # first is open or waking the devbox is refused. The lock holds this
+          # process's ID, which exec keeps for ngrok's proxy, so it is held for
+          # the whole connection; one whose holder has exited is taken over.
+          # The locks sit beside ssh's control sockets rather than in TMPDIR,
+          # which each nix develop or direnv shell sets to a directory of its
+          # own, hiding one shell's lock from another.
+          locks=$HOME/.ssh/control
+          mkdir -p "$locks"
+          conn_lock=$locks/devbox-ssh-$name.lock
+          while ! mkdir "$conn_lock" 2>/dev/null; do
+            pid=$(cat "$conn_lock/pid" 2>/dev/null || true)
+            if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+              rm -rf "$conn_lock"
+              continue
+            fi
+            echo "Another ssh connection to the devbox $name is open or still waking it (process ''${pid:-starting}). Run ssh again once that one is up, and it will share it; if no ssh to it is running, remove $conn_lock." >&2
+            exit 1
+          done
+          echo $$ >"$conn_lock/pid"
+
           export AWS_CONFIG_FILE=${config.sops.templates."aws-config".path}
           # The ngrok devenv exports a profile for another account.
           export AWS_PROFILE=ngrok-devbox-user
           export AWS_REGION=$region
           aws=''${NGROK_DEVBOX_PROXY_AWS:-aws}
-          login_lock=''${TMPDIR:-/tmp}/ngrok-devbox-sso-login-$(id -u)
+          login_lock=$locks/devbox-sso-login.lock
 
           session_valid() {
             "$aws" sts get-caller-identity </dev/null >/dev/null 2>&1

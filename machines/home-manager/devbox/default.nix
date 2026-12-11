@@ -58,7 +58,9 @@
       # RemoteForward'd here by the ngrok machine's interactive ssh, which
       # holds the YubiKey. Anything that starts a local gpg-agent binds
       # those paths first and breaks the forward, so the local agent stays
-      # off and the distro's socket units are masked on every activation.
+      # off, the distro's socket units are masked on every activation, and
+      # gpg never starts an agent itself: with no live forward it fails
+      # instead, including importGpgKeys and sops-nix during a deploy.
       programs.bash.initExtra = ''
         export SSH_AUTH_SOCK=/run/user/1000/gnupg/S.gpg-agent.ssh
       '';
@@ -84,6 +86,7 @@
       };
 
       services.gpg-agent.enable = lib.mkForce false;
+      programs.gpg.settings.no-autostart = true;
 
       # The forwards bind into this directory, which sshd does not create
       # and the masked socket units no longer do; without it each forward
@@ -112,12 +115,18 @@
         gnupg = {
           home = "${homeDirectory}/.gnupg";
         };
+      };
 
-        # Without the forward, gpg would start a local agent on the forwarded
-        # socket's path, which stops the forward binding.
-        environment.SOPS_GPG_EXEC = "${pkgs.writeShellScript "gpg-no-autostart" ''
-          exec ${config.sops.gnupg.package}/bin/gpg --no-autostart "$@"
-        ''}";
+      # gpg finds the card's key only through the public key, which
+      # importGpgKeys puts in the keyring. On a new devbox the keyring starts
+      # empty, so decrypting before the import fails. A definition without
+      # all of data, after and before is read as the entry's data, so this
+      # gives all three, with data at the lowest priority so sops-nix's own
+      # script stays the entry's data.
+      home.activation.sops-nix = {
+        data = lib.mkOptionDefault "";
+        after = ["importGpgKeys"];
+        before = [];
       };
 
       systemd.user = {
