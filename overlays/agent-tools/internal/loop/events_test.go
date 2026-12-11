@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,29 +9,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/repos"
 )
 
-// loopPlan makes a plan, in a plans directory of the test's own, that
-// names worktrees and branches and the Claude Code session the test runs
-// agent-pr in: the worktrees are main checkouts, which pick no plan. It
+// loopPlan makes a plan, in a plans directory of the test's own, outside
+// any repository, that names checkout, a main checkout, which picks no
+// plan, branches and the Claude Code session the test runs agent-pr in. It
 // returns the plan and the variables, for agent-pr's Env, that name its
 // config and that session. A config home baked in that Env overrides
 // AGENT_TOOLS_CONFIG; testOpenRecords puts the config there.
-func loopPlan(t *testing.T, worktrees, branches []string) (plans.Plan, []string) {
+//
+// ctx answers the git commands making the plan runs on checkout and the
+// plans directory.
+func loopPlan(t *testing.T, ctx context.Context, checkout *checkout, branches []string) (plans.Plan, []string) {
 	t.Helper()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
+	checkout.outside(root)
 	c := plans.Config{Dir: filepath.Join(root, "agents"), Host: "box"}
 	config := filepath.Join(root, "config.json")
 	data, _ := json.Marshal(map[string]any{"plans": c})
 	if err := os.WriteFile(config, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for i, w := range worktrees {
-		worktrees[i], _ = filepath.EvalSymlinks(w)
-	}
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Answer the bots", Slug: "loop", Worktrees: worktrees, Branches: branches,
+	made, err := c.New(ctx, plans.NewOptions{Title: "Answer the bots", Slug: "loop", Worktrees: []string{checkout.dir}, Branches: branches,
 		Sessions: []string{"claude:s-loop"}}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +77,7 @@ func TestLoopEvents(t *testing.T) {
 	t.Run("reply and resolve", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		p, vars := loopPlan(t, []string{f.dir}, nil)
+		p, vars := loopPlan(t, f.ctx, f.repo, nil)
 		ctx := withEnv(f.in("bots"), vars...)
 		if _, err := Reply(ctx, "bot1", "done"); err != nil {
 			t.Fatal(err)
@@ -93,7 +96,7 @@ func TestLoopEvents(t *testing.T) {
 	// a thread already resolved, answered by nothing, is not.
 	t.Run("a reply file settles findings", func(t *testing.T) {
 		f := fakeRepo(t)
-		p, vars := loopPlan(t, []string{f.dir}, nil)
+		p, vars := loopPlan(t, f.ctx, f.repo, nil)
 		plan, err := ParseReplies(replyFile)
 		if err != nil {
 			t.Fatal(err)
@@ -139,7 +142,7 @@ func TestLoopEvents(t *testing.T) {
 		t.Parallel()
 		f := ciRepo(t)
 		f.checks["a1"] = passing
-		p, vars := loopPlan(t, []string{f.dir}, nil)
+		p, vars := loopPlan(t, f.ctx, f.repo, nil)
 		if _, _, err := WaitCI(withEnv(f.ctx, vars...), []string{"1"}, "", time.Hour, time.Minute, 3*time.Minute); err != nil {
 			t.Fatal(err)
 		}
@@ -151,8 +154,9 @@ func TestLoopEvents(t *testing.T) {
 // checks its plan records it. With lockTracking, the local tracking ref is
 // locked, so open fails after GitHub opened the pull request.
 func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
-	f, dir := pushedOperatorBranch(t)
-	p, vars := loopPlan(t, []string{dir}, nil)
+	f := pushedOperatorBranch(t)
+	dir := f.repo.dir
+	p, vars := loopPlan(t, f.ctx(t), f.repo, nil)
 	f.set(vars...)
 	c := plans.Config{Dir: filepath.Dir(p.File()), Host: "box"}
 	// The operator's profile bakes in a config home, where repos.Path reads
@@ -168,7 +172,7 @@ func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
 		}
 	}
 	url := "https://github.com/o/r/pull/7"
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Review it", Slug: "review"}, time.Now())
+	made, err := c.New(f.ctx(t), plans.NewOptions{Title: "Review it", Slug: "review"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,13 +184,11 @@ func testOpenRecords(t *testing.T, harness string, lockTracking bool) {
 		t.Fatal(err)
 	}
 	if lockTracking {
+		// What git said with another process holding the ref's lock.
 		lock := filepath.Join(dir, ".git", "refs", "remotes", "origin", "feat.lock")
-		if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(lock, nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		f.repo.reply(gittest.Reply{Args: []string{"update-ref", "refs/remotes/origin/feat"}, Code: 128,
+			Stderr: "fatal: update_ref failed for ref 'refs/remotes/origin/feat': cannot lock ref 'refs/remotes/origin/feat': Unable to create '" + lock + "': File exists.\n\n" +
+				"Another git process seems to be running in this repository, or the lock file may be stale\n"})
 	}
 	if _, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false); (err != nil) != lockTracking {
 		t.Fatalf("open: %v, want an error only with the tracking ref locked", err)

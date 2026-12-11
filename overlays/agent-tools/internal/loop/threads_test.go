@@ -40,10 +40,10 @@ type fakeGitHub struct {
 	resolved  []string
 	failReply string
 	// ctx carries the Env the loop runs in: its config, its review
-	// records' directory, and no loop mode; and git aimed at dir, the
+	// records' directory, and no loop mode; and git aimed at repo, the
 	// checkout.
-	ctx context.Context
-	dir string
+	ctx  context.Context
+	repo *checkout
 }
 
 // in is f's context in loop mode mode.
@@ -151,13 +151,12 @@ var (
 // at the repository.
 func fakeRepo(t *testing.T) *fakeGitHub {
 	t.Helper()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
+	repo := newCheckout(t, "main")
+	repo.remote("origin", "https://github.com/o/r.git")
 
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
-	ctx := withEnv(inRepo(t, dir), ModeEnv+"=", "XDG_STATE_HOME="+t.TempDir(), "PR_LOOP_CONFIG="+config)
+	ctx := withEnv(inRepo(t, repo), ModeEnv+"=", "XDG_STATE_HOME="+t.TempDir(), "PR_LOOP_CONFIG="+config)
 
 	long := []fakeComment{copilot}
 	for i := 1; i < 150; i++ {
@@ -165,7 +164,7 @@ func fakeRepo(t *testing.T) *fakeGitHub {
 	}
 	mixed := append([]fakeComment{}, long...)
 	mixed[120] = josh
-	f := &fakeGitHub{dir: dir, replies: map[string]string{}, threads: map[string]*fakeThread{
+	f := &fakeGitHub{repo: repo, replies: map[string]string{}, threads: map[string]*fakeThread{
 		"bot1":      {pr: 1, author: "me", state: "OPEN", path: "a.go", comments: []fakeComment{copilot}},
 		"answered1": {pr: 1, author: "me", state: "OPEN", path: "a.go", comments: []fakeComment{copilot, me}},
 		"human1":    {pr: 1, author: "me", state: "OPEN", path: "b.go", comments: []fakeComment{josh}},

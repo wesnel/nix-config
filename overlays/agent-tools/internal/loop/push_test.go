@@ -1,52 +1,86 @@
 package loop
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/git"
-	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
-// fakeRefs answers what Push asks GitHub, for the viewer "me" in o/r, from a
-// bare repository standing in for GitHub's copy: the open PRs, with their
-// heads read from it; Git objects, created in it and named by the SHA they
-// hash to, as GitHub does; and updateRefs, which like GitHub moves each ref
-// only from its beforeOid. It is a fake because a test must not reach
-// GitHub.
+// The commits of pushStack's and TestCheckPatches's checkouts, from real git.
+const (
+	// stackMainID is main: "Start", adding f.
+	stackMainID = "2c7ecd8bfda7e58ab7ade4ce77aea8adae435717"
+	// oldLowerID is lower on GitHub, "Add a" on main, and oldUpperID upper
+	// on GitHub, "Add c" on it.
+	oldLowerID = "bac91371d0edffa98e89282bba38167d8d1c924f"
+	oldUpperID = "e082f7550db52234bace0810c4480039f70bef85"
+	// lowerID is lower here, "fixup! Add a" on oldLowerID, and upperID
+	// upper here, "Add c" rebased onto it.
+	lowerID = "a3c263410a7a0fb1f4b10e8966af140d28b5ca8e"
+	upperID = "8b488693e23f4a64e07dc88a138c1d52e090fc7a"
+	// moreID is "Add more", a plain empty commit on lowerID.
+	moreID = "3e9c693a39ccce429cff920842c1e51d253b5763"
+	// subdirID is "Add d/e/x" on lowerID.
+	subdirID = "6a2612a1801dfc62f6dc5e242d8a9ff7198fa9e0"
+	// amendedID is oldLowerID amended to make a "a rewritten", and
+	// reindentedID amended to indent it.
+	amendedID    = "df3fda057af0f31b929cac8a38239982b8a20eba"
+	reindentedID = "9a95d3d7c53bda221922dbf912c9d28e8784e04b"
+
+	// TestCheckPatches's commits on stackMainID: sideID "Side" and prID
+	// "PR" each change f; mergedID merges them, and remergedID is it
+	// amended with another resolution; emptyID is an empty "Note" on
+	// remergedID, and reemptyID it with another date; pointedID adds an
+	// ignored submodule, and repointedID points it elsewhere; relativeID
+	// changes f and adds sub/s, and rerelativeID changes f again.
+	sideID       = "bc2ee786c2ec9c206c03c45a20ac29440cf59a64"
+	prID         = "95ffcbe79d7df767ccb83ab042c0c429563b615b"
+	mergedID     = "dd3766f4683cf6a782a2ca5209f24f9d010a074a"
+	remergedID   = "a951f582d0a8037f81b1d8837139acf966bb450b"
+	emptyID      = "2eae32b294136a42f668ad764e454a9dd197d5e9"
+	reemptyID    = "e6426f8a4da98628216083b7b4633f5e0040f543"
+	pointedID    = "b1d3b88ed0694230e838f4e6b3f9fb6efe61f4bd"
+	repointedID  = "cdf9f4d752bd159d30745637a593d29e382469ae"
+	relativeID   = "eff307551577d8e26e12172632236452d0eda37b"
+	rerelativeID = "5054c1d19a4ca2c180b653fb028dd1c6a4d5316d"
+)
+
+// fakeRefs answers what Push asks GitHub, for the viewer "me" in o/r: the
+// open PRs, with their heads; Git objects, named by the SHA they hash to,
+// as GitHub does; and updateRefs, which like GitHub moves each ref only
+// from its beforeOid and only to a commit it has. It is a fake because a
+// test must not reach GitHub.
 type fakeRefs struct {
-	bare    string
-	prs     map[string]int // head branch to PR number
-	bases   map[string]string
-	drafts  map[string]bool
-	authors map[string]string // a PR's author, "me" when unset
+	// heads are each branch's head on GitHub.
+	heads map[string]string
+	// uploaded are the commits Push created on GitHub.
+	uploaded map[string]bool
+	prs      map[string]int // head branch to PR number
+	bases    map[string]string
+	drafts   map[string]bool
+	authors  map[string]string // a PR's author, "me" when unset
 	// calls is each updateRefs call's refs, in the order given.
 	calls [][]string
 	// failCall, when not 0, is the updateRefs call that fails.
 	failCall int
-	// ctx carries the Env Push runs in, in no loop mode.
-	ctx context.Context
-}
-
-func (f *fakeRefs) git(stdin string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = f.bare
-	cmd.Env = append(gitenv.Without(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %v: %v: %s", args, err, out)
-	}
-	return strings.TrimSpace(string(out)), nil
+	// repo is the checkout Push runs in, and ctx the Env it runs in, in
+	// no loop mode.
+	repo *checkout
+	ctx  context.Context
 }
 
 func (f *fakeRefs) graphQL(_ context.Context, query string, vars map[string]any, out any) error {
@@ -58,16 +92,12 @@ func (f *fakeRefs) graphQL(_ context.Context, query string, vars map[string]any,
 	case strings.Contains(query, "search(query"):
 		nodes := []any{}
 		for head, n := range f.prs {
-			oid, err := f.git("", "rev-parse", "refs/heads/"+head)
-			if err != nil {
-				return err
-			}
 			author := f.authors[head]
 			if author == "" {
 				author = "me"
 			}
 			nodes = append(nodes, map[string]any{"id": fmt.Sprint("PR", n), "number": n, "headRefName": head,
-				"headRefOid": oid, "baseRefName": f.bases[head], "isDraft": f.drafts[head], "author": map[string]any{"login": author}})
+				"headRefOid": f.heads[head], "baseRefName": f.bases[head], "isDraft": f.drafts[head], "author": map[string]any{"login": author}})
 		}
 		data = map[string]any{"search": map[string]any{"nodes": nodes}}
 	case strings.Contains(query, "updateRefs"):
@@ -80,9 +110,15 @@ func (f *fakeRefs) graphQL(_ context.Context, query string, vars map[string]any,
 			f.calls[len(f.calls)-1] = append(f.calls[len(f.calls)-1], u["name"].(string))
 		}
 		for _, u := range updates {
-			if _, err := f.git("", "update-ref", u["name"].(string), u["afterOid"].(string), u["beforeOid"].(string)); err != nil {
-				return fmt.Errorf("GraphQL: %v", err)
+			branch := strings.TrimPrefix(u["name"].(string), "refs/heads/")
+			if f.heads[branch] != u["beforeOid"].(string) {
+				return fmt.Errorf("GraphQL: %s is at %s, not %s", branch, f.heads[branch], u["beforeOid"])
 			}
+			after := u["afterOid"].(string)
+			if !f.uploaded[after] && !slices.Contains(slices.Collect(maps.Values(f.heads)), after) {
+				return fmt.Errorf("GraphQL: GitHub has no commit %s for %s", after, branch)
+			}
+			f.heads[branch] = after
 		}
 	default:
 		return errors.New("unexpected query: " + query)
@@ -94,23 +130,42 @@ func (f *fakeRefs) graphQL(_ context.Context, query string, vars map[string]any,
 	return json.Unmarshal(encoded, out)
 }
 
+// objectID is the SHA-1 git names an object of kind with content by.
+func objectID(kind string, content []byte) string {
+	sum := sha1.Sum(append(fmt.Appendf(nil, "%s %d\x00", kind, len(content)), content...))
+	return hex.EncodeToString(sum[:])
+}
+
 func (f *fakeRefs) rest(_ context.Context, method, path string, body, out any) error {
 	kind, ok := strings.CutPrefix(path, "repos/o/r/git/")
 	if method != "POST" || !ok {
 		return errors.New("unexpected call: " + method + " " + path)
 	}
 	var sha string
-	var err error
 	switch kind {
 	case "blobs":
 		content, _ := base64.StdEncoding.DecodeString(body.(map[string]string)["content"])
-		sha, err = f.git(string(content), "hash-object", "-w", "--stdin")
+		sha = objectID("blob", content)
 	case "trees":
-		var lines []string
-		for _, e := range body.(map[string]any)["tree"].([]map[string]string) {
-			lines = append(lines, fmt.Sprintf("%s %s %s\t%s", e["mode"], e["type"], e["sha"], e["path"]))
+		// git sorts a tree's entries by name, a tree's as if it ended in
+		// "/", and writes a mode without its leading zero.
+		entries := slices.Clone(body.(map[string]any)["tree"].([]map[string]string))
+		key := func(e map[string]string) string {
+			if e["type"] == "tree" {
+				return e["path"] + "/"
+			}
+			return e["path"]
 		}
-		sha, err = f.git(strings.Join(lines, "\n")+"\n", "mktree")
+		slices.SortFunc(entries, func(a, b map[string]string) int { return strings.Compare(key(a), key(b)) })
+		var tree bytes.Buffer
+		for _, e := range entries {
+			id, err := hex.DecodeString(e["sha"])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&tree, "%s %s\x00%s", strings.TrimPrefix(e["mode"], "0"), e["path"], id)
+		}
+		sha = objectID("tree", tree.Bytes())
 	case "commits":
 		c := body.(map[string]any)
 		raw := "tree " + c["tree"].(string) + "\n"
@@ -119,21 +174,22 @@ func (f *fakeRefs) rest(_ context.Context, method, path string, body, out any) e
 		}
 		for _, role := range []string{"author", "committer"} {
 			who := c[role].(map[string]string)
-			at, perr := time.Parse(time.RFC3339, who["date"])
-			if perr != nil {
-				return perr
+			at, err := time.Parse(time.RFC3339, who["date"])
+			if err != nil {
+				return err
 			}
 			raw += fmt.Sprintf("%s %s <%s> %d %s\n", role, who["name"], who["email"], at.Unix(), at.Format("-0700"))
 		}
 		if sig, ok := c["signature"].(string); ok {
 			raw += "gpgsig " + strings.ReplaceAll(sig, "\n", "\n ") + "\n"
 		}
-		sha, err = f.git(raw+"\n"+c["message"].(string), "hash-object", "-t", "commit", "-w", "--stdin")
+		sha = objectID("commit", []byte(raw+"\n"+c["message"].(string)))
+		if f.uploaded == nil {
+			f.uploaded = map[string]bool{}
+		}
+		f.uploaded[sha] = true
 	default:
 		return errors.New("unexpected call: " + method + " " + path)
-	}
-	if err != nil {
-		return err
 	}
 	encoded, _ := json.Marshal(map[string]string{"sha": sha})
 	return json.Unmarshal(encoded, out)
@@ -142,41 +198,30 @@ func (f *fakeRefs) rest(_ context.Context, method, path string, body, out any) e
 // pushStack makes a checkout of o/r over a two-branch stack, lower (PR 1,
 // on main) and upper (PR 2, on lower), both ready, which GitHub has as last
 // fetched; then a fixup on lower with upper rebased onto it, so both
-// branches have moved, and upper no longer contains its head on GitHub. It
-// returns the fake and the checkout, and upper's head on GitHub.
-func pushStack(t *testing.T) (*fakeRefs, string, string) {
+// branches have moved, and upper no longer contains its head on GitHub,
+// oldUpperID. upper is checked out.
+func pushStack(t *testing.T) *fakeRefs {
 	t.Helper()
-	dir, bare := t.TempDir(), filepath.Join(t.TempDir(), "github.git")
-	write := func(name, content string) { os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644) }
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "init", "-q", "--bare", bare)
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	write("f", "base\n")
-	gitIn(t, dir, "add", "f")
-	gitIn(t, dir, "commit", "-qm", "Start")
-	gitIn(t, dir, "switch", "-qc", "lower")
-	write("a", "a\n")
-	gitIn(t, dir, "add", "a")
-	gitIn(t, dir, "commit", "-qm", "Add a")
-	gitIn(t, dir, "switch", "-qc", "upper")
-	write("c", "c\n")
-	gitIn(t, dir, "add", "c")
-	gitIn(t, dir, "commit", "-qm", "Add c")
-	gitIn(t, dir, "push", "-q", bare, "main", "lower", "upper")
-	for _, b := range []string{"main", "lower", "upper"} {
-		gitIn(t, dir, "update-ref", "refs/remotes/origin/"+b, b)
+	c := newCheckout(t, "upper")
+	c.remote("origin", "https://github.com/o/r.git")
+	for ref, id := range map[string]string{
+		"refs/heads/main": stackMainID, "refs/heads/lower": lowerID, "refs/heads/upper": upperID,
+		"refs/remotes/origin/main": stackMainID, "refs/remotes/origin/lower": oldLowerID, "refs/remotes/origin/upper": oldUpperID,
+	} {
+		c.ref(ref, id)
 	}
+	c.reply(pushStackHistory...)
+	c.reading(pushStackReads...)
+	f := &fakeRefs{heads: map[string]string{"main": stackMainID, "lower": oldLowerID, "upper": oldUpperID},
+		prs: map[string]int{"lower": 1, "upper": 2}, bases: map[string]string{"lower": "main", "upper": "lower"},
+		drafts: map[string]bool{}, authors: map[string]string{}, repo: c}
+	f.ctx = withOutside(inRepo(t, c, ModeEnv+"="), outside{graphQL: f.graphQL, objectsREST: f.rest})
+	return f
+}
 
-	oldLower, oldUpper := gitIn(t, dir, "rev-parse", "lower"), gitIn(t, dir, "rev-parse", "upper")
-	gitIn(t, dir, "switch", "-q", "lower")
-	write("a", "a fixed\n")
-	gitIn(t, dir, "commit", "-qa", "--fixup=HEAD")
-	gitIn(t, dir, "rebase", "-q", "--onto", "lower", oldLower, "upper")
-
-	f := &fakeRefs{bare: bare, prs: map[string]int{"lower": 1, "upper": 2},
-		bases: map[string]string{"lower": "main", "upper": "lower"}, drafts: map[string]bool{}, authors: map[string]string{}}
-	f.ctx = withOutside(inRepo(t, dir, ModeEnv+"="), outside{graphQL: f.graphQL, objectsREST: f.rest})
-	return f, dir, oldUpper
+// onGitHub reports whether GitHub has branch b where the checkout has it.
+func (f *fakeRefs) onGitHub(b string) bool {
+	return f.heads[b] == f.repo.at("refs/heads/"+b)
 }
 
 // TestPush checks that Push moves a stack's branches one updateRefs call
@@ -184,25 +229,21 @@ func pushStack(t *testing.T) (*fakeRefs, string, string) {
 // request's workflows once, and only from the heads it expects.
 func TestPush(t *testing.T) {
 	t.Parallel()
-	onGitHub := func(t *testing.T, f *fakeRefs, dir, b string) bool {
-		t.Helper()
-		return gitIn(t, f.bare, "rev-parse", b) == gitIn(t, dir, "rev-parse", b)
-	}
 
 	t.Run("one ref per call, bottom up", func(t *testing.T) {
 		t.Parallel()
-		f, dir, oldUpper := pushStack(t)
-		if _, err := Push(f.ctx, []string{"upper", "lower"}, map[string]string{"upper": oldUpper}, false); err != nil {
+		f := pushStack(t)
+		if _, err := Push(f.ctx, []string{"upper", "lower"}, map[string]string{"upper": oldUpperID}, false); err != nil {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprint(f.calls); got != "[[refs/heads/lower] [refs/heads/upper]]" {
 			t.Errorf("updateRefs calls: %s", got)
 		}
 		for _, b := range []string{"lower", "upper"} {
-			if !onGitHub(t, f, dir, b) {
-				t.Errorf("GitHub has %s at %s", b, gitIn(t, f.bare, "rev-parse", b))
+			if !f.onGitHub(b) {
+				t.Errorf("GitHub has %s at %s", b, f.heads[b])
 			}
-			if got, want := gitIn(t, dir, "rev-parse", "refs/remotes/origin/"+b), gitIn(t, dir, "rev-parse", b); got != want {
+			if got, want := f.repo.at("refs/remotes/origin/"+b), f.repo.at("refs/heads/"+b); got != want {
 				t.Errorf("origin/%s is at %s, want %s", b, got, want)
 			}
 		}
@@ -210,8 +251,8 @@ func TestPush(t *testing.T) {
 
 	t.Run("HEAD's branch alone by default", func(t *testing.T) {
 		t.Parallel()
-		f, dir, _ := pushStack(t)
-		gitIn(t, dir, "switch", "-q", "lower")
+		f := pushStack(t)
+		f.repo.switchTo("lower", "")
 		if _, err := Push(f.ctx, nil, nil, false); err != nil {
 			t.Fatal(err)
 		}
@@ -225,37 +266,37 @@ func TestPush(t *testing.T) {
 	// failed.
 	t.Run("failure partway", func(t *testing.T) {
 		t.Parallel()
-		f, dir, oldUpper := pushStack(t)
+		f := pushStack(t)
 		f.failCall = 2
-		leases := map[string]string{"upper": oldUpper}
+		leases := map[string]string{"upper": oldUpperID}
 		if _, err := Push(f.ctx, []string{"lower", "upper"}, leases, false); err == nil {
 			t.Fatal("a failed updateRefs call reported no error")
 		}
-		if !onGitHub(t, f, dir, "lower") {
+		if !f.onGitHub("lower") {
 			t.Error("lower was not pushed")
 		}
-		if got := gitIn(t, f.bare, "rev-parse", "upper"); got != oldUpper {
-			t.Errorf("GitHub has upper at %s, want it unmoved at %s", got, oldUpper)
+		if got := f.heads["upper"]; got != oldUpperID {
+			t.Errorf("GitHub has upper at %s, want it unmoved at %s", got, oldUpperID)
 		}
 		f.failCall, f.calls = 0, nil
 		if _, err := Push(f.ctx, []string{"lower", "upper"}, leases, false); err != nil {
 			t.Fatalf("pushing again after a failure: %v", err)
 		}
-		if got := fmt.Sprint(f.calls); got != "[[refs/heads/upper]]" || !onGitHub(t, f, dir, "upper") {
+		if got := fmt.Sprint(f.calls); got != "[[refs/heads/upper]]" || !f.onGitHub("upper") {
 			t.Errorf("updateRefs calls on pushing again: %s", got)
 		}
 	})
 
 	t.Run("a rebased branch needs a lease", func(t *testing.T) {
 		t.Parallel()
-		f, dir, oldUpper := pushStack(t)
+		f := pushStack(t)
 		if _, err := Push(f.ctx, []string{"lower", "upper"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease upper=") {
 			t.Errorf("a rebased branch without a lease: %v", err)
 		}
 		if len(f.calls) != 0 {
 			t.Errorf("pushed: %v", f.calls)
 		}
-		if _, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpper}, false); err != nil || !onGitHub(t, f, dir, "upper") {
+		if _, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpperID}, false); err != nil || !f.onGitHub("upper") {
 			t.Errorf("with a lease: %v", err)
 		}
 	})
@@ -264,10 +305,9 @@ func TestPush(t *testing.T) {
 	// lease or without.
 	t.Run("the remote moved", func(t *testing.T) {
 		t.Parallel()
-		f, dir, oldUpper := pushStack(t)
-		gitIn(t, dir, "push", "-q", f.bare, "lower:refs/heads/other")
-		gitIn(t, f.bare, "update-ref", "refs/heads/upper", "refs/heads/other")
-		_, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpper}, false)
+		f := pushStack(t)
+		f.heads["upper"] = lowerID
+		_, err := Push(f.ctx, []string{"upper"}, map[string]string{"upper": oldUpperID}, false)
 		if !refusedWell(err) || !strings.Contains(err.Error(), "someone else pushed") || len(f.calls) != 0 {
 			t.Errorf("a moved remote: %v, %v", err, f.calls)
 		}
@@ -275,14 +315,13 @@ func TestPush(t *testing.T) {
 
 	t.Run("a plain commit on a ready PR", func(t *testing.T) {
 		t.Parallel()
-		f, dir, _ := pushStack(t)
-		gitIn(t, dir, "switch", "-q", "lower")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add more")
+		f := pushStack(t)
+		f.repo.switchTo("lower", moreID)
 		if _, err := Push(f.ctx, []string{"lower"}, nil, false); !refusedWell(err) || len(f.calls) != 0 {
 			t.Errorf("a plain commit on a ready PR: %v, %v", err, f.calls)
 		}
 		f.drafts["lower"] = true
-		if _, err := Push(f.ctx, []string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
+		if _, err := Push(f.ctx, []string{"lower"}, nil, false); err != nil || !f.onGitHub("lower") {
 			t.Errorf("a plain commit on a draft: %v", err)
 		}
 	})
@@ -291,15 +330,14 @@ func TestPush(t *testing.T) {
 	// that directory, unless told to list it whole.
 	t.Run("run from a subdirectory", func(t *testing.T) {
 		t.Parallel()
-		f, dir, _ := pushStack(t)
+		f := pushStack(t)
 		f.drafts["lower"] = true
-		gitIn(t, dir, "switch", "-q", "lower")
-		sub := filepath.Join(dir, "d", "e")
-		os.MkdirAll(sub, 0o755)
-		os.WriteFile(filepath.Join(sub, "x"), []byte("x\n"), 0o644)
-		gitIn(t, dir, "add", "d")
-		gitIn(t, dir, "commit", "-qm", "Add d/e/x")
-		if _, err := Push(git.At(f.ctx, filepath.Join(dir, "d")), []string{"lower"}, nil, false); err != nil || !onGitHub(t, f, dir, "lower") {
+		f.repo.switchTo("lower", subdirID)
+		sub := filepath.Join(f.repo.dir, "d")
+		if err := os.MkdirAll(filepath.Join(sub, "e"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Push(git.At(f.ctx, sub), []string{"lower"}, nil, false); err != nil || !f.onGitHub("lower") {
 			t.Errorf("pushing from a subdirectory: %v", err)
 		}
 	})
@@ -307,23 +345,19 @@ func TestPush(t *testing.T) {
 	// An amend keeps the message, so the lease the first refusal names
 	// must not carry the changed commit onto a ready PR.
 	// Whitespace counts: an indent is a change in Python, YAML or a Makefile.
-	for name, content := range map[string]string{"content": "a rewritten\n", "whitespace alone": "    a\n"} {
+	for name, amended := range map[string]string{"content": amendedID, "whitespace alone": reindentedID} {
 		t.Run("an amended own commit, with a lease/"+name, func(t *testing.T) {
 			t.Parallel()
-			f, dir, _ := pushStack(t)
-			gitIn(t, dir, "switch", "-q", "lower")
-			gitIn(t, dir, "reset", "-q", "--hard", "refs/remotes/origin/lower")
-			old := gitIn(t, dir, "rev-parse", "lower")
-			os.WriteFile(filepath.Join(dir, "a"), []byte(content), 0o644)
-			gitIn(t, dir, "commit", "-qa", "--amend", "--no-edit")
+			f := pushStack(t)
+			f.repo.switchTo("lower", amended)
 			if _, err := Push(f.ctx, []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "--lease lower=") {
 				t.Errorf("without a lease: %v", err)
 			}
-			_, err := Push(f.ctx, []string{"lower"}, map[string]string{"lower": old}, false)
+			_, err := Push(f.ctx, []string{"lower"}, map[string]string{"lower": oldLowerID}, false)
 			if !refusedWell(err) || !strings.Contains(err.Error(), "--fixup=<commit>") || len(f.calls) != 0 {
 				t.Errorf("an amended own commit on a ready PR: %v, %v", err, f.calls)
 			}
-			if got := gitIn(t, f.bare, "rev-parse", "lower"); got != old {
+			if got := f.heads["lower"]; got != oldLowerID {
 				t.Errorf("GitHub's lower moved to %s", got)
 			}
 		})
@@ -336,7 +370,7 @@ func TestPush(t *testing.T) {
 	} {
 		t.Run("refused/"+name, func(t *testing.T) {
 			t.Parallel()
-			f, _, _ := pushStack(t)
+			f := pushStack(t)
 			edit(f)
 			branch := "lower"
 			if name == "a default branch" {
@@ -350,7 +384,7 @@ func TestPush(t *testing.T) {
 
 	t.Run("people mode", func(t *testing.T) {
 		t.Parallel()
-		f, _, _ := pushStack(t)
+		f := pushStack(t)
 		if _, err := Push(withEnv(f.ctx, ModeEnv+"=people"), []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "git sign-pass --push") || len(f.calls) != 0 {
 			t.Errorf("people mode: %v", err)
 		}
@@ -361,73 +395,45 @@ func TestPush(t *testing.T) {
 // matches only the same commit.
 func TestCheckPatches(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	write := func(content string) { os.WriteFile(filepath.Join(dir, "f"), []byte(content), 0o644) }
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	write("base\n")
-	gitIn(t, dir, "add", "f")
-	gitIn(t, dir, "commit", "-qm", "Start")
-	base := gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "switch", "-qc", "side")
-	write("side\n")
-	gitIn(t, dir, "commit", "-qam", "Side")
-	gitIn(t, dir, "switch", "-qc", "pr", "main")
-	write("pr\n")
-	gitIn(t, dir, "commit", "-qam", "PR")
-	gitIn(t, dir, "merge", "-q", "-X", "ours", "-m", "Merge side", "side")
-	write("resolved one\n")
-	gitIn(t, dir, "commit", "-qa", "--amend", "--no-edit")
-	merged := gitIn(t, dir, "rev-parse", "HEAD")
-	write("resolved two\n")
-	gitIn(t, dir, "commit", "-qa", "--amend", "--no-edit")
-	remerged := gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Note")
-	empty := gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "commit", "-q", "--amend", "--allow-empty", "--no-edit", "--date=2001-01-01T00:00:00")
-	reempty := gitIn(t, dir, "rev-parse", "HEAD")
-	// A change outside the directory the command runs in, where
-	// diff.relative is set.
-	gitIn(t, dir, "switch", "-qc", "rel", "main")
-	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
-	os.WriteFile(filepath.Join(dir, "sub", "s"), []byte("s\n"), 0o644)
-	write("outside\n")
-	gitIn(t, dir, "add", "f", "sub/s")
-	gitIn(t, dir, "commit", "-qm", "Rel")
-	relative := gitIn(t, dir, "rev-parse", "HEAD")
-	write("outside, changed\n")
-	gitIn(t, dir, "commit", "-qa", "--amend", "--no-edit")
-	rerelative := gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "config", "diff.relative", "true")
-	// A submodule the checked-out .gitmodules says to ignore, re-pointed.
-	gitIn(t, dir, "switch", "-qc", "sm", "main")
-	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
-	os.WriteFile(filepath.Join(dir, ".gitmodules"), []byte("[submodule \"mod\"]\n\tpath = mod\n\turl = ./x\n\tignore = all\n"), 0o644)
-	gitIn(t, dir, "add", ".gitmodules")
-	gitIn(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+base+",mod")
-	gitIn(t, dir, "commit", "-qm", "Add mod")
-	pointed := gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "update-index", "--cacheinfo", "160000,"+merged+",mod")
-	gitIn(t, dir, "commit", "-q", "--amend", "--no-edit")
-	repointed := gitIn(t, dir, "rev-parse", "HEAD")
-	ctx := inRepo(t, dir)
-
-	for _, c := range []struct {
+	patches := func(t *testing.T) (context.Context, *checkout) {
+		t.Helper()
+		c := newCheckout(t, "sm")
+		c.reply(patchesHistory...)
+		c.reading(patchesReads...)
+		return inRepo(t, c), c
+	}
+	for _, tc := range []struct {
 		name        string
 		before, now string
 		refuse      bool
 	}{
-		{"the same merge", merged, merged, false},
-		{"a merge resolved again", merged, remerged, true},
-		{"the same empty commit", empty, empty, false},
-		{"an empty commit remade", empty, reempty, true},
-		{"an ignored submodule re-pointed", pointed, repointed, true},
+		{"the same merge", mergedID, mergedID, false},
+		{"a merge resolved again", mergedID, remergedID, true},
+		{"the same empty commit", emptyID, emptyID, false},
+		{"an empty commit remade", emptyID, reemptyID, true},
+		{"an ignored submodule re-pointed", pointedID, repointedID, true},
 	} {
-		err := checkPatches(ctx, "pr", base, c.before, base, c.now)
-		if c.refuse != (err != nil) || err != nil && !refusedWell(err) {
-			t.Errorf("%s: %v", c.name, err)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, _ := patches(t)
+			err := checkPatches(ctx, "pr", stackMainID, tc.before, stackMainID, tc.now)
+			if tc.refuse != (err != nil) || err != nil && !refusedWell(err) {
+				t.Errorf("refuse %t: %v", tc.refuse, err)
+			}
+		})
+	}
+	// A change outside the directory the command runs in, where
+	// diff.relative is set. Its answers were recorded there, so this checks
+	// that checkPatches still passes the flags that keep the diff whole.
+	t.Run("a change outside the directory, with diff.relative", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := patches(t)
+		sub := filepath.Join(c.dir, "sub")
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := checkPatches(inRepo(t, filepath.Join(dir, "sub")), "rel", base, relative, base, rerelative); !refusedWell(err) {
-		t.Errorf("a change outside the directory, with diff.relative: %v", err)
-	}
+		if err := checkPatches(git.At(ctx, sub), "rel", stackMainID, relativeID, stackMainID, rerelativeID); !refusedWell(err) {
+			t.Errorf("want a refusal: %v", err)
+		}
+	})
 }

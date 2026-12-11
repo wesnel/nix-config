@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
@@ -28,19 +26,22 @@ type fakeOpen struct {
 	authors map[string]string
 	failPR  bool
 	calls   []string
-	// dir is the checkout, and e the Env Open runs in there, which a test
+	// repo is the checkout, and e the Env Open runs in there, which a test
 	// changes with set and bake.
-	dir string
-	e   env.Env
-	// verifyTimeout, when set, bounds each check of the operator's
-	// signatures.
-	verifyTimeout time.Duration
+	repo *checkout
+	e    env.Env
 }
 
-// ctx is the test's context with f's Env, git aimed at f's checkout, and f
-// for GitHub.
+// ctx is the test's context with f's Env, git aimed at f's checkout and
+// answering as there, and f for GitHub.
 func (f *fakeOpen) ctx(t *testing.T) context.Context {
-	return withOutside(git.At(env.With(t.Context(), f.e), f.dir), outside{graphQL: f.graphQL, verifyTimeout: f.verifyTimeout})
+	return f.answering(t, f.repo.answer)
+}
+
+// answering is ctx with git's answers from answer.
+func (f *fakeOpen) answering(t *testing.T, answer git.Answer) context.Context {
+	ctx := git.Fake(git.At(env.With(t.Context(), f.e), f.repo.dir), answer)
+	return withOutside(ctx, outside{graphQL: f.graphQL})
 }
 
 // set sets vars, each "NAME=value", on f's Env.
@@ -119,36 +120,6 @@ func (f *fakeOpen) graphQL(_ context.Context, query string, vars map[string]any,
 	return json.Unmarshal(encoded, out)
 }
 
-// pushedBranch makes a checkout of o/r, whose operator is t@e, with branch
-// feat one commit "Add feat" past main, which GitHub has at that tip as the
-// checkout last fetched it, with no pull request; it returns the fake and
-// the checkout. Its Env has a state directory of the test's own, which the
-// signature checks of internal/signpass and operatorkey read.
-func pushedBranch(t *testing.T) (*fakeOpen, string) {
-	t.Helper()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, dir, "config", "user.email", "t@e")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Start")
-	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", "main")
-	gitIn(t, dir, "switch", "-qc", "feat")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add feat")
-	f := &fakeOpen{heads: map[string]string{"main": gitIn(t, dir, "rev-parse", "main")}, prs: map[string]int{},
-		dir: dir, e: env.Process().Set("XDG_STATE_HOME=" + t.TempDir())}
-	published(t, f, dir, "feat")
-	return f, dir
-}
-
-// published puts branch on GitHub at its local tip, as a push would.
-func published(t *testing.T, f *fakeOpen, dir, branch string) {
-	t.Helper()
-	f.heads[branch] = gitIn(t, dir, "rev-parse", branch)
-	gitIn(t, dir, "update-ref", "refs/remotes/origin/"+branch, branch)
-	gitIn(t, dir, "config", "branch."+branch+".remote", "origin")
-	gitIn(t, dir, "config", "branch."+branch+".merge", "refs/heads/"+branch)
-}
-
 // TestOpenPushed opens the draft pull request for a branch GitHub already
 // has at the local tip, without creating or ever deleting that branch, and
 // only when its commits are the operator's.
@@ -156,16 +127,15 @@ func TestOpenPushed(t *testing.T) {
 	t.Parallel()
 	t.Run("missing local branch preserves lookup error", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedBranch(t)
+		f := pushedBranch(t)
 		_, err := Open(f.ctx(t), "gone", "", "Add feat", "Why it is needed.", false)
-		var command *exec.ExitError
-		if !errors.As(err, &command) || len(f.calls) != 0 {
+		if code, ok := git.ExitCode(err); !ok || code != 1 || len(f.calls) != 0 {
 			t.Fatalf("missing local branch: %v, mutations %v", err, f.calls)
 		}
 	})
 	t.Run("refused/unsigned matching author", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedBranch(t)
+		f := pushedBranch(t)
 		_, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false)
 		var refusal Refusal
 		if !errors.As(err, &refusal) || len(f.calls) != 0 {
@@ -174,7 +144,7 @@ func TestOpenPushed(t *testing.T) {
 	})
 	t.Run("opens it", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedOperatorBranch(t)
+		f := pushedOperatorBranch(t)
 		// open records the pull request in a plan, so the plans it reads
 		// must be the tests' own, not the home directory's.
 		if c, err := plans.Load(f.e); err != nil || !strings.HasPrefix(c.Dir, filepath.Dir(plansConfig)+string(filepath.Separator)) {
@@ -195,7 +165,7 @@ func TestOpenPushed(t *testing.T) {
 
 	t.Run("dry run", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedOperatorBranch(t)
+		f := pushedOperatorBranch(t)
 		result, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", true)
 		if err != nil {
 			t.Fatal(err)
@@ -208,7 +178,7 @@ func TestOpenPushed(t *testing.T) {
 
 	t.Run("a failed pull request leaves the branch", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedOperatorBranch(t)
+		f := pushedOperatorBranch(t)
 		f.failPR = true
 		if _, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false); err == nil || strings.Contains(err.Error(), "deleted") {
 			t.Errorf("a failed pull request: %v", err)
@@ -220,9 +190,9 @@ func TestOpenPushed(t *testing.T) {
 
 	t.Run("its message is still checked", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add x.")
-		published(t, f, dir, "feat")
+		f := pushedBranch(t)
+		f.repo.ref("refs/heads/feat", periodID)
+		published(f, "feat")
 		_, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false)
 		if _, ok := err.(Refusal); !ok || !strings.Contains(err.Error(), "Add x.") || len(f.calls) != 0 {
 			t.Errorf("a pushed commit ending in a period: %v, calls %v", err, f.calls)
@@ -231,25 +201,25 @@ func TestOpenPushed(t *testing.T) {
 
 	// Each case changes the branch or GitHub, and names what the refusal says.
 	refused := map[string]struct {
-		change func(t *testing.T, f *fakeOpen, dir string)
+		change func(f *fakeOpen)
 		says   string
 	}{
-		"GitHub's head is not the local tip": {func(t *testing.T, f *fakeOpen, dir string) {
-			gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add more")
+		"GitHub's head is not the local tip": {func(f *fakeOpen) {
+			f.repo.ref("refs/heads/feat", unpushedID)
 		}, "at the local tip"},
-		"unsigned commits despite matching author": {func(t *testing.T, f *fakeOpen, dir string) {
-			gitIn(t, dir, "-c", "user.email=other@e", "commit", "-q", "--allow-empty", "-m", "Add theirs")
-			published(t, f, dir, "feat")
+		"unsigned commits despite matching author": {func(f *fakeOpen) {
+			f.repo.ref("refs/heads/feat", theirsID)
+			published(f, "feat")
 		}, "no signature"},
-		"an open pull request": {func(t *testing.T, f *fakeOpen, dir string) {
+		"an open pull request": {func(f *fakeOpen) {
 			f.prs["feat"] = 3
 		}, "already the head of #3"},
 	}
 	for name, c := range refused {
 		t.Run("refused/"+name, func(t *testing.T) {
 			t.Parallel()
-			f, dir := pushedOperatorBranch(t)
-			c.change(t, f, dir)
+			f := pushedOperatorBranch(t)
+			c.change(f)
 			_, err := Open(f.ctx(t), "feat", "", "Add feat", "Why it is needed.", false)
 			var policy Refusal
 			if !errors.As(err, &policy) || !strings.Contains(err.Error(), c.says) || len(f.calls) != 0 {

@@ -165,11 +165,9 @@ func (f *fakeStacks) graphQL(_ context.Context, query string, vars map[string]an
 // not stacked; 8 (g, on a); and 6 (x, on main) by josh.
 func stacksRepo(t *testing.T) *fakeStacks {
 	t.Helper()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, dir, "switch", "-qc", "b")
+	repo := newCheckout(t, "main")
+	repo.remote("origin", "https://github.com/o/r.git")
+	repo.switchTo("b", baseID)
 
 	f := &fakeStacks{
 		prs: map[int]*fakeStackPR{
@@ -184,7 +182,7 @@ func stacksRepo(t *testing.T) *fakeStacks {
 		},
 		stacks: map[int][]int{10: {1, 2}},
 	}
-	f.ctx = withOutside(inRepo(t, dir), outside{graphQL: f.graphQL, stacksREST: f.rest, sleep: func(time.Duration) {}})
+	f.ctx = withOutside(inRepo(t, repo), outside{graphQL: f.graphQL, stacksREST: f.rest, sleep: func(time.Duration) {}})
 	return f
 }
 
