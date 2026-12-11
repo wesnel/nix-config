@@ -1,14 +1,12 @@
 package history
 
 import (
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
 
 func TestFold(t *testing.T) {
@@ -69,7 +67,18 @@ func TestLintMessage(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got := strings.Join(LintMessage(t.Context(), c.message), "; ")
+			// The harness's own repository is publictext's to test; here
+			// git answers as outside any repository, wherever -C aims it.
+			ctx := git.Fake(t.Context(), func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+				if len(args) > 2 && args[0] == "-C" {
+					args = args[2:]
+				}
+				if strings.Join(args, " ") != "rev-parse --show-toplevel" {
+					t.Errorf("git %q has no answer", args)
+				}
+				return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+			})
+			got := strings.Join(LintMessage(ctx, c.message), "; ")
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Errorf("LintMessage(%q) = %q, want %q", c.message, got, c.want)
 			}
@@ -77,16 +86,16 @@ func TestLintMessage(t *testing.T) {
 	}
 }
 
-// TestSquashed runs git's own autosquash over each history and checks
-// Squashed predicts the commits it leaves, messages and authors included.
-func TestSquashed(t *testing.T) {
-	t.Parallel()
-	// GIT_EDITOR=false fails any commit that opens an editor, so NoEditor
-	// must override it.
-	vars := []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_EDITOR=false", "GIT_SEQUENCE_EDITOR=false"}
-	type commit struct{ message, author string }
+// squashCommit is a commit of a history TestSquashed folds; an empty
+// author is "T <t@e>".
+type squashCommit struct{ message, author string }
+
+// squashHistories are the branches TestSquashed folds, each on a base
+// commit "base" on main.
+var squashHistories = func() map[string][]squashCommit {
+	type commit = squashCommit
 	orig := "Orig <o@e>"
-	for name, history := range map[string][]commit{
+	return map[string][]commit{
 		"fixup":             {{"A1\n\nA body", orig}, {"fixup! A1\n\ndropped", ""}},
 		"reword":            {{"A1\n\nA body\n\nCo-Authored-By: X <x@e>", orig}, {"amend! A1\n\nA1\n\nA body", ""}},
 		"amend new subject": {{"A1\n\nA body", orig}, {"B1", ""}, {"amend! A1\n\nA renamed\n\nnew body", ""}},
@@ -100,40 +109,83 @@ func TestSquashed(t *testing.T) {
 		"two targets":       {{"A1", orig}, {"B1", orig}, {"amend! B1\n\nB2", ""}, {"squash! A1\n\nsq", ""}},
 		"same subject":      {{"X\n\nfirst", orig}, {"X\n\nsecond", ""}, {"amend! X\n\nX new", ""}},
 		"no target":         {{"A1", orig}, {"squash! gone\n\nsq", ""}},
-	} {
+	}
+}()
+
+// squashLogs is, for each of squashHistories, Log's command over main..HEAD
+// after git 2.56.0's `git rebase -i --autosquash --force-rebase main` with
+// NoEditor: the commits git's own autosquash left.
+var squashLogs = map[string]string{
+	"amend new subject": "A renamed\n\nnew body\n\x00Orig <o@e>\x01\nB1\n\x00T <t@e>\x01\n",
+	"amend then amend":  "Second\n\x00Orig <o@e>\x01\n",
+	"amend then squash": "Am\n\nsq\n\x00Orig <o@e>\x01\n",
+	"fixup":             "A1\n\nA body\n\x00Orig <o@e>\x01\n",
+	"nested":            "A1\n\nA body\n\nsq\n\x00Orig <o@e>\x01\n",
+	"no target":         "A1\n\x00Orig <o@e>\x01\nsquash! gone\n\nsq\n\x00T <t@e>\x01\n",
+	"reword":            "A1\n\nA body\n\x00Orig <o@e>\x01\n",
+	"same subject":      "X new\n\x00Orig <o@e>\x01\nX\n\nsecond\n\x00T <t@e>\x01\n",
+	"squash":            "A1\n\nA body\n\nmore\n\x00Orig <o@e>\x01\n",
+	"squash no body":    "A1\n\nA body\n\x00Orig <o@e>\x01\n",
+	"squash then amend": "A1\n\nA body\n\nsq\n\nAm\n\x00Orig <o@e>\x01\n",
+	"squash then fixup": "A1\n\nA body\n\nsq\n\x00Orig <o@e>\x01\n",
+	"two targets":       "A1\n\nsq\n\x00Orig <o@e>\x01\nB2\n\x00Orig <o@e>\x01\n",
+}
+
+// TestNoEditor checks NoEditor keeps both of a rebase's editors from running
+// where the operator's environment names one that fails. git answers as
+// 2.56.0 does: the todo list goes to GIT_SEQUENCE_EDITOR, else GIT_EDITOR,
+// and a squash!'s message to GIT_EDITOR, the last value of each winning.
+func TestNoEditor(t *testing.T) {
+	t.Parallel()
+	ctx := git.Fake(t.Context(), func(_ string, environ []string, _ []byte, args []string) ([]byte, string, int) {
+		if strings.Join(args, " ") != "rebase -i --autosquash --force-rebase main" {
+			t.Errorf("unexpected git %q", args)
+			return nil, "", 128
+		}
+		last := map[string]string{}
+		for _, kv := range environ {
+			if name, value, ok := strings.Cut(kv, "="); ok {
+				last[name] = value
+			}
+		}
+		sequence, ok := last["GIT_SEQUENCE_EDITOR"]
+		if !ok {
+			sequence = last["GIT_EDITOR"]
+		}
+		for _, editor := range []string{sequence, last["GIT_EDITOR"]} {
+			if editor != ":" {
+				return nil, "error: there was a problem with the editor '" + editor + "'\n", 1
+			}
+		}
+		return nil, "", 0
+	})
+	ctx = env.With(ctx, env.New(t.TempDir(), "GIT_EDITOR=false", "GIT_SEQUENCE_EDITOR=false"))
+	if _, err := git.In(ctx).RunLong(NoEditor, "rebase", "-i", "--autosquash", "--force-rebase", "main"); err != nil {
+		t.Errorf("rebase with NoEditor: %v", err)
+	}
+}
+
+// TestSquashed checks Squashed predicts the commits git's own autosquash
+// leaves of each history, messages and authors included, as Between reads
+// them from git's log.
+func TestSquashed(t *testing.T) {
+	t.Parallel()
+	for name, history := range squashHistories {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			e := env.Process().In(dir).Set(vars...)
-			run := func(extra []string, args ...string) string {
-				t.Helper()
-				cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
-				cmd.Dir = dir
-				cmd.Env = append(e.Environ(), append([]string{"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e"}, extra...)...)
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, out)
-				}
-				return string(out)
-			}
-			run(nil, "init", "-q", "-b", "main")
-			run([]string{"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e"}, "commit", "-q", "--allow-empty", "-m", "base")
-			run(nil, "switch", "-qc", "br")
 			var commits []Commit
-			for i, c := range history {
+			for _, c := range history {
 				author := c.author
 				if author == "" {
 					author = "T <t@e>"
 				}
-				name, email, _ := strings.Cut(strings.TrimSuffix(author, ">"), " <")
-				file := fmt.Sprintf("f%d", i)
-				os.WriteFile(filepath.Join(dir, file), nil, 0o644)
-				run(nil, "add", file)
-				run([]string{"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email}, "commit", "-q", "--cleanup=verbatim", "-m", c.message)
 				commits = append(commits, Commit{Message: c.message, Author: author})
 			}
-			run(NoEditor, "rebase", "-q", "-i", "--autosquash", "--force-rebase", "main")
-			got, err := Between(env.With(t.Context(), e), "main", "HEAD")
+			ctx := env.With(git.Fake(t.Context(), gittest.Script(t, gittest.Reply{
+				Args:   []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", "main..HEAD"},
+				Stdout: squashLogs[name],
+			})), env.New(t.TempDir()))
+			got, err := Between(ctx, "main", "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}
