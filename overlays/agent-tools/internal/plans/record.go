@@ -58,6 +58,55 @@ func (c Config) Locate(ctx context.Context, session, worktree string) (p Plan, p
 	return p, pick.Part, err == nil
 }
 
+// LocateMade is where a worktree made by a command session ran in the
+// worktree at top goes, with branch, the branch it has checked out ("" for
+// none): the plan and part Locate finds, unless it found them through top,
+// a linked worktree the plan names, rather than through session alone.
+// Such a plan takes it only where one of its files names branch already
+// or it is the one plan in progress that names session. A session starting
+// another plan's worktree from a task worktree would otherwise file it in
+// that worktree's plan, and the plan made for it would then be linked to
+// that one on the branch; agent-plan new files it in the plan it is for.
+func (c Config) LocateMade(ctx context.Context, session, top, branch string) (p Plan, part string, ok bool) {
+	p, part, ok = c.Locate(ctx, session, top)
+	if !ok || !linkedWorktree(ctx, top) || !c.found(FindOptions{Worktree: top}, p) {
+		return p, part, ok
+	}
+	if branch != "" && c.found(FindOptions{Branch: branch}, p) {
+		return p, part, true
+	}
+	if session == "" {
+		return Plan{}, "", false
+	}
+	found, err := c.Find(FindOptions{Session: session})
+	if err != nil {
+		return Plan{}, "", false
+	}
+	var going []string
+	for _, f := range found {
+		if !slices.Contains(going, f.Plan) && inProgress(f.Plan) {
+			going = append(going, f.Plan)
+		}
+	}
+	if len(going) == 1 && going[0] == p.File() {
+		return p, part, true
+	}
+	return Plan{}, "", false
+}
+
+// found is whether a file of p is among those Find lists for o.
+func (c Config) found(o FindOptions, p Plan) bool {
+	found, err := c.Find(o)
+	return err == nil && slices.ContainsFunc(found, func(f Found) bool { return f.Plan == p.File() })
+}
+
+// inProgress is whether the plan whose own file is file takes new work:
+// neither handed back, nor halted, nor carried to another plan.
+func inProgress(file string) bool {
+	props, err := planHeading(file)
+	return err == nil && props["STATUS"] != "handed-back" && props["STATUS"] != "halted" && props[propCarriedTo] == ""
+}
+
 // bestNamed are the plans of found, in Find's order, that name what Locate
 // looks for best: both the session and the worktree, else the session,
 // else the worktree.

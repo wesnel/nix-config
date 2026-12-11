@@ -345,6 +345,109 @@ func testPostSkipsScratchRepos(t *testing.T) {
 	})
 }
 
+// A worktree made from a task worktree, with its branch, goes in that
+// worktree's plan only where the plan names the branch already or is the
+// session's only plan in progress: a session starting several plans'
+// worktrees from one task worktree would otherwise file each in the first,
+// and agent-plan new would then link the two on the branch. The session's
+// own plan, found through the session and not the worktree the command ran
+// in, takes them as before.
+func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// otherStatus is the STATUS of the session's second plan.
+		otherStatus string
+		// named is a branch the plan names before the call, "" for none.
+		named string
+		// fromStranger runs the command in a worktree of a plan that does
+		// not name the session, rather than in the part's.
+		fromStranger bool
+		command      string
+		// existing is a branch the command checks out rather than makes.
+		existing string
+		// part and plan are the part's and the plan's own WORKTREES and
+		// BRANCHES after the call, with NEXT for the new worktree.
+		part, plan [2]string
+	}{
+		{name: "not in the worktree's plan while the session has another in progress", otherStatus: "working",
+			command: "git worktree add -b next ../next",
+			part:    [2]string{"LINKED", "main..part"}, plan: [2]string{"MAIN", "main..loop"}},
+		{name: "nor a task worktree made there", otherStatus: "working",
+			command: "git task-worktree next main",
+			part:    [2]string{"LINKED", "main..part"}, plan: [2]string{"MAIN", "main..loop"}},
+		{name: "in the worktree's plan where it names the branch", otherStatus: "working", named: "main..next",
+			command: "git worktree add ../next next", existing: "next",
+			part: [2]string{"LINKED NEXT", "main..part"}, plan: [2]string{"MAIN", "main..loop main..next"}},
+		{name: "in the worktree's plan where it is the session's only plan in progress", otherStatus: "handed-back",
+			command: "git worktree add -b next ../next",
+			part:    [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop"}},
+		{name: "in the session's own plan from another plan's worktree", otherStatus: "working", fromStranger: true,
+			command: "git worktree add -b next ../next",
+			part:    [2]string{"LINKED", "main..part"}, plan: [2]string{"MAIN NEXT", "main..loop stranger..next"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, main, linked, p := planned(t)
+			cfg, err := plans.Load(env.From(ctx))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			other, err := cfg.New(ctx, plans.NewOptions{Title: "Other work", Slug: "other", Sessions: []string{"claude:s1"},
+				Status: c.otherStatus}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.named != "" {
+				if _, err := p.AddToProperty("", "BRANCHES", c.named, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The session's latest event is in the loop plan, so Locate takes
+			// it over the other plan, as it does the plan a session works on.
+			if _, _, _, err := p.NoteBranch("claude:s1", "main", main.head, main.top, now); err != nil {
+				t.Fatal(err)
+			}
+			dir := linked.top
+			var stranger string
+			if c.fromStranger {
+				w := main.repo.add(filepath.Join(filepath.Dir(main.top), "stranger"), "stranger")
+				made, err := cfg.New(ctx, plans.NewOptions{Title: "A stranger's work", Slug: "stranger",
+					Branches: []string{"main..stranger"}, Worktrees: []string{w.top}}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir, stranger = w.top, made.Plan
+			}
+			next := filepath.Join(filepath.Dir(main.top), "next")
+			if c.existing != "" {
+				main.repo.branch(c.existing, main.head)
+			}
+			main.repo.add(next, "next")
+			postHook(t, ctx, claudeEvent("s1", dir, c.command, ""))
+
+			names := strings.NewReplacer("MAIN", main.top, "LINKED", linked.top, "NEXT", next)
+			partFile := strings.TrimSuffix(p.File(), ".org") + ".P1.org"
+			for _, f := range []struct {
+				file string
+				want [2]string
+			}{{partFile, c.part}, {p.File(), c.plan}, {other.Plan, [2]string{"", ""}}} {
+				for i, name := range []string{"WORKTREES", "BRANCHES"} {
+					if got, want := planProperty(t, f.file, name), names.Replace(f.want[i]); got != want {
+						t.Errorf("%s of %s: %q, want %q", name, filepath.Base(f.file), got, want)
+					}
+				}
+			}
+			if stranger != "" {
+				if got := planProperty(t, stranger, "BRANCHES"); got != "main..stranger" {
+					t.Errorf("the stranger's BRANCHES: %q", got)
+				}
+			}
+		})
+	}
+}
+
 // A worktree of a repository outside scratch is the plan's wherever it
 // lies, a scratch root included, and so is its new branch.
 func testPostFilesWorktreeInScratch(t *testing.T) {

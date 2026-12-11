@@ -326,11 +326,16 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 
 func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
 	name, start, switched := newBranch(g)
-	if (newWorktree(ctx, g) == "" && name == "") || inScratchRepo(ctx, g.dir) {
+	made := newWorktree(ctx, g)
+	if (made == "" && name == "") || inScratchRepo(ctx, g.dir) {
+		return
+	}
+	p, part, ok := factPlan(ctx, c, session, g.dir, name, made)
+	if !ok {
 		return
 	}
 	state := gitState{dir: g.dir}
-	recordWorktreeFact(ctx, c, session, g, now)
+	recordWorktreeFact(ctx, p, part, made, now)
 	if name == "" {
 		return
 	}
@@ -353,15 +358,29 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	if start != "" {
 		value = start + ".." + name
 	}
-	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
-		if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
-			c.LinkEvidence(ctx, p.File(), now)
-		}
+	if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
+		c.LinkEvidence(ctx, p.File(), now)
 	}
 }
 
-func recordWorktreeFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
-	path := newWorktree(ctx, g)
+// factPlan is the plan and part a branch name, or a worktree made at path
+// made, that a git call in dir made, is filed in: for a worktree, the one
+// plans.Config.LocateMade gives for the branch it has checked out, which
+// keeps a new worktree out of the plan of the task worktree the command
+// ran in; else the plan of the session or of dir's worktree.
+func factPlan(ctx context.Context, c plans.Config, session, dir, name, made string) (plans.Plan, string, bool) {
+	if made == "" {
+		return locateFactPlan(ctx, c, session, dir)
+	}
+	if name == "" {
+		name, _ = gitState{dir: made}.run(ctx, "branch", "--show-current")
+	}
+	return c.LocateMade(ctx, session, toplevel(ctx, dir), name)
+}
+
+// recordWorktreeFact files the worktree a `git worktree add` made at path,
+// "" for none, in part of p, once git shows a worktree there.
+func recordWorktreeFact(ctx context.Context, p plans.Plan, part, path string, now time.Time) {
 	if path == "" {
 		return
 	}
@@ -369,9 +388,7 @@ func recordWorktreeFact(ctx context.Context, c plans.Config, session string, g g
 	if err != nil || toplevel(ctx, real) != real {
 		return
 	}
-	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
-		p.AddToProperty(part, "WORKTREES", real, now)
-	}
+	p.AddToProperty(part, "WORKTREES", real, now)
 }
 
 func recordPushFacts(ctx context.Context, c plans.Config, session, cwd, command string, texts []string, now time.Time) {
