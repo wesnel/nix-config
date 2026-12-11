@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/export"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
@@ -58,13 +60,28 @@ type script struct {
 // directory of the test's own.
 func newScript(t *testing.T, c plans.Config, dir string) *script {
 	t.Helper()
-	s := &script{clock: now, ctx: env.With(t.Context(), env.Process().Set("XDG_STATE_HOME="+t.TempDir()))}
+	ctx := git.Fake(t.Context(), outsideRepository(t))
+	s := &script{clock: now, ctx: env.With(ctx, env.Process().Set("XDG_STATE_HOME="+t.TempDir()))}
 	var out bytes.Buffer
 	s.w = Watch{Dir: dir, Config: c, Out: &out,
 		Now:  func() time.Time { return s.clock },
 		Sync: func() (plans.SyncState, error) { return s.sync, nil },
 		Pull: func() { s.pulls++ }}
 	return s
+}
+
+// outsideRepository answers git as it answers in a plans directory outside
+// any repository: rev-parse --show-toplevel fails, and the plans code reads
+// that as no repository. Any other command fails t.
+func outsideRepository(t *testing.T) git.Answer {
+	t.Helper()
+	return func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		if slices.Contains(args, "rev-parse") && slices.Contains(args, "--show-toplevel") {
+			return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+		}
+		t.Errorf("git %q has no answer outside a repository", args)
+		return nil, "fatal: unscripted", 128
+	}
 }
 
 func (s *script) run(t *testing.T, steps ...func()) []string {
@@ -105,7 +122,7 @@ func watchFixture(t *testing.T) (plans.Config, plans.Plan, string) {
 	t.Helper()
 	root := t.TempDir()
 	c := plans.Config{Dir: filepath.Join(root, "notes", "agents"), Host: "box"}
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Loop", Slug: "loop", Goal: "Run the loop."}, day)
+	made, err := c.New(git.Fake(t.Context(), outsideRepository(t)), plans.NewOptions{Title: "Loop", Slug: "loop", Goal: "Run the loop."}, day)
 	if err != nil {
 		t.Fatal(err)
 	}

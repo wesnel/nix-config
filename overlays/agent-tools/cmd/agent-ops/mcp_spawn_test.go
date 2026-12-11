@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
@@ -26,13 +25,8 @@ func TestAgentSpawnTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := filepath.Join(dir, "repo")
-	for _, args := range [][]string{{"init", "-q", "-b", "main", repo}, {"-C", repo, "-c", "user.name=T", "-c", "user.email=t@e",
-		"-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "First"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Env = gitenv.Without(os.Environ())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+	if err := os.Mkdir(repo, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	form := filepath.Join(dir, "form")
 	fake := filepath.Join(dir, "emacsclient")
@@ -51,6 +45,7 @@ func TestAgentSpawnTool(t *testing.T) {
 	}
 	ctx := env.With(t.Context(), env.New(dir, append(hostpaths.TestBaked(filepath.Join(dir, "config"), filepath.Join(dir, "state")),
 		"PATH="+os.Getenv("PATH"), "HOME="+filepath.Join(dir, "home"), "AGENT_SPAWN_DEPTH=1")...))
+	ctx = git.Fake(ctx, checkout(t, repo, false))
 	r := callTool(ctx, "agent_spawn", map[string]any{"worktree": repo, "harness": "codex", "dir": repo, "prompt": "Review it"}, "")
 	text := fmt.Sprint(r["content"])
 	if r["isError"] != false || !strings.Contains(text, `"buffer": "*agent-spawn: codex repo*"`) || !strings.Contains(text, `"depth": 2`) {

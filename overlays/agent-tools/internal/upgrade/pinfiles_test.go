@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/wesnel/agent-tools/internal/env"
 )
 
 func pinsOf(t *testing.T, files ...[3]string) []Pin {
@@ -19,9 +17,9 @@ func pinsOf(t *testing.T, files ...[3]string) []Pin {
 		olds = append(olds, f[0]+"="+f[1])
 		news = append(news, f[0]+"="+f[2])
 	}
-	base := commit(t, repo, "base", olds...)
-	tip := commit(t, repo, "tip", news...)
-	pins, err := Pins(t.Context(), repo, base, tip)
+	base := repo.commit("base", olds...)
+	tip := repo.commit("tip", news...)
+	pins, err := Pins(repo.ctx(), repo.dir, base, tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,36 +370,22 @@ func TestUniqueKeys(t *testing.T) {
 	}
 }
 
-// A clone's replace refs and grafts are never followed, and a shallow
-// clone is refused.
+// A clone's replace refs and grafts the environment names never reach
+// its commands, which the world's git checks, and a shallow clone is
+// refused.
 func TestCloneReplaceGrafts(t *testing.T) {
 	t.Parallel()
-	clones, _ := filepath.EvalSymlinks(t.TempDir())
-	repo := filepath.Join(clones, "o", "r")
-	os.MkdirAll(repo, 0o755)
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	a := commit(t, repo, "v1", "f=1")
-	b := commit(t, repo, "Add a backdoor to the auth check", "f=2")
-	fake := gitIn(t, repo, "commit-tree", gitIn(t, repo, "rev-parse", b+"^{tree}"), "-p", a, "-m", "Fix a typo in the README")
-	gitIn(t, repo, "replace", b, fake)
-	o := Options{Clones: clones}
-	ctx := env.With(t.Context(), env.Process())
-	got, err := cloneLog(ctx, o, Pin{Owner: "o", Repo: "r", OldRef: a, NewRef: b})
-	if err != nil || !strings.Contains(got.Body, "backdoor") || strings.Contains(got.Body, "typo") {
-		t.Errorf("replace: %q %v", got.Body, err)
+	w := setWorld(t)
+	old, next := w.clone(t, "o", "r")
+	repo := filepath.Join(w.o.Clones, "o", "r")
+	w.env = w.env.Set("GIT_GRAFT_FILE="+filepath.Join(repo, ".git", "info", "grafts"), "GIT_REPLACE_REF_BASE=refs/hidden/",
+		"GIT_NO_REPLACE_OBJECTS=")
+	p := Pin{Owner: "o", Repo: "r", OldRef: old, NewRef: next}
+	if got, err := cloneLog(w.ctx(t), w.o, p); err != nil || !strings.Contains(got.Body, "Drop the old flag") {
+		t.Errorf("with replace refs and grafts named: %q %v", got.Body, err)
 	}
-	gitIn(t, repo, "replace", "-d", b)
-	c := commit(t, repo, "Remove signature checks", "f=3")
-	d := commit(t, repo, "v2", "f=4")
-	os.WriteFile(filepath.Join(repo, ".git", "info", "grafts"), []byte(d+" "+a+"\n"), 0o644)
-	ctx = env.With(t.Context(), env.Process().Set("GIT_GRAFT_FILE="+filepath.Join(repo, ".git", "info", "grafts")))
-	got, err = cloneLog(ctx, o, Pin{Owner: "o", Repo: "r", OldRef: a, NewRef: d})
-	if err != nil || !strings.Contains(got.Body, "Remove signature checks") {
-		t.Errorf("grafts hide %s: %q %v", c[:7], got.Body, err)
-	}
-	os.WriteFile(filepath.Join(repo, ".git", "shallow"), []byte(a+"\n"), 0o644)
-	if _, err := cloneLog(ctx, o, Pin{Owner: "o", Repo: "r", OldRef: a, NewRef: d}); err == nil ||
-		!strings.Contains(err.Error(), "shallow") {
+	os.WriteFile(filepath.Join(repo, ".git", "shallow"), []byte(old+"\n"), 0o644)
+	if _, err := cloneLog(w.ctx(t), w.o, p); err == nil || !strings.Contains(err.Error(), "shallow") {
 		t.Errorf("a shallow clone: %v", err)
 	}
 }

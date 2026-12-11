@@ -1,31 +1,61 @@
 package agentspawn
 
 import (
+	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitenv.Without(os.Environ())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+// checkout is a work tree and what git reports there: its top, its git
+// directory and its repository's, all absolute.
+type checkout struct{ top, gitDir, common string }
+
+// answerIn answers git as git 2.56.0 answers in checkouts, and outside any
+// repository elsewhere, so that these tests start no git process. A
+// command it was not written for fails t.
+func answerIn(t *testing.T, checkouts ...checkout) git.Answer {
+	return func(dir string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		if len(args) > 2 && args[0] == "-C" {
+			dir, args = args[1], args[2:]
+		}
+		var in *checkout
+		for i, c := range checkouts {
+			if dir == c.top || strings.HasPrefix(dir, c.top+"/") {
+				in = &checkouts[i]
+			}
+		}
+		if in == nil {
+			return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+		}
+		inGitDir := dir == in.common || strings.HasPrefix(dir, in.common+"/")
+		line := func(s string) ([]byte, string, int) { return []byte(s + "\n"), "", 0 }
+		switch strings.Join(args, " ") {
+		case "rev-parse --show-toplevel":
+			if inGitDir {
+				return nil, "fatal: this operation must be run in a work tree\n", 128
+			}
+			return line(in.top)
+		case "rev-parse --absolute-git-dir":
+			return line(in.gitDir)
+		case "rev-parse --path-format=absolute --git-common-dir":
+			return line(in.common)
+		case "rev-parse --is-inside-work-tree":
+			return line(strconv.FormatBool(!inGitDir))
+		}
+		t.Errorf("git %q in %s has no answer", args, dir)
+		return nil, "fatal: unscripted\n", 128
 	}
-	return strings.TrimSpace(string(out))
 }
 
 // fixture is a repository with a linked worktree, another repository, and
@@ -36,6 +66,13 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 type fixture struct {
 	main, linked, other, args, path string
 	cfg                             Config
+	// answer is git's, in the three checkouts.
+	answer git.Answer
+}
+
+// in is ctx for a command run as e describes, with git answered in f.
+func (f fixture) in(t *testing.T, e env.Env) context.Context {
+	return env.With(git.Fake(t.Context(), f.answer), e)
 }
 
 func newFixture(t *testing.T) fixture {
@@ -51,14 +88,17 @@ func newFixture(t *testing.T) fixture {
 		args:   filepath.Join(dir, "args"),
 		path:   filepath.Join(dir, "path"),
 	}
-	for _, d := range []string{f.main, f.other} {
+	// The directories are on disk, as Run checks they are; git's answers
+	// for them are as `git worktree add -b topic linked` leaves them.
+	for _, d := range []string{filepath.Join(f.main, ".git"), filepath.Join(f.other, ".git"), f.linked} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		gitIn(t, d, "init", "-q", "-b", "main")
-		gitIn(t, d, "commit", "-q", "--allow-empty", "-m", "First")
 	}
-	gitIn(t, f.main, "worktree", "add", "-q", "-b", "topic", f.linked)
+	f.answer = answerIn(t,
+		checkout{f.main, filepath.Join(f.main, ".git"), filepath.Join(f.main, ".git")},
+		checkout{f.linked, filepath.Join(f.main, ".git", "worktrees", "linked"), filepath.Join(f.main, ".git")},
+		checkout{f.other, filepath.Join(f.other, ".git"), filepath.Join(f.other, ".git")})
 	fake := filepath.Join(dir, "emacsclient")
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + f.args +
 		"\nprintf '%s' \"$PATH\" > " + f.path +
@@ -73,8 +113,7 @@ func newFixture(t *testing.T) fixture {
 // run is Run from caller, with the environment vars.
 func (f fixture) run(t *testing.T, caller string, req Request, vars ...string) (Result, error) {
 	t.Helper()
-	ctx := env.With(t.Context(), env.New(caller, append([]string{"PATH=" + os.Getenv("PATH")}, vars...)...))
-	return Run(ctx, f.cfg, req)
+	return Run(f.in(t, env.New(caller, append([]string{"PATH=" + os.Getenv("PATH")}, vars...)...)), f.cfg, req)
 }
 
 // sent is the arguments the fake emacsclient got, or nil where it never ran.
@@ -241,7 +280,7 @@ func TestRun(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		bin := filepath.Join(filepath.Dir(f.main), "caller-bin")
-		ctx := env.With(t.Context(), env.New(f.main, "PATH="+bin+":"+os.Getenv("PATH")))
+		ctx := f.in(t, env.New(f.main, "PATH="+bin+":"+os.Getenv("PATH")))
 		if _, err := Run(ctx, f.cfg, Request{Harness: "claude", Dir: f.linked, Prompt: "Go"}); err != nil {
 			t.Fatal(err)
 		}
@@ -300,7 +339,7 @@ func TestReadLispString(t *testing.T) {
 func TestPromptRoots(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	ctx := env.With(t.Context(), env.New(f.linked, "PATH="+os.Getenv("PATH"), "TMPDIR=/scratch"))
+	ctx := f.in(t, env.New(f.linked, "PATH="+os.Getenv("PATH"), "TMPDIR=/scratch"))
 	got := promptRoots(ctx)
 	if !slices.Contains(got, f.linked) || !slices.Contains(got, "/scratch") || slices.Contains(got, f.main) {
 		t.Errorf("roots %q, want the caller's work tree %s and /scratch", got, f.linked)
@@ -318,7 +357,7 @@ func TestReadPrompt(t *testing.T) {
 	// With no agent-tools config, the guard counts all of $HOME a
 	// credential: a home of the fixture's own keeps that off the files.
 	home := filepath.Join(filepath.Dir(f.main), "home")
-	ctx := env.With(t.Context(), env.New(f.main, "TMPDIR="+filepath.Dir(f.main), "HOME="+home))
+	ctx := f.in(t, env.New(f.main, "TMPDIR="+filepath.Dir(f.main), "HOME="+home))
 	write := func(t *testing.T, path, text string) string {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {

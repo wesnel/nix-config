@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -16,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -107,7 +106,7 @@ func (c Config) gitRawAs(ctx context.Context, extra []string, args ...string) (s
 	if c.SSHConfig != "" {
 		pre = append(pre, "-c", "core.sshCommand="+c.sshCommand())
 	}
-	cmd := env.Command(ctx, "git", append(pre, args...)...)
+	cmd := git.Command(ctx, append(pre, args...)...)
 	cmd.Env = append(append(gitenv.Without(cmd.Env), "GIT_TERMINAL_PROMPT=0"), extra...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -738,7 +737,7 @@ func (c Config) plansStaged(ctx context.Context, at string) (bool, error) {
 		return false, err
 	}
 	_, err = c.git(ctx, append([]string{"diff", "--cached", "--quiet", at, "--", rel}, notesDirs...)...)
-	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+	if code, ok := git.ExitCode(err); ok && code == 1 {
 		return true, nil
 	}
 	return false, err
@@ -958,7 +957,7 @@ func (c Config) clone(ctx context.Context) (cloned bool, note string, err error)
 	}
 	timed, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	cmd := env.Command(timed, "git", append(args, "clone", "-q", c.Remote, repo)...)
+	cmd := git.Command(timed, append(args, "clone", "-q", c.Remote, repo)...)
 	cmd.Env = append(gitenv.Without(cmd.Env), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return false, fmt.Sprintf("cloning %s failed, so plans are not synced: %s", c.Remote, strings.TrimSpace(string(out))), nil

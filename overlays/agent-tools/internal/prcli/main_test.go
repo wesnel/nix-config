@@ -6,14 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
-	"github.com/wesnel/agent-tools/internal/gitenv/gitenvtest"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/loop"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -69,13 +68,8 @@ func TestRun(t *testing.T) {
 	t.Run("GIT_DIR names another repository", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		cmd := exec.Command("git", "init", "-q", "-b", "main")
-		cmd.Dir, cmd.Env = dir, gitenv.Without(os.Environ())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git init: %v\n%s", err, out)
-		}
-		_, decoy := gitenvtest.DecoyEnv(t)
-		ctx := env.With(t.Context(), env.Process().Set(decoy...).Without("GIT_WORK_TREE").In(dir))
+		ctx := git.Fake(t.Context(), checkout(t, dir))
+		ctx = env.With(ctx, env.Process().Set("GIT_DIR=/decoy/.git").Without("GIT_WORK_TREE").In(dir))
 		var stdout, stderr bytes.Buffer
 		if code := Run(ctx, "end", nil, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "GIT_DIR") {
 			t.Errorf("exit %d\n%s", code, stderr.String())
@@ -116,18 +110,41 @@ func posting(t *testing.T) (context.Context, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"remote", "add", "origin", "https://github.com/o/r.git"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, gitenv.Without(os.Environ())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_CALLS\"\nexit 1\n"), 0o755)
 	e := env.Process()
 	e = e.Set("FAKE_GH_CALLS="+calls, "PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "PR_LOOP_MODE=bots").In(dir)
-	return env.With(t.Context(), e), dir, calls
+	return env.With(git.Fake(t.Context(), checkout(t, dir)), e), dir, calls
+}
+
+// checkout answers git as git 2.56.0 answered in a new checkout at dir
+// whose origin is github.com/o/r, taking a GIT_DIR in the command's
+// environment as its git directory, as git does.
+func checkout(t *testing.T, dir string) git.Answer {
+	return func(_ string, environ []string, _ []byte, args []string) ([]byte, string, int) {
+		gitDir := dir + "/.git"
+		if i := slices.IndexFunc(environ, func(v string) bool { return strings.HasPrefix(v, "GIT_DIR=") }); i >= 0 {
+			gitDir = strings.TrimPrefix(environ[i], "GIT_DIR=")
+		}
+		switch strings.Join(args, " ") {
+		case "rev-parse --show-toplevel":
+			return []byte(dir + "\n"), "", 0
+		case "rev-parse --absolute-git-dir":
+			return []byte(gitDir + "\n"), "", 0
+		case "-C " + dir + " rev-parse --absolute-git-dir":
+			return []byte(dir + "/.git\n"), "", 0
+		case "config --list --show-scope -z":
+			return []byte("local\x00core.repositoryformatversion\n0\x00local\x00core.filemode\ntrue\x00" +
+				"local\x00core.bare\nfalse\x00local\x00core.logallrefupdates\ntrue\x00local\x00core.ignorecase\ntrue\x00" +
+				"local\x00core.precomposeunicode\ntrue\x00local\x00remote.origin.url\nhttps://github.com/o/r.git\x00" +
+				"local\x00remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\x00" +
+				"command\x00core.hookspath\n/dev/null\x00command\x00core.fsmonitor\nfalse\x00"), "", 0
+		case "remote -v":
+			return []byte("origin\thttps://github.com/o/r.git (fetch)\norigin\thttps://github.com/o/r.git (push)\n"), "", 0
+		}
+		t.Errorf("unexpected git %q", args)
+		return nil, "", 128
+	}
 }
 
 // agent-pr may run outside the sandbox with the operator's login, so text

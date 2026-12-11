@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,43 +15,11 @@ import (
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-func run(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 const zero = "0000000000000000000000000000000000000000"
 
-// fork builds a checkout whose origin is a private fork of a public
-// upstream: upstream's history is public, the fork's own commits are not.
-// It returns a context whose Env is in the checkout, the checkout, the
-// fork's private commit and a new commit on public history.
-func fork(t *testing.T) (ctx context.Context, dir, private, fix string) {
-	t.Helper()
-	dir = t.TempDir()
-	run(t, dir, "init", "-q", "-b", "main")
-	run(t, dir, "commit", "-q", "--allow-empty", "-m", "public base")
-	base := run(t, dir, "rev-parse", "HEAD")
-	run(t, dir, "commit", "-q", "--allow-empty", "-m", "private work")
-	private = run(t, dir, "rev-parse", "HEAD")
-	run(t, dir, "remote", "add", "origin", "git@github.com:org/private.git")
-	run(t, dir, "remote", "add", "upstream", "https://github.com/org/public")
-	run(t, dir, "remote", "add", "mirror", "git@git.sr.ht:~me/mirror")
-	run(t, dir, "update-ref", "refs/remotes/origin/main", private)
-	run(t, dir, "update-ref", "refs/remotes/upstream/main", base)
-	run(t, dir, "switch", "-q", "-c", "fix", base)
-	run(t, dir, "commit", "-q", "--allow-empty", "-m", "new public fix")
-	fix = run(t, dir, "rev-parse", "HEAD")
-	ctx = env.With(t.Context(), env.Process().In(dir).Set("GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"))
-	return ctx, dir, private, fix
-}
-
+// TestCheck pushes from a checkout whose origin is a private fork of a
+// public upstream: upstream's history is public, the fork's own commits are
+// not. history says what the checkout holds.
 func TestCheck(t *testing.T) {
 	t.Parallel()
 
@@ -74,32 +41,29 @@ func TestCheck(t *testing.T) {
 	}
 
 	// Each case names the commit it pushes: the fork's private commit, or
-	// the new commit on public history.
+	// the new commit on public history. The allowed cases set AllowKey to
+	// the repository they name.
 	cases := []struct {
 		name    string
 		url     string
 		updates func(private, fix string) []Update
-		allow   string
 		refused bool
 	}{
-		{"private history to a public repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, "", true},
-		{"private history to upstream", "https://github.com/org/public", func(p, _ string) []Update { return push(p) }, "", true},
-		{"new work on public history", "git@github.com:org/other-public.git", func(_, f string) []Update { return push(f) }, "", false},
-		{"to the private repository itself", "git@github.com:org/private.git", func(p, _ string) []Update { return push(p) }, "", false},
-		{"to a host other than GitHub", "git@git.sr.ht:~me/mirror", func(p, _ string) []Update { return push(p) }, "", false},
-		{"allowed for this repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, "org/other-public", false},
-		{"allowed for another repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, "org/public", true},
-		{"deleting a branch", "git@github.com:org/other-public.git", func(p, _ string) []Update { return deleting(p) }, "", false},
-		{"visibility unknown", "git@github.com:org/unknown.git", func(_, f string) []Update { return push(f) }, "", true},
+		{"private history to a public repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, true},
+		{"private history to upstream", "https://github.com/org/public", func(p, _ string) []Update { return push(p) }, true},
+		{"new work on public history", "git@github.com:org/other-public.git", func(_, f string) []Update { return push(f) }, false},
+		{"to the private repository itself", "git@github.com:org/private.git", func(p, _ string) []Update { return push(p) }, false},
+		{"to a host other than GitHub", "git@git.sr.ht:~me/mirror", func(p, _ string) []Update { return push(p) }, false},
+		{"allowed for this repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, false},
+		{"allowed for another repository", "git@github.com:org/other-public.git", func(p, _ string) []Update { return push(p) }, true},
+		{"deleting a branch", "git@github.com:org/other-public.git", func(p, _ string) []Update { return deleting(p) }, false},
+		{"visibility unknown", "git@github.com:org/unknown.git", func(_, f string) []Update { return push(f) }, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			ctx, dir, private, fix := fork(t)
-			if c.allow != "" {
-				run(t, dir, "config", AllowKey, c.allow)
-			}
-			err := Check(ctx, c.url, c.updates(private, fix), lookup)
+			ctx, commits := answered(t)
+			err := Check(ctx, c.url, c.updates(commits["private work"], commits["new public fix"]), lookup)
 			var r refusal.Refusal
 			if c.refused != errors.As(err, &r) {
 				t.Errorf("refused = %v, want %v (err: %v)", err != nil, c.refused, err)
@@ -126,9 +90,9 @@ func TestGitHub(t *testing.T) {
 		fmt.Fprint(w, `{"private":true}`)
 	}))
 	t.Cleanup(srv.Close)
-	ctx, _, _, fix := fork(t)
+	ctx, commits := answered(t)
 	ctx = gh.WithAPI(env.With(ctx, env.From(ctx).Set("GH_TOKEN="+token)), srv.URL)
-	if err := Check(ctx, "https://github.com/org/hidden", []Update{{"refs/heads/x", fix, "refs/heads/x", zero}}, GitHub()); err != nil {
+	if err := Check(ctx, "https://github.com/org/hidden", []Update{{"refs/heads/x", commits["new public fix"], "refs/heads/x", zero}}, GitHub()); err != nil {
 		t.Errorf("a push to a repository GitHub calls private, asked with the Env's token: %v", err)
 	}
 	if asked.Load() == 0 {

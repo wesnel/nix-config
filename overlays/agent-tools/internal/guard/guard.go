@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -75,13 +76,13 @@ const (
 // runs; `--reviewer` the one a reviewer agent's definition adds beside it,
 // which also keeps the agent to reading. An event it cannot read, or a
 // denial it cannot write, goes to stderr with exit 2, Claude Code's status
-// for a blocked call, and a tool input it cannot read is denied.
-func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return mainIn(env.With(context.Background(), env.Process()), args, stdin, stdout, stderr)
+// for a blocked call, and a tool input it cannot read is denied. The Env
+// of ctx, its variables and working directory, stands for the guard's own.
+func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return mainIn(ctx, args, stdin, stdout, stderr)
 }
 
-// mainIn is Main run under the Env of ctx: its variables and working
-// directory stand for the guard's own.
+// mainIn is Main, which the tests call by this name.
 func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	who := baseline
 	switch {
@@ -1556,6 +1557,24 @@ func scratchRepo(ctx context.Context, sub string, rest []string, expands []bool,
 // a refusal.
 var repoTimeout = 5 * time.Second
 
+// gitDeadlineKey is the context key of withGitDeadline's deadline.
+type gitDeadlineKey struct{}
+
+// withGitDeadline is ctx with d in place of repoTimeout for each git
+// timedGit runs under it, so a test's stalled git ends without that wait.
+func withGitDeadline(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, gitDeadlineKey{}, d)
+}
+
+// gitDeadline bounds each git timedGit runs under ctx: repoTimeout, or
+// what withGitDeadline gave ctx.
+func gitDeadline(ctx context.Context) time.Duration {
+	if d, ok := ctx.Value(gitDeadlineKey{}).(time.Duration); ok {
+		return d
+	}
+	return repoTimeout
+}
+
 // openedRepo is the git directory, common directory and work tree git
 // opens in dir, as git itself finds them: through a .git file and its
 // commondir, and core.worktree. It is none, and ok, where dir does not
@@ -1571,7 +1590,7 @@ func openedRepo(ctx context.Context, dir string) (paths []string, ok bool) {
 	run := func(args ...string) (string, string, error) {
 		ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 		defer cancel()
-		cmd := env.Command(ctx, "git", append([]string{"-C", dir}, args...)...)
+		cmd := git.Command(ctx, append([]string{"-C", dir}, args...)...)
 		cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -1615,7 +1634,7 @@ func configFileEntries(ctx context.Context, path string) (entries [][2]string, r
 	}
 	ctx, cancel := context.WithTimeout(ctx, repoTimeout)
 	defer cancel()
-	cmd := env.Command(ctx, "git", "config", "--file", path, "--null", "--list")
+	cmd := git.Command(ctx, "config", "--file", path, "--null", "--list")
 	cmd.Env = append(gitenv.Without(cmd.Env), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {

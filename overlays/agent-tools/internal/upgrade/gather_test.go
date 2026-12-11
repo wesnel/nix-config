@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
 
 // fakeNix stands in for `nix flake prefetch --json -- github:O/R/REF`: it
@@ -47,7 +50,12 @@ done
 `
 
 type world struct {
+	t *testing.T
 	o Options
+	// clones are the local clones, by directory, and diffs the changelog
+	// diffs, as diffAnswer takes them, that the world's git answers.
+	clones map[string]*clone
+	diffs  map[string]string
 	// env is the environment the fakes run in, which ctx carries.
 	env env.Env
 	// api is the test's GitHub, which ctx sends every call to.
@@ -74,9 +82,9 @@ func (w *world) calls(t *testing.T) (github []string, programs string) {
 	return append([]string{}, w.requests...), string(data)
 }
 
-// ctx carries w's Env and GitHub.
+// ctx carries w's Env, GitHub and git.
 func (w *world) ctx(t *testing.T) context.Context {
-	return gh.WithAPI(env.With(t.Context(), w.env), w.api)
+	return git.Fake(gh.WithAPI(env.With(t.Context(), w.env), w.api), w.git)
 }
 
 // setWorld puts fake nix and go first on the PATH of an Env, serves
@@ -85,7 +93,7 @@ func (w *world) ctx(t *testing.T) context.Context {
 func setWorld(t *testing.T) *world {
 	t.Helper()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	w := &world{log: filepath.Join(root, "log"), store: filepath.Join(root, "store"), mods: filepath.Join(root, "mods"),
+	w := &world{t: t, clones: map[string]*clone{}, diffs: map[string]string{}, log: filepath.Join(root, "log"), store: filepath.Join(root, "store"), mods: filepath.Join(root, "mods"),
 		releases: "[]", compareBody: `{"status": "ahead", "ahead_by": 2, "behind_by": 0, "total_commits": 2,
 			"commits": [{"sha": "1111111111111111", "commit": {"message": "Add x\n\nbody"}}, {"sha": "2222222222222222", "commit": {"message": "Fix y"}}]}`}
 	bin := filepath.Join(root, "bin")
@@ -159,16 +167,122 @@ func writeFiles(t *testing.T, dir string, files ...string) {
 	}
 }
 
-// clone makes a local clone of owner/repo with two commits after a root,
-// and returns the root and the last.
+// Every clone's commits: Start, then Add the widget, then Drop the old
+// flag.
+const (
+	startID  = "0b750dabfa10ddd57ab702ba14124fc2fde0b860"
+	widgetID = "a4e7dd629eef4437b6ec9367cce02e323afa2b2f"
+	dropID   = "a77043f2bd2a2a29ebdb66e4cabb77215f7b6bff"
+)
+
+// clone makes a local clone of owner/repo, and returns its first commit
+// and its last.
 func (w *world) clone(t *testing.T, owner, repo string) (string, string) {
 	t.Helper()
 	dir := filepath.Join(w.o.Clones, owner, repo)
-	os.MkdirAll(dir, 0o755)
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	old := commit(t, dir, "Start")
-	commit(t, dir, "Add the widget")
-	return old, commit(t, dir, "Drop the old flag")
+	os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	w.clones[dir] = &clone{answer: gittest.Script(t,
+		gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-path", "shallow"}, Stdout: dir + "/.git/shallow\n"},
+		gittest.Reply{Args: []string{"cat-file", "-e", "--end-of-options", startID + "^{commit}"}},
+		gittest.Reply{Args: []string{"cat-file", "-e", "--end-of-options", dropID + "^{commit}"}},
+		gittest.Reply{Args: []string{"rev-list", "--count", "--end-of-options", dropID + ".." + startID}, Stdout: "0\n"},
+		gittest.Reply{Args: []string{"rev-list", "--count", "--end-of-options", startID + ".." + dropID}, Stdout: "2\n"},
+		gittest.Reply{Args: []string{"log", "--no-merges", "--no-show-signature", "--no-decorate", "--no-color", "--format=%h %s",
+			"--end-of-options", startID + ".." + dropID}, Stdout: "a77043f Drop the old flag\na4e7dd6 Add the widget\n"},
+	)}
+	return startID, dropID
+}
+
+// clone is a local clone: answer gives git 2.56.0's replies to its
+// commands, once run has checked their config and environment.
+type clone struct {
+	answer git.Answer
+	// config is what the clone's own .git/config adds to `git config
+	// --list --show-scope -z`.
+	config string
+	// bounded says the clone's own commands start after their bound has
+	// passed, so none may be answered.
+	bounded bool
+}
+
+// The configuration and environment every command in a clone must run
+// with, as cloneConfig and localGit are meant to be.
+var (
+	wantCloneConfig = []string{"-c", "log.showSignature=false", "-c", "gpg.program=false", "-c", "gpg.ssh.program=false",
+		"-c", "gpg.x509.program=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat",
+		"-c", "pager.log=false", "-c", "log.mailmap=false", "-c", "core.sshCommand=false"}
+	wantCloneEnv = map[string]string{"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0",
+		"GIT_SSH_COMMAND": "false", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null"}
+)
+
+// git answers the git commands Gather runs: clones' and diffs'.
+func (w *world) git(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+	switch {
+	case len(args) == 6 && args[0] == "-C" && w.clones[args[1]] != nil &&
+		slices.Equal(args[2:], []string{"config", "--list", "--show-scope", "-z"}):
+		// A clone's config, as CheckConfig reads it.
+		return []byte("local\x00core.repositoryformatversion\n0\x00local\x00core.filemode\ntrue\x00local\x00core.bare\nfalse\x00" +
+			"local\x00core.logallrefupdates\ntrue\x00local\x00core.ignorecase\ntrue\x00local\x00core.precomposeunicode\ntrue\x00" +
+			w.clones[args[1]].config + "command\x00core.hookspath\n/dev/null\x00command\x00core.fsmonitor\nfalse\x00"), "", 0
+	case len(args) > 3+len(wantCloneConfig) && args[0] == "--no-replace-objects" && args[1] == "-C" && w.clones[args[2]] != nil:
+		return w.clones[args[2]].run(w.t, dir, env, args[3:])
+	}
+	return diffAnswer(w.t, w.diffs, args)
+}
+
+func (c *clone) run(t *testing.T, dir string, env []string, args []string) ([]byte, string, int) {
+	if c.bounded {
+		t.Errorf("git %q ran in the clone after its bound had passed", args)
+	}
+	if !slices.Equal(args[:len(wantCloneConfig)], wantCloneConfig) {
+		t.Errorf("a command in the clone runs with config %q", args)
+	}
+	got := map[string][]string{}
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		got[name] = append(got[name], value)
+	}
+	for name, values := range got {
+		if name == "GIT_CONFIG_PARAMETERS" || name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(name, "GIT_CONFIG_VALUE_") || name == "GIT_REPLACE_REF_BASE" {
+			t.Errorf("a command in the clone runs with %s=%q", name, values)
+		}
+	}
+	// A variable set twice takes its last value, as os/exec passes it.
+	for name, value := range wantCloneEnv {
+		if values := got[name]; len(values) == 0 || values[len(values)-1] != value {
+			t.Errorf("a command in the clone runs with %s=%q, want %q last", name, values, value)
+		}
+	}
+	return c.answer(dir, env, nil, args[len(wantCloneConfig):])
+}
+
+// diffAnswer answers `git diff --no-index` of two changelog paths from
+// diffs, by the longest key that ends the path on the side that has it,
+// at a / or whole: git 2.56.0's output, with {A} and {Z} for the two paths
+// without their leading /.
+func diffAnswer(t *testing.T, diffs map[string]string, args []string) ([]byte, string, int) {
+	if len(args) != 11 || !slices.Equal(args[:9], []string{"-c", "core.hooksPath=/dev/null", "diff", "--no-index", "--no-color",
+		"--no-ext-diff", "--no-textconv", "-U1", "--"}) {
+		t.Errorf("unanswered git %q", args)
+		return nil, "", 128
+	}
+	a, z := args[9], args[10]
+	path := z
+	if z == os.DevNull {
+		path = a
+	}
+	var out, matched string
+	for key, diff := range diffs {
+		if (path == key || strings.HasSuffix(path, "/"+key)) && len(key) > len(matched) {
+			out, matched = diff, key
+		}
+	}
+	if matched == "" {
+		t.Errorf("no diff for %s and %s", a, z)
+		return nil, "", 128
+	}
+	return []byte(strings.NewReplacer("{A}", strings.TrimPrefix(a, "/"), "{Z}", strings.TrimPrefix(z, "/")).Replace(out)), "", 1
 }
 
 func flakePin(owner, repo, old, next string) Pin {
@@ -194,6 +308,8 @@ func TestGatherFlake(t *testing.T) {
 	old, next := w.clone(t, "acme", "lib")
 	w.tree(t, "acme", "lib", old, "sha256-o=", "CHANGELOG.md=# 1.0\n", "src/x=1\n")
 	w.tree(t, "acme", "lib", next, "sha256-n=", "CHANGELOG.md=# 1.1\n\n- BREAKING: the old flag is gone\n\n# 1.0\n", "src/x=2\n")
+	w.diffs["CHANGELOG.md"] = "diff --git a/{A} b/{Z}\nindex 2515647..3ea7e17 100644\n--- a/{A}\n+++ b/{Z}\n" +
+		"@@ -1 +1,5 @@\n+# 1.1\n+\n+- BREAKING: the old flag is gone\n+\n # 1.0\n"
 	w.releases = `[{"tag_name": "v1.2", "name": "later", "body": "after", "published_at": "2023-11-20T00:00:00Z"},
 		{"tag_name": "v1.1", "name": "one", "body": "Drops the old flag.", "published_at": "2023-11-15T12:00:00Z"},
 		{"tag_name": "v1.0", "name": "zero", "body": "before", "published_at": "2023-11-01T00:00:00Z"}]`
@@ -249,6 +365,8 @@ func TestGatherPrivateRepos(t *testing.T) {
 			old, next := w.clone(t, c.owner, "lib")
 			w.tree(t, c.owner, "lib", old, "sha256-o=", "CHANGELOG.md=# 1.0\n")
 			w.tree(t, c.owner, "lib", next, "sha256-n=", "CHANGELOG.md=# 1.1\n\n# 1.0\n")
+			w.diffs["CHANGELOG.md"] = "diff --git a/{A} b/{Z}\nindex 2515647..0bb9e4b 100644\n--- a/{A}\n+++ b/{Z}\n" +
+				"@@ -1 +1,3 @@\n+# 1.1\n+\n # 1.0\n"
 			w.private[c.owner+"/lib"] = c.private
 			w.o.Private, w.o.Own = c.patterns, c.own
 			got := Gather(w.ctx(t), []Pin{flakePin(c.owner, "lib", old, next)}, w.o)
@@ -308,6 +426,8 @@ func TestGatherNixpkgs(t *testing.T) {
 	notes := "nixos/doc/manual/release-notes/rl-2611.section.md="
 	w.tree(t, "nixos", "nixpkgs", old, "sha256-o=", notes+"# 26.11\n")
 	w.tree(t, "nixos", "nixpkgs", next, "sha256-n=", notes+"# 26.11\n\n- services.x.enable is renamed\n")
+	w.diffs["release-notes"] = "diff --git a/{A}/rl-2611.section.md b/{Z}/rl-2611.section.md\nindex 93243cc..182eddb 100644\n" +
+		"--- a/{A}/rl-2611.section.md\n+++ b/{Z}/rl-2611.section.md\n@@ -1 +1,3 @@\n # 26.11\n+\n+- services.x.enable is renamed\n"
 	got := Gather(w.ctx(t), []Pin{flakePin("nixos", "nixpkgs", old, next)}, w.o)
 	if len(got) != 1 || len(got[0].Texts) != 2 {
 		t.Fatalf("gathered %+v", got)
@@ -369,6 +489,8 @@ func TestGatherGoModule(t *testing.T) {
 	p := Pin{Key: "go.mod#github.com/a/b", Kind: "go-module", Module: "github.com/a/b", Owner: "a", Repo: "b",
 		Old: "v1.0.0", New: "v1.1.0", OldRef: "v1.0.0", NewRef: "v1.1.0", OldTag: "v1.0.0", NewTag: "v1.1.0"}
 	w.releases = `[]`
+	w.diffs["CHANGELOG.md"] = "diff --git a/{A} b/{Z}\nindex 6c51f3c..0a1d2c5 100644\n--- a/{A}\n+++ b/{Z}\n" +
+		"@@ -1 +1,4 @@\n+## 1.1.0\n+- Renames Run to Start\n+\n ## 1.0.0\n"
 	got := Gather(w.ctx(t), []Pin{p}, w.o)
 	if len(got) != 1 || !got[0].Read() || !strings.Contains(got[0].Texts[0].Body, "+- Renames Run to Start") {
 		t.Fatalf("gathered %+v", got)
@@ -392,6 +514,8 @@ func TestGatherGoModule(t *testing.T) {
 	writeFiles(t, filepath.Join(w3.mods, "github.com_a_b_v2@v2.0.0"), "CHANGELOG.md=## 2.0.0\n- Drops Run\n\n## 1.9.0\n")
 	major := Pin{Key: "go.mod#github.com/a/b/v2", Kind: "go-module", Module: "github.com/a/b/v2", OldModule: "github.com/a/b",
 		Owner: "a", Repo: "b", Old: "v1.9.0", New: "v2.0.0", OldRef: "v1.9.0", NewRef: "v2.0.0"}
+	w3.diffs["CHANGELOG.md"] = "diff --git a/{A} b/{Z}\nindex 8616a9b..a4a7071 100644\n--- a/{A}\n+++ b/{Z}\n" +
+		"@@ -1 +1,4 @@\n+## 2.0.0\n+- Drops Run\n+\n ## 1.9.0\n"
 	got = Gather(w3.ctx(t), []Pin{major}, w3.o)
 	if _, programs := w3.calls(t); len(got) != 1 || !got[0].Read() || !strings.Contains(got[0].Texts[0].Body, "+- Drops Run") ||
 		!strings.Contains(programs, "-- github.com/a/b@v1.9.0 github.com/a/b/v2@v2.0.0 ") {
@@ -403,6 +527,8 @@ func TestGatherGoModule(t *testing.T) {
 	w5 := setWorld(t)
 	writeFiles(t, filepath.Join(w5.mods, "github.com_fork1_c@v1.0.0"), "CHANGELOG.md=## 1.0.0\n")
 	writeFiles(t, filepath.Join(w5.mods, "github.com_fork2_c@v1.0.0"), "CHANGELOG.md=## 1.0.0\n- Forked\n")
+	w5.diffs["CHANGELOG.md"] = "diff --git a/{A} b/{Z}\nindex 6c51f3c..d6b560c 100644\n--- a/{A}\n+++ b/{Z}\n" +
+		"@@ -1 +1,2 @@\n ## 1.0.0\n+- Forked\n"
 	forked := goModulePin("go.mod#github.com/x/c", "go.mod", "github.com/fork1/c", "v1.0.0", "github.com/fork2/c", "v1.0.0")
 	got = Gather(w5.ctx(t), []Pin{forked}, w5.o)
 	if _, programs := w5.calls(t); len(got) != 1 || !got[0].Read() || !strings.Contains(got[0].Texts[0].Body, "+- Forked") ||

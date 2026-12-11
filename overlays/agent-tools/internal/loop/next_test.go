@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
@@ -28,10 +30,53 @@ func nextStep(t *testing.T, f *fakeOpen, branch string) NextStep {
 }
 
 // signPass is the start of the sign-pass Next hands over: it names the
-// worktree dir, so the operator may run it from any directory.
-func signPass(t *testing.T, dir string) string {
-	t.Helper()
-	return "git sign-pass -C " + shellQuote(gitIn(t, dir, "rev-parse", "--show-toplevel"))
+// worktree, so the operator may run it from any directory.
+func signPass(c *checkout) string {
+	return "git sign-pass -C " + shellQuote(c.dir)
+}
+
+// renameBranch renames branch from to, as `git branch -m FROM TO` does.
+func renameBranch(c *checkout, from, to string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refs["refs/heads/"+to] = c.refs["refs/heads/"+from]
+	delete(c.refs, "refs/heads/"+from)
+	for _, key := range []string{"remote", "merge"} {
+		if value, ok := c.config["branch."+from+"."+key]; ok {
+			c.config["branch."+to+"."+key] = value
+			delete(c.config, "branch."+from+"."+key)
+		}
+	}
+	if c.branch == from {
+		c.branch = to
+	}
+}
+
+// renameRemote renames remote from to, as `git remote rename FROM TO` does.
+func renameRemote(c *checkout, from, to string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.remotes[to] = c.remotes[from]
+	delete(c.remotes, from)
+	for _, ref := range slices.Collect(maps.Keys(c.refs)) {
+		if rest, ok := strings.CutPrefix(ref, "refs/remotes/"+from+"/"); ok {
+			c.refs["refs/remotes/"+to+"/"+rest] = c.refs[ref]
+			delete(c.refs, ref)
+		}
+	}
+	for key, value := range c.config {
+		if strings.HasPrefix(key, "branch.") && strings.HasSuffix(key, ".remote") && value == from {
+			c.config[key] = to
+		}
+	}
+}
+
+// unpublished puts c on a new branch at id, one commit past main, which
+// the push guard lets go public, with what git's object check says of id.
+func unpublished(c *checkout, branch, id string) {
+	c.set("push-guard.allowPublic", "o/r")
+	c.switchTo(branch, id)
+	c.reply(gittest.Reply{Args: []string{"cat-file", "--batch-check=%(objectname) %(objecttype)"}, Stdout: id + " commit\n"})
 }
 
 // TestNext gives each state of a branch its one next step, from pushedBranch's
@@ -41,27 +86,27 @@ func TestNext(t *testing.T) {
 	for _, state := range []string{"fetch", "push", "upstream"} {
 		t.Run("quoted operands/"+state, func(t *testing.T) {
 			t.Parallel()
-			f, dir := pushedBranch(t)
+			f := pushedBranch(t)
+			c := f.repo
 			branch, remote := "feat'`true`", "origin'`true`"
-			gitIn(t, dir, "remote", "rename", "origin", remote)
-			gitIn(t, dir, "branch", "-m", "feat", branch)
-			var sign []string
+			renameRemote(c, "origin", remote)
+			renameBranch(c, "feat", branch)
+			tip := featID
 			if state == "push" {
-				sign = signing(t, dir)
-				gitIn(t, dir, append(sign, "--amend", "--no-edit", "--allow-empty")...)
+				tip = signedFeatID
 			}
-			tip := gitIn(t, dir, "rev-parse", "HEAD")
+			c.ref("refs/heads/"+branch, tip)
 			f.heads[branch], f.prs[branch] = tip, 7
-			gitIn(t, dir, "update-ref", "refs/remotes/"+remote+"/"+branch, tip)
-			gitIn(t, dir, "config", "branch."+branch+".remote", remote)
-			gitIn(t, dir, "config", "branch."+branch+".merge", "refs/heads/"+branch)
+			c.ref("refs/remotes/"+remote+"/"+branch, tip)
+			c.set("branch."+branch+".remote", remote)
+			c.set("branch."+branch+".merge", "refs/heads/"+branch)
 			switch state {
 			case "fetch":
-				f.heads[branch] = gitIn(t, dir, "rev-parse", "main")
+				f.heads[branch] = startID
 			case "push":
-				gitIn(t, dir, append(sign, "--allow-empty", "-m", "Add local work")...)
+				c.ref("refs/heads/"+branch, signedLocalID)
 			case "upstream":
-				gitIn(t, dir, "config", "branch."+branch+".merge", "refs/heads/main")
+				c.set("branch."+branch+".merge", "refs/heads/main")
 			}
 			step := nextStep(t, f, branch)
 			command := ""
@@ -100,10 +145,8 @@ func TestNext(t *testing.T) {
 	}
 	t.Run("not on GitHub: open it, signed or not", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
-		gitIn(t, dir, "config", "push-guard.allowPublic", "o/r")
-		gitIn(t, dir, "switch", "-qc", "fresh", "main")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add fresh")
+		f := pushedBranch(t)
+		unpublished(f.repo, "fresh", freshID)
 		step, ok := nextStep(t, f, "fresh").(ToOpen)
 		if !ok || step.Kind != "open" || !strings.HasPrefix(step.Command, "agent-pr open --title") || !strings.HasSuffix(step.Command, " fresh") {
 			t.Errorf("fresh: %+v", step)
@@ -112,7 +155,7 @@ func TestNext(t *testing.T) {
 
 	t.Run("on GitHub with no pull request: open it", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedOperatorBranch(t)
+		f := pushedOperatorBranch(t)
 		if step, ok := nextStep(t, f, "feat").(ToOpen); !ok || !strings.HasSuffix(step.Command, " feat") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
@@ -120,8 +163,8 @@ func TestNext(t *testing.T) {
 
 	t.Run("unsigned on GitHub with no pull request: signing authority blocks opening", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedBranch(t)
-		sshOperatorProfile(t, f)
+		f := pushedBranch(t)
+		operatorProfile(t, f)
 		step, ok := nextStep(t, f, "feat").(Blocked)
 		if !ok || !strings.Contains(step.Why, "no signature") {
 			t.Errorf("unsigned published branch: %#v", nextStep(t, f, "feat"))
@@ -129,20 +172,20 @@ func TestNext(t *testing.T) {
 	})
 
 	t.Run("a pull request with unsigned commits: the operator signs and pushes", func(t *testing.T) {
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
 		step, ok := nextStep(t, f, "feat").(ToSign)
-		if !ok || step.Command != signPass(t, dir)+" --push --notify ID feat" || step.Notify != "agent-plan sign-id --branch feat" || step.PR != 7 {
+		if !ok || step.Command != signPass(f.repo)+" --push --notify ID feat" || step.Notify != "agent-plan sign-id --branch feat" || step.PR != 7 {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
 	})
 
 	t.Run("a pull request at the signed tip: nothing", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		gitIn(t, dir, append(signing(t, dir), "--amend", "--no-edit", "--allow-empty")...)
-		published(t, f, dir, "feat")
+		f.repo.ref("refs/heads/feat", signedFeatID)
+		published(f, "feat")
 		if step, ok := nextStep(t, f, "feat").(Done); !ok || step.PR != 7 || step.Kind != "complete" || !strings.Contains(step.text(), "publication complete") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
@@ -150,22 +193,21 @@ func TestNext(t *testing.T) {
 
 	t.Run("GitHub behind the signed tip: the operator pushes", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		sign := signing(t, dir)
-		gitIn(t, dir, append(sign, "--amend", "--no-edit", "--allow-empty")...)
-		published(t, f, dir, "feat")
-		gitIn(t, dir, append(sign, "--allow-empty", "-m", "Add more")...)
-		if step, ok := nextStep(t, f, "feat").(ToPush); !ok || step.Command != signPass(t, dir)+" --push --notify ID feat" {
+		f.repo.ref("refs/heads/feat", signedFeatID)
+		published(f, "feat")
+		f.repo.ref("refs/heads/feat", signedMoreID)
+		if step, ok := nextStep(t, f, "feat").(ToPush); !ok || step.Command != signPass(f.repo)+" --push --notify ID feat" {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
 	})
 
 	t.Run("rewritten signed tip is blocked even with the same tree", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		gitIn(t, dir, append(signing(t, dir), "--amend", "--no-edit", "--allow-empty")...)
+		f.repo.ref("refs/heads/feat", signedFeatID)
 		if _, ok := nextStep(t, f, "feat").(Blocked); !ok {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
@@ -173,11 +215,11 @@ func TestNext(t *testing.T) {
 
 	t.Run("unsigned local history cannot replace remote commits", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add remote work")
-		published(t, f, dir, "feat")
-		gitIn(t, dir, "reset", "--hard", "HEAD^")
+		f.repo.ref("refs/heads/feat", remoteWorkID)
+		published(f, "feat")
+		f.repo.ref("refs/heads/feat", featID)
 		if step := nextStep(t, f, "feat"); step == nil {
 			t.Fatal("no next state")
 		} else if _, ok := step.(Blocked); !ok {
@@ -187,9 +229,9 @@ func TestNext(t *testing.T) {
 
 	t.Run("empty local range cannot hide remote commits", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		gitIn(t, dir, "reset", "--hard", "main")
+		f.repo.ref("refs/heads/feat", startID)
 		if step := nextStep(t, f, "feat"); step == nil {
 			t.Fatal("no next state")
 		} else if _, ok := step.(Blocked); !ok {
@@ -199,10 +241,10 @@ func TestNext(t *testing.T) {
 
 	t.Run("branch arguments survive shell parsing", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		branch := "feat'`true`"
-		gitIn(t, dir, "branch", "-m", "feat", branch)
-		published(t, f, dir, branch)
+		renameBranch(f.repo, "feat", branch)
+		published(f, branch)
 		f.prs[branch] = 7
 		step, ok := nextStep(t, f, branch).(ToSign)
 		if !ok {
@@ -223,11 +265,9 @@ func TestNext(t *testing.T) {
 
 	t.Run("an unpublished quoted branch has one literal open argument", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		branch := "fresh'`true`"
-		gitIn(t, dir, "config", "push-guard.allowPublic", "o/r")
-		gitIn(t, dir, "switch", "-qc", branch, "main")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add quoted branch")
+		unpublished(f.repo, branch, quotedID)
 		step, ok := nextStep(t, f, branch).(ToOpen)
 		if !ok {
 			t.Fatalf("next state: %#v", nextStep(t, f, branch))
@@ -244,9 +284,9 @@ func TestNext(t *testing.T) {
 
 	t.Run("GitHub moved since the last fetch: fetch first", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
-		f.heads["feat"] = gitIn(t, dir, "rev-parse", "main")
+		f.heads["feat"] = startID
 		if step, ok := nextStep(t, f, "feat").(Blocked); !ok || !strings.Contains(step.Why, "git fetch origin feat") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
@@ -254,8 +294,8 @@ func TestNext(t *testing.T) {
 
 	t.Run("no commits of its own: nothing", func(t *testing.T) {
 		t.Parallel()
-		f, dir := pushedBranch(t)
-		gitIn(t, dir, "branch", "empty", "main")
+		f := pushedBranch(t)
+		f.repo.ref("refs/heads/empty", startID)
 		if step, ok := nextStep(t, f, "empty").(Done); !ok || step.Kind != "complete" {
 			t.Errorf("empty: %#v", nextStep(t, f, "empty"))
 		}
@@ -263,7 +303,7 @@ func TestNext(t *testing.T) {
 
 	t.Run("another user's pull request: blocked", func(t *testing.T) {
 		t.Parallel()
-		f, _ := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"], f.authors = 7, map[string]string{"feat": "someone-else"}
 		if step, ok := nextStep(t, f, "feat").(Blocked); !ok || !strings.Contains(step.Why, "#7 is not a same-repository pull request by me") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
@@ -271,7 +311,7 @@ func TestNext(t *testing.T) {
 	})
 
 	t.Run("the current branch by default, and the text", func(t *testing.T) {
-		f, dir := pushedBranch(t)
+		f := pushedBranch(t)
 		f.prs["feat"] = 7
 		steps, err := Next(f.ctx(t), nil)
 		if err != nil {
@@ -279,7 +319,7 @@ func TestNext(t *testing.T) {
 		}
 		text := FormatNext(steps)
 		if !strings.HasPrefix(text, "feat: sign:") || !strings.Contains(text, "\n  agent-plan sign-id --branch feat\n") ||
-			!strings.Contains(text, "\n  "+signPass(t, dir)+" --push --notify ID feat\n") {
+			!strings.Contains(text, "\n  "+signPass(f.repo)+" --push --notify ID feat\n") {
 			t.Errorf("text:\n%s", text)
 		}
 		data, err := json.Marshal(steps)
@@ -296,10 +336,7 @@ func TestNext(t *testing.T) {
 
 // Next only reads, so the guard runs it as a read: with its config and state
 // homes and the repository's git directory read-only, it still checks the
-// operator's signatures, and leaves every file in them as it was. It runs no
-// signature verifier either, which would write in the operator's GNUPGHOME
-// (a trust database, a keybox): the verifier here is a stand-in for gpg's
-// writes, an ssh-keygen that first writes a file in GNUPGHOME.
+// operator's signatures, and leaves every file in them as it was.
 func TestNextWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -315,25 +352,21 @@ func TestNextWritesNothing(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			f, dir := pushedBranch(t)
-			_, sign := sshOperatorProfile(t, f)
-			gitIn(t, dir, append(sign, "--amend", "--no-edit", "--allow-empty")...)
-			published(t, f, dir, "feat")
+			f := pushedOperatorBranch(t)
 			if c.pr != 0 {
 				f.prs["feat"] = c.pr
 			}
 			if c.ahead {
-				gitIn(t, dir, append(sign, "--allow-empty", "-m", "Add more")...)
+				f.repo.ref("refs/heads/feat", signedMoreID)
 			}
-			gnupg := t.TempDir()
-			f.set("GNUPGHOME=" + gnupg)
-			verifier := filepath.Join(t.TempDir(), "ssh-keygen")
-			if err := os.WriteFile(verifier, []byte("#!/bin/sh\necho \"$*\" >> \"$GNUPGHOME/verified\"\nexec ssh-keygen \"$@\"\n"), 0o755); err != nil {
+			// The git directory is not .git, which a sandbox may keep the
+			// test from making.
+			f.repo.gitDir = filepath.Join(f.repo.dir, "git")
+			if err := os.MkdirAll(filepath.Join(f.repo.gitDir, "objects"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			gitIn(t, dir, "config", "gpg.ssh.program", verifier)
-			dirs := []string{hostpaths.BakedConfigHome(f.e), hostpaths.BakedStateHome(f.e), f.e.Get("XDG_STATE_HOME"), filepath.Join(dir, ".git")}
-			before := files(t, append(dirs, gnupg)...)
+			dirs := []string{hostpaths.BakedConfigHome(f.e), hostpaths.BakedStateHome(f.e), f.e.Get("XDG_STATE_HOME"), f.repo.gitDir}
+			before := files(t, dirs...)
 			readOnly(t, dirs...)
 			step := nextStep(t, f, "feat")
 			data, _ := json.Marshal(step)
@@ -342,7 +375,7 @@ func TestNextWritesNothing(t *testing.T) {
 			if got.Kind != c.kind {
 				t.Errorf("step %#v, want %s", step, c.kind)
 			}
-			if after := files(t, append(dirs, gnupg)...); !maps.Equal(before, after) {
+			if after := files(t, dirs...); !maps.Equal(before, after) {
 				t.Errorf("next wrote files:\nbefore %v\nafter  %v", before, after)
 			}
 		})

@@ -30,9 +30,9 @@ type fakeCI struct {
 	checks map[string][]fakeCheck // by commit
 	base   []fakeCheck
 	tick   func()
-	// dir is the checkout, and ctx aims the package's git at it, with f
+	// repo is the checkout, and ctx aims the package's git at it, with f
 	// for GitHub and clock for the time.
-	dir   string
+	repo  *checkout
 	ctx   context.Context
 	clock time.Time
 }
@@ -90,19 +90,17 @@ func (f *fakeCI) graphQL(_ context.Context, query string, vars map[string]any, o
 // that sleeps without waiting, since a wait is minutes long.
 func ciRepo(t *testing.T) *fakeCI {
 	t.Helper()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, dir, "switch", "-qc", "feat")
+	repo := newCheckout(t, "main")
+	repo.remote("origin", "https://github.com/o/r.git")
+	repo.switchTo("feat", baseID)
 
-	f := &fakeCI{dir: dir, clock: time.Unix(0, 0), checks: map[string][]fakeCheck{}, prs: map[int]*fakeCIPR{
+	f := &fakeCI{repo: repo, clock: time.Unix(0, 0), checks: map[string][]fakeCheck{}, prs: map[int]*fakeCIPR{
 		1: {author: "me", state: "OPEN", head: "feat", headOid: "a1", branchOid: "a1"},
 		2: {author: "josh", state: "OPEN", head: "theirs", headOid: "b1", branchOid: "b1"},
 		3: {author: "me", state: "MERGED", head: "done", headOid: "c1", branchOid: "c1"},
 		4: {author: "me", state: "OPEN", head: "forked", cross: true, headOid: "d1", branchOid: "d1"},
 	}}
-	f.ctx = withOutside(inRepo(t, dir), outside{graphQL: f.graphQL, now: func() time.Time { return f.clock },
+	f.ctx = withOutside(inRepo(t, repo), outside{graphQL: f.graphQL, now: func() time.Time { return f.clock },
 		sleep: func(d time.Duration) {
 			f.clock = f.clock.Add(d)
 			if f.tick != nil {
@@ -141,9 +139,9 @@ func TestCITargets(t *testing.T) {
 	t.Run("branch with an upstream", func(t *testing.T) {
 		t.Parallel()
 		f := ciRepo(t)
-		gitIn(t, f.dir, "branch", "mine")
-		gitIn(t, f.dir, "config", "branch.mine.remote", "origin")
-		gitIn(t, f.dir, "config", "branch.mine.merge", "refs/heads/feat")
+		f.repo.ref("refs/heads/mine", baseID)
+		f.repo.set("branch.mine.remote", "origin")
+		f.repo.set("branch.mine.merge", "refs/heads/feat")
 		if got, err := targets(f, "mine"); err != nil || !reflect.DeepEqual(got, []int{1}) {
 			t.Errorf("branch with an upstream: %v, %v", got, err)
 		}
@@ -170,7 +168,7 @@ func TestCITargets(t *testing.T) {
 	t.Run("branch without a PR", func(t *testing.T) {
 		t.Parallel()
 		f := ciRepo(t)
-		gitIn(t, f.dir, "switch", "-qc", "unpublished")
+		f.repo.switchTo("unpublished", baseID)
 		if _, err := targets(f); !refused(err) {
 			t.Errorf("a branch without a PR: %v", err)
 		}
@@ -179,7 +177,7 @@ func TestCITargets(t *testing.T) {
 	t.Run("detached HEAD", func(t *testing.T) {
 		t.Parallel()
 		f := ciRepo(t)
-		gitIn(t, f.dir, "switch", "-q", "--detach")
+		f.repo.switchTo("", "")
 		if _, err := targets(f); !refused(err) {
 			t.Errorf("a detached HEAD: %v", err)
 		}

@@ -43,7 +43,7 @@ func TestObserved(t *testing.T) {
 			if err != nil || len(waiting) != 1 || waiting[0].Event != back.ID {
 				t.Fatalf("waiting %+v: %v", waiting, err)
 			}
-			if cp, ok := c.Checkpoint(t.Context(), "abc", ""); !ok || cp.Key != back.ID {
+			if cp, ok := c.Checkpoint(testCtx(t), "abc", ""); !ok || cp.Key != back.ID {
 				t.Fatalf("checkpoint %+v %v", cp, ok)
 			}
 			if state == "started" {

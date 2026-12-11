@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -1493,8 +1492,7 @@ func (u *urlPush) snapshot(ctx context.Context, env []string) error {
 		if run.Err() != nil {
 			return fmt.Errorf("%s: %w: %w", what, run.Err(), err)
 		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 2 {
+		if code, ok := git.ExitCode(err); ok && code == 2 {
 			break
 		}
 		var done context.CancelFunc

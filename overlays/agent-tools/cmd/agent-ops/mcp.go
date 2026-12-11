@@ -603,7 +603,7 @@ func callTool(ctx context.Context, name string, raw map[string]any, threadID str
 		if err != nil {
 			return refused(err)
 		}
-		if err := guard.AuthorizeGitStage(grant.Session, grant.Agent, worktree); err != nil {
+		if err := guard.AuthorizeGitStage(ctx, grant.Session, grant.Agent, worktree); err != nil {
 			return refused(err)
 		}
 		// The worktree whose ownership was just checked, links resolved.

@@ -5,25 +5,15 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/git"
-	"github.com/wesnel/agent-tools/internal/gitenv"
-	"github.com/wesnel/agent-tools/internal/gitenv/gitenvtest"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
-
-// inRepo is the test's context with an Env of its own, this process's as
-// TestMain left it with vars set, and git aimed at dir (git.At), which
-// drops any GIT_DIR and GIT_WORK_TREE among vars from what git sees.
-func inRepo(t *testing.T, dir string, vars ...string) context.Context {
-	t.Helper()
-	return git.At(env.With(t.Context(), env.Process().Set(vars...)), dir)
-}
 
 func TestIdentity(t *testing.T) {
 	t.Parallel()
@@ -81,35 +71,39 @@ func TestCheckFixups(t *testing.T) {
 	t.Parallel()
 	c := func(message string) Commit { return Commit{Message: message, Author: "T <t@e>"} }
 	a, b := c("A first"), c("B second")
+	// The messages are checked in a directory outside any repository.
+	elsewhere, dir := newCheckout(t, "main"), t.TempDir()
+	elsewhere.outside(dir)
+	ctx := elsewhere.fake(env.With(t.Context(), env.Process().In(dir)))
 
 	t.Run("fixups and nested fixups", func(t *testing.T) {
 		fix := c("fixup! A first\n\nReview-Thread: x")
 		nested := c("fixup! fixup! B second")
-		if err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{a, b, fix, nested}); err != nil {
+		if err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{a, b, fix, nested}); err != nil {
 			t.Errorf("fixups refused: %v", err)
 		}
 	})
 
 	t.Run("plain commit", func(t *testing.T) {
-		if err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{a, b, c("stray")}); err == nil {
+		if err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{a, b, c("stray")}); err == nil {
 			t.Error("a plain commit was accepted")
 		}
 	})
 
 	t.Run("fixup of another branch's commit", func(t *testing.T) {
-		if err := checkFixups(t.Context(), "br", []Commit{a}, []Commit{a, c("fixup! elsewhere")}); err == nil {
+		if err := checkFixups(ctx, "br", []Commit{a}, []Commit{a, c("fixup! elsewhere")}); err == nil {
 			t.Error("a fixup of another branch's commit was accepted")
 		}
 	})
 
 	t.Run("rewritten original", func(t *testing.T) {
-		if err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{c("A reworded"), b}); err == nil {
+		if err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{c("A reworded"), b}); err == nil {
 			t.Error("a rewritten original was accepted")
 		}
 	})
 
 	t.Run("fixup of an amend", func(t *testing.T) {
-		if err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{a, b, c("fixup! amend! A first\n\nignored")}); err != nil {
+		if err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{a, b, c("fixup! amend! A first\n\nignored")}); err != nil {
 			t.Errorf("a fixup! of an amend! refused: %v", err)
 		}
 	})
@@ -120,7 +114,7 @@ func TestCheckFixups(t *testing.T) {
 		"amend of fixup": "amend! fixup! A first\n\nA renamed",
 	} {
 		t.Run("rewrite/"+name, func(t *testing.T) {
-			if err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{a, b, c(rewrite)}); err == nil || !strings.Contains(err.Error(), "--fixup=<commit>") {
+			if err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{a, b, c(rewrite)}); err == nil || !strings.Contains(err.Error(), "--fixup=<commit>") {
 				t.Errorf("%q: %v", rewrite, err)
 			}
 		})
@@ -132,7 +126,7 @@ func TestCheckFixups(t *testing.T) {
 		"fixup! A first\n\nAs in thread tZ1Cm.\n\nReview-Thread: x":  "tZ1Cm",
 	} {
 		t.Run("trailer/"+problem, func(t *testing.T) {
-			err := checkFixups(t.Context(), "br", []Commit{a, b}, []Commit{a, b, c(message)})
+			err := checkFixups(ctx, "br", []Commit{a, b}, []Commit{a, b, c(message)})
 			if _, ok := err.(Refusal); !ok || !strings.Contains(err.Error(), problem) || !strings.Contains(err.Error(), `"fixup! A first"`) ||
 				!refusal.SaysInstead(err.Error()) {
 				t.Errorf("%q: %v", message, err)
@@ -223,47 +217,91 @@ func TestCheckOpen(t *testing.T) {
 // branches: parent on trunk and child on parent, each adding a file; aside,
 // on trunk but not on parent; empty, with no commits of its own; period,
 // whose commit's subject ends with one; reworded, with an amend! that fixes
-// it; and attributed, whose fixup! credits a co-author.
+// it; attributed, whose fixup! credits a co-author; and grandchild, on child.
+// The commit IDs and git's answers about them are a real git's, from
+// commits by T <t@e> at 2026-01-01T00:00:00Z; pushed adds what GitHub has.
 type localStack struct {
-	dir, trunk, parent, child string
-	// ctx aims the package's git at dir.
+	*checkout
+	trunk, parent, child, grandchild string
+	// ctx aims the package's git at the checkout.
 	ctx context.Context
 }
 
+const (
+	localTrunk      = "8445fe50fd7305b8952e82bb51f17134c0ea10e1"
+	localParent     = "e351c81bff82d7a220ae87e735fa4c09e052849c"
+	localChild      = "637ed7d39522af8569d01dfc0a73b52987143edf"
+	localGrandchild = "1991a5fec0d74264248776b797c37ad3d9d201d2"
+)
+
 func newLocalStack(t *testing.T) *localStack {
 	t.Helper()
-	s := &localStack{dir: t.TempDir()}
-	dir := s.dir
-	write := func(name string) { os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o644) }
-	gitIn(t, dir, "init", "-q", "-b", "trunk")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, dir, "remote", "add", "another", "git@github.com:o/r.git")
-	gitIn(t, dir, "remote", "add", "fork", "https://github.com/f/r.git")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	s.trunk = gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "update-ref", "refs/remotes/origin/trunk", s.trunk)
-	gitIn(t, dir, "switch", "-qc", "parent")
-	write("p")
-	gitIn(t, dir, "add", "p")
-	gitIn(t, dir, "commit", "-qm", "parent")
-	s.parent = gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "switch", "-qc", "child")
-	write("c")
-	gitIn(t, dir, "add", "c")
-	gitIn(t, dir, "commit", "-qm", "child")
-	s.child = gitIn(t, dir, "rev-parse", "HEAD")
-	gitIn(t, dir, "switch", "-qc", "aside", "trunk")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "aside")
-	gitIn(t, dir, "branch", "empty", "trunk")
-	gitIn(t, dir, "switch", "-qc", "period", "trunk")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add x.")
-	gitIn(t, dir, "switch", "-qc", "reworded")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "amend! Add x.", "-m", "Add x")
-	gitIn(t, dir, "switch", "-qc", "attributed", "trunk")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "Add y")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "fixup! Add y", "-m", "Co-Authored-By: C <c@e>")
-	s.ctx = inRepo(t, dir)
-	return s
+	c := newCheckout(t, "attributed")
+	c.remote("origin", "https://github.com/o/r.git")
+	c.remote("another", "git@github.com:o/r.git")
+	c.remote("fork", "https://github.com/f/r.git")
+	for branch, id := range map[string]string{
+		"trunk": localTrunk, "parent": localParent, "child": localChild,
+		"aside": "c0067914a4999dcf818dd9198ad723a0829d4e7a", "empty": localTrunk,
+		"period": "1069bcca54bbf1939892456d68e1ea048179d2a0", "reworded": "33796ad17be27ad5d44a0ae5e899d65d1b88d04a",
+		"attributed": "c085b793dc6db7f258b4b968e03463837ec59594", "grandchild": localGrandchild,
+	} {
+		c.ref("refs/heads/"+branch, id)
+	}
+	c.ref("refs/remotes/origin/trunk", localTrunk)
+	known := []string{"--remotes=origin/*", "--remotes=another/*"}
+	since := func(tip string, not ...string) []string {
+		return slices.Concat([]string{tip, "--not"}, not, known)
+	}
+	count := func(n string, args ...string) gittest.Reply {
+		return gittest.Reply{Args: append([]string{"rev-list", "--count"}, args...), Stdout: n + "\n"}
+	}
+	messages := func(out string, args ...string) gittest.Reply {
+		return gittest.Reply{Args: append([]string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01"}, args...), Stdout: out}
+	}
+	ancestor := func(code int, ancestor, of string) gittest.Reply {
+		return gittest.Reply{Args: []string{"merge-base", "--is-ancestor", ancestor, of}, Code: code}
+	}
+	c.reply(
+		ancestor(0, localParent, localChild),
+		ancestor(1, localParent, "c0067914a4999dcf818dd9198ad723a0829d4e7a"),
+		ancestor(0, localParent, localGrandchild),
+		ancestor(0, "refs/remotes/origin/parent", localChild),
+		ancestor(0, "refs/remotes/origin/parent", localGrandchild),
+		ancestor(0, "refs/remotes/origin/child", localGrandchild),
+		ancestor(1, "refs/remotes/origin/aside", localChild),
+		count("1", "refs/remotes/origin/parent", "--not", localTrunk),
+		count("0", "refs/remotes/origin/parent", "--not", localParent),
+		count("2", "refs/remotes/origin/child", "--not", localTrunk),
+		count("1", "refs/remotes/origin/child", "--not", localParent),
+		count("0", since(localTrunk, localTrunk)...),
+		count("1", since("1069bcca54bbf1939892456d68e1ea048179d2a0", localTrunk)...),
+		count("2", since("33796ad17be27ad5d44a0ae5e899d65d1b88d04a", localTrunk)...),
+		count("2", since("c085b793dc6db7f258b4b968e03463837ec59594", localTrunk)...),
+		count("1", since(localChild, localParent)...),
+		count("2", since(localChild, localTrunk)...),
+		count("2", since(localChild)...),
+		messages("Add x.\n\x00T <t@e>\x01\n", since("1069bcca54bbf1939892456d68e1ea048179d2a0", localTrunk)...),
+		messages("Add x.\n\x00T <t@e>\x01\namend! Add x.\n\nAdd x\n\x00T <t@e>\x01\n", since("33796ad17be27ad5d44a0ae5e899d65d1b88d04a", localTrunk)...),
+		messages("Add y\n\x00T <t@e>\x01\nfixup! Add y\n\nCo-Authored-By: C <c@e>\n\x00T <t@e>\x01\n", since("c085b793dc6db7f258b4b968e03463837ec59594", localTrunk)...),
+		messages("child\n\x00T <t@e>\x01\n", since(localChild, localParent)...),
+		messages("parent\n\x00T <t@e>\x01\nchild\n\x00T <t@e>\x01\n", since(localChild, localTrunk)...),
+		messages("parent\n\x00T <t@e>\x01\nchild\n\x00T <t@e>\x01\n", since(localChild)...),
+		gittest.Reply{Args: append([]string{"rev-list", "--objects"}, since(localChild, localParent)...),
+			Stdout: localChild + "\n688722955a0da388b87b7b42b1f3c026a12c28a5 \nf2ad6c76f0115a6ba5b00456a849810e7ec0af20 c\n"},
+		gittest.Reply{Args: []string{"cat-file", "--batch-check=%(objectname) %(objecttype)"},
+			Stdout: localChild + " commit\n688722955a0da388b87b7b42b1f3c026a12c28a5 tree\nf2ad6c76f0115a6ba5b00456a849810e7ec0af20 blob\n"},
+		gittest.Reply{Args: append([]string{"rev-list", "--topo-order", "--reverse"}, since(localChild, localParent)...), Stdout: localChild + "\n"},
+	)
+	return &localStack{checkout: c, trunk: localTrunk, parent: localParent, child: localChild, grandchild: localGrandchild, ctx: inRepo(t, c)}
+}
+
+// pushed publishes branches, which leaves refs/remotes/origin/<branch> in
+// the checkout as a fetch would.
+func (s *localStack) pushed(branches ...string) {
+	for _, branch := range branches {
+		s.ref("refs/remotes/origin/"+branch, s.resolve(branch))
+	}
 }
 
 func TestCheckLocal(t *testing.T) {
@@ -320,7 +358,7 @@ func TestCheckLocal(t *testing.T) {
 			case "parent":
 				oid = s.parent
 			}
-			_, _, err := checkLocal(s.ctx, repo, c[0], c[1], oid, gitIn(t, s.dir, "rev-parse", c[0]), false)
+			_, _, err := checkLocal(s.ctx, repo, c[0], c[1], oid, s.resolve(c[0]), false)
 			if _, ok := err.(Refusal); !ok || !refusal.SaysInstead(err.Error()) {
 				t.Errorf("%s: %v", name, err)
 			}
@@ -333,7 +371,7 @@ func TestCheckLocal(t *testing.T) {
 	t.Run("message an amend! rewords", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		if _, _, err := checkLocal(s.ctx, repo, "reworded", "trunk", s.trunk, gitIn(t, s.dir, "rev-parse", "reworded"), false); err != nil {
+		if _, _, err := checkLocal(s.ctx, repo, "reworded", "trunk", s.trunk, s.resolve("reworded"), false); err != nil {
 			t.Errorf("a message an amend! rewords: %v", err)
 		}
 	})
@@ -341,11 +379,12 @@ func TestCheckLocal(t *testing.T) {
 	t.Run("upstream", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		gitIn(t, s.dir, "branch", "--set-upstream-to=origin/trunk", "child")
+		s.set("branch.child.remote", "origin")
+		s.set("branch.child.merge", "refs/heads/trunk")
 		if err := setUpstream(s.ctx, repo, "child"); err != nil {
 			t.Fatal(err)
 		}
-		if got := gitIn(t, s.dir, "config", "branch.child.remote") + " " + gitIn(t, s.dir, "config", "branch.child.merge"); got != "origin refs/heads/child" {
+		if got := s.get("branch.child.remote") + " " + s.get("branch.child.merge"); got != "origin refs/heads/child" {
 			t.Errorf("upstream: %s", got)
 		}
 	})
@@ -356,25 +395,11 @@ func TestCheckLocal(t *testing.T) {
 func TestCheckLocalParent(t *testing.T) {
 	t.Parallel()
 	repo := &Repo{Slug: "o/r", Default: "trunk"}
-	// pushed publishes branches to a bare repository that origin pushes to,
-	// which leaves origin/<branch> in the checkout as a fetch would.
-	pushed := func(t *testing.T, s *localStack, branches ...string) {
-		t.Helper()
-		bare := t.TempDir()
-		gitIn(t, bare, "init", "-q", "--bare")
-		gitIn(t, s.dir, "config", "remote.origin.pushurl", bare)
-		gitIn(t, s.dir, append([]string{"push", "-q", "origin"}, branches...)...)
-	}
-	grandchild := func(t *testing.T, s *localStack) {
-		t.Helper()
-		gitIn(t, s.dir, "switch", "-qc", "grandchild", "child")
-		gitIn(t, s.dir, "commit", "-q", "--allow-empty", "-m", "grandchild")
-	}
 
 	t.Run("default base refused, naming the parent", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		pushed(t, s, "parent")
+		s.pushed("parent")
 		_, _, err := checkLocal(s.ctx, repo, "child", "trunk", s.trunk, s.child, false)
 		if _, ok := err.(Refusal); !ok || !refusal.SaysInstead(err.Error()) || !strings.Contains(fmt.Sprint(err), "--base parent") {
 			t.Errorf("default base over a pushed parent: %v", err)
@@ -384,9 +409,8 @@ func TestCheckLocalParent(t *testing.T) {
 	t.Run("nearest parent when several", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		grandchild(t, s)
-		pushed(t, s, "parent", "child")
-		_, _, err := checkLocal(s.ctx, repo, "grandchild", "trunk", s.trunk, gitIn(t, s.dir, "rev-parse", "grandchild"), false)
+		s.pushed("parent", "child")
+		_, _, err := checkLocal(s.ctx, repo, "grandchild", "trunk", s.trunk, s.grandchild, false)
 		if _, ok := err.(Refusal); !ok || !strings.Contains(fmt.Sprint(err), "--base child") {
 			t.Errorf("nearest parent: %v", err)
 		}
@@ -395,7 +419,7 @@ func TestCheckLocalParent(t *testing.T) {
 	t.Run("explicit base that is the parent passes", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		pushed(t, s, "parent")
+		s.pushed("parent")
 		if _, _, err := checkLocal(s.ctx, repo, "child", "parent", s.parent, s.child, false); err != nil {
 			t.Errorf("explicit parent base: %v", err)
 		}
@@ -404,9 +428,8 @@ func TestCheckLocalParent(t *testing.T) {
 	t.Run("explicit base above the nearest parent refused", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		grandchild(t, s)
-		pushed(t, s, "parent", "child")
-		_, _, err := checkLocal(s.ctx, repo, "grandchild", "parent", s.parent, gitIn(t, s.dir, "rev-parse", "grandchild"), false)
+		s.pushed("parent", "child")
+		_, _, err := checkLocal(s.ctx, repo, "grandchild", "parent", s.parent, s.grandchild, false)
 		if _, ok := err.(Refusal); !ok || !strings.Contains(fmt.Sprint(err), "--base child") {
 			t.Errorf("base below the nearest parent: %v", err)
 		}
@@ -415,7 +438,7 @@ func TestCheckLocalParent(t *testing.T) {
 	t.Run("parent already in the base passes", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		pushed(t, s, "parent")
+		s.pushed("parent")
 		if _, _, err := checkLocal(s.ctx, repo, "child", "trunk", s.parent, s.child, false); err != nil {
 			t.Errorf("merged parent: %v", err)
 		}
@@ -424,54 +447,32 @@ func TestCheckLocalParent(t *testing.T) {
 	t.Run("unrelated remote branch passes", func(t *testing.T) {
 		t.Parallel()
 		s := newLocalStack(t)
-		pushed(t, s, "aside")
+		s.pushed("aside")
 		if _, _, err := checkLocal(s.ctx, repo, "child", "trunk", s.trunk, s.child, false); err != nil {
 			t.Errorf("unrelated remote branch: %v", err)
 		}
 	})
 }
 
-// gitIn runs git in dir with a fixed identity and signing off.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	return gitWith(t, dir, nil, args...)
-}
-
-// gitWith is gitIn with vars, each "NAME=value", added to git's
-// environment.
-func gitWith(t *testing.T, dir string, vars []string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(append(gitenv.Without(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), vars...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 func TestSetup(t *testing.T) {
 	t.Parallel()
-	// setupRepo makes a clone and a decoy repository, and returns a context
-	// that aims the package's git at the clone, one whose Env points git at
-	// the decoy, as git does for a command it starts, the clone, and its
-	// agent settings file, which the test may write.
-	setupRepo := func(t *testing.T) (ctx, decoyed context.Context, dir, settings string) {
+	// setupRepo makes a clone, and returns a context that aims the package's
+	// git at it and its agent settings file, which the test may write. Its
+	// git directory is not named .git, which a sandbox may keep the test
+	// from writing in.
+	setupRepo := func(t *testing.T) (ctx context.Context, settings string) {
 		t.Helper()
-		dir, _ = filepath.EvalSymlinks(t.TempDir())
-		gitIn(t, dir, "init", "-q", "-b", "main")
-		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-		_, decoy := gitenvtest.DecoyEnv(t)
-		settings = filepath.Join(dir, ".git", "info", "agents.json")
+		c := newCheckout(t, "main")
+		c.gitDir = filepath.Join(c.dir, "git")
+		settings = filepath.Join(c.gitDir, "info", "agents.json")
 		os.MkdirAll(filepath.Dir(settings), 0o755)
-		return inRepo(t, dir, decoy...), withEnv(t.Context(), decoy...), dir, settings
+		return inRepo(t, c), settings
 	}
 	const configured = `{"setup": "echo generated > gen"}`
 
 	t.Run("command without settings", func(t *testing.T) {
 		t.Parallel()
-		ctx, _, _, _ := setupRepo(t)
+		ctx, _ := setupRepo(t)
 		if s, err := SetupCommand(ctx); err != nil || s.Command != "" {
 			t.Errorf("without settings: %+v, %v", s, err)
 		}
@@ -479,7 +480,7 @@ func TestSetup(t *testing.T) {
 
 	t.Run("configured command", func(t *testing.T) {
 		t.Parallel()
-		ctx, _, _, settings := setupRepo(t)
+		ctx, settings := setupRepo(t)
 		os.WriteFile(settings, []byte(configured), 0o644)
 		s, err := SetupCommand(ctx)
 		if err != nil || s.Command != "echo generated > gen" || s.Settings != settings {
@@ -489,17 +490,15 @@ func TestSetup(t *testing.T) {
 
 	t.Run("runs in a worktree", func(t *testing.T) {
 		t.Parallel()
-		ctx, decoyed, dir, settings := setupRepo(t)
+		ctx, settings := setupRepo(t)
 		os.WriteFile(settings, []byte(configured), 0o644)
 		s, err := SetupCommand(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		gitIn(t, dir, "branch", "feature")
-		wt := filepath.Join(t.TempDir(), "wt")
-		gitIn(t, dir, "worktree", "add", "-q", wt, "feature")
+		wt := t.TempDir()
 		var log bytes.Buffer
-		runs := RunSetup(decoyed, s.Command, []string{wt}, &log)
+		runs := RunSetup(withEnv(t.Context()), s.Command, []string{wt}, &log)
 		if len(runs) != 1 || runs[0].Exit != 0 {
 			t.Fatalf("setup did not run in the worktree: %+v\n%s", runs, log.String())
 		}
@@ -509,17 +508,11 @@ func TestSetup(t *testing.T) {
 		if !strings.Contains(log.String(), "setup in "+wt+": echo generated > gen\n") || !strings.Contains(log.String(), ": exit 0\n") {
 			t.Errorf("the command or its status was not reported:\n%s", log.String())
 		}
-		if got := gitIn(t, wt, "status", "--porcelain"); got != "?? gen" {
-			t.Errorf("setup left more than its output in the worktree: %q", got)
+		if got, _ := os.ReadDir(wt); len(got) != 1 {
+			t.Errorf("setup left more than its output in the worktree: %v", got)
 		}
-		if runs := RunSetup(decoyed, "exit 3", []string{wt}, &log); runs[0].Exit != 3 {
+		if runs := RunSetup(withEnv(t.Context()), "exit 3", []string{wt}, &log); runs[0].Exit != 3 {
 			t.Errorf("a failed setup: %+v", runs)
-		}
-		// The command's git finds the worktree's repository.
-		RunSetup(decoyed, "git rev-parse --absolute-git-dir > where", []string{wt}, &log)
-		where, _ := os.ReadFile(filepath.Join(wt, "where"))
-		if got, want := strings.TrimSpace(string(where)), gitIn(t, wt, "rev-parse", "--absolute-git-dir"); got != want {
-			t.Errorf("the setup command's git found %q, not %q", got, want)
 		}
 	})
 }
@@ -538,108 +531,4 @@ func TestRunSetupEnv(t *testing.T) {
 	if said, _ := os.ReadFile(filepath.Join(dir, "said")); string(said) != "from the Env|unset" {
 		t.Errorf("the setup command saw %q, want the Env's SETUP_SAYS and no GIT_DIR", said)
 	}
-}
-
-// fixedStack is a two-branch stack, lower and upper, with a fixup in each,
-// rebase.updateRefs on and main checked out.
-type fixedStack struct {
-	dir string
-	// ctx aims the package's git at dir, with a fixed identity.
-	ctx context.Context
-}
-
-func newFixedStack(t *testing.T) *fixedStack {
-	t.Helper()
-	dir := t.TempDir()
-	write := func(name, content string) { os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644) }
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	write("f", "base\n")
-	gitIn(t, dir, "add", "f")
-	gitIn(t, dir, "commit", "-qm", "base")
-	gitIn(t, dir, "switch", "-qc", "lower")
-	write("a", "a\n")
-	gitIn(t, dir, "add", "a")
-	gitIn(t, dir, "commit", "-qm", "L1 add a")
-	write("b", "b\n")
-	gitIn(t, dir, "add", "b")
-	gitIn(t, dir, "commit", "-qm", "L2 add b")
-	gitIn(t, dir, "switch", "-qc", "upper")
-	write("c", "c\n")
-	gitIn(t, dir, "add", "c")
-	gitIn(t, dir, "commit", "-qm", "U1 add c")
-
-	_, decoy := gitenvtest.DecoyEnv(t)
-	ctx := inRepo(t, dir, append(decoy, "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
-		"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e")...)
-
-	oldLower := gitIn(t, dir, "rev-parse", "lower")
-	gitIn(t, dir, "switch", "-q", "lower")
-	write("a", "a fixed\n")
-	gitIn(t, dir, "commit", "-qa", "--fixup=lower~1", "--trailer", "Review-Thread: https://x/1")
-	gitIn(t, dir, "switch", "-q", "upper")
-	gitIn(t, dir, "rebase", "-q", "--onto", "lower", oldLower, "upper")
-	write("c", "c fixed\n")
-	gitIn(t, dir, "commit", "-qa", "--fixup=HEAD")
-
-	// With neither branch checked out, rebase.updateRefs would move both onto
-	// the rehearsal's unsigned commits.
-	gitIn(t, dir, "config", "rebase.updateRefs", "true")
-	gitIn(t, dir, "switch", "-q", "main")
-	return &fixedStack{dir: dir, ctx: ctx}
-}
-
-// stack is what the rehearsal checks the stack against as it stands: each
-// branch's own commits, L1 and L2, and U1, and its tree.
-func (s *fixedStack) stack(t *testing.T) *signedStack {
-	t.Helper()
-	st := &signedStack{Order: []string{"lower", "upper"}, Upstream: gitIn(t, s.dir, "rev-parse", "main"),
-		Trees: map[string]string{}, Commits: map[string][]Commit{}}
-	below := "main"
-	for _, b := range st.Order {
-		st.Trees[b] = gitIn(t, s.dir, "rev-parse", b+"^{tree}")
-		c, err := commitsBetween(s.ctx, below, b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		st.Commits[b] = own(c)
-		below = b
-	}
-	return st
-}
-
-// TestRehearse checks the rehearsal of a pass over a two-branch stack with
-// fixups in both branches.
-func TestRehearse(t *testing.T) {
-	t.Parallel()
-	// It accepts the stack without moving a branch, even with
-	// rebase.updateRefs on.
-	t.Run("clean stack", func(t *testing.T) {
-		t.Parallel()
-		s := newFixedStack(t)
-		branches := gitIn(t, s.dir, "for-each-ref", "refs/heads/")
-		if err := rehearse(s.ctx, s.stack(t)); err != nil {
-			t.Fatalf("rehearsal refused a clean stack: %v", err)
-		}
-		if got := gitIn(t, s.dir, "worktree", "list"); strings.Count(got, "\n") != 0 {
-			t.Errorf("rehearsal left a worktree behind:\n%s", got)
-		}
-		if got := gitIn(t, s.dir, "for-each-ref", "refs/heads/"); got != branches {
-			t.Errorf("rehearsal moved branches:\nbefore:\n%s\nafter:\n%s", branches, got)
-		}
-	})
-
-	// A fixup aimed at L1 that touches a line L2 later changed conflicts.
-	t.Run("conflicting fixup", func(t *testing.T) {
-		t.Parallel()
-		s := newFixedStack(t)
-		gitIn(t, s.dir, "switch", "-q", "lower")
-		before := gitIn(t, s.dir, "rev-parse", "lower")
-		os.WriteFile(filepath.Join(s.dir, "b"), []byte("b again\n"), 0o644)
-		gitIn(t, s.dir, "commit", "-qa", "--fixup=lower~2")
-		gitIn(t, s.dir, "rebase", "-q", "--onto", "lower", before, "upper")
-		err := rehearse(s.ctx, s.stack(t))
-		if _, ok := err.(Refusal); !ok || !strings.Contains(err.Error(), "conflicts") {
-			t.Errorf("conflicting fixup: %v", err)
-		}
-	})
 }

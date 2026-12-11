@@ -24,9 +24,8 @@ func alsoOutside(ctx context.Context, change func(o *outside)) context.Context {
 // can each be given a GitHub of their own.
 func TestOutside(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
+	repo := newCheckout(t, "main")
+	repo.remote("origin", "https://github.com/o/r.git")
 	// as is a GitHub, faked since a test must not reach GitHub, whose
 	// viewer is login.
 	as := func(login string) outside {
@@ -39,7 +38,7 @@ func TestOutside(t *testing.T) {
 	for _, login := range []string{"me", "you"} {
 		t.Run(login, func(t *testing.T) {
 			t.Parallel()
-			repo, err := repository(withOutside(inRepo(t, dir), as(login)))
+			repo, err := repository(withOutside(inRepo(t, repo), as(login)))
 			if err != nil || repo.Slug != "o/r" || repo.Viewer != login {
 				t.Errorf("the GitHub of a context whose viewer is %s: %+v, %v", login, repo, err)
 			}

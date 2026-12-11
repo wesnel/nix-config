@@ -77,13 +77,35 @@
       EOF
     '';
 
-    # The rehearsal and signing tests build stacks with the real git, and sign
-    # them with throwaway SSH and OpenPGP keys. The page tests run the Agent plans
-    # page's own grammar check with node; without it they skip that one. The
-    # lima-mcp tests' stand-in guest runs its scripts with bash, which the
-    # Linux build sandbox does not otherwise have. Red-check's inline test
-    # fixtures compile and run with rustc.
-    nativeCheckInputs = [(lib.getBin bash) git gnupg nodejs openssh rustc];
+    # The guard's TestMain links the real ssh, which TestKeyTouch runs as
+    # ssh -G. The page tests run the Agent plans page's own grammar check
+    # with node; without it they skip that one. The lima-mcp tests' stand-in
+    # guest runs its scripts with bash, which the Linux build sandbox does
+    # not otherwise have. Red-check's inline test fixtures compile and run
+    # with rustc. No test runs git or gpg: gitenv.Isolate bans git, and each
+    # gpg a test names is a stub it writes.
+    nativeCheckInputs = [(lib.getBin bash) nodejs openssh rustc];
+
+    # The tests run in passthru.tested, which checks.agent-tools and CI
+    # build: what machines deploy never waits on, or fails with, a test.
+    doCheck = false;
+    # gitenv.Isolate's banned git appends each call to the file
+    # GITENV_BANNED_CALLS names, so a test that swallows its failure still
+    # fails the check.
+    passthru.tested = agent-tools.overrideAttrs {
+      doCheck = true;
+      preCheck = ''
+        export GITENV_BANNED_CALLS="$TMPDIR/gitenv-banned-calls"
+        : >"$GITENV_BANNED_CALLS"
+      '';
+      postCheck = ''
+        if [ -s "$GITENV_BANNED_CALLS" ]; then
+          echo "agent-tools: these tests ran git, which gitenv.Isolate bans (directory: command):" >&2
+          cat "$GITENV_BANNED_CALLS" >&2
+          exit 1
+        fi
+      '';
+    };
 
     # The MCP tools the guard lets through (reads) or asks the operator
     # about (confirms), per service, for mcp-proxy's tool filters.
@@ -113,7 +135,7 @@
 
   # Built from the same module and vendored dependencies, which do not
   # depend on the target; only the build is cross-compiled, so the shim's
-  # tests, which agent-tools runs, are not run here.
+  # tests, which agent-tools.tested runs, are not run here.
   guestShim = buildGoModule {
     pname = "lima-udp-shim";
     inherit (agent-tools) version src vendorHash;
@@ -165,8 +187,6 @@
           }
           EOF
         '';
-        # The tests run GNU realpath from PATH.
-        nativeCheckInputs = [coreutils git];
         # The tests set their own settings, so the installed program is
         # checked for those compiled in: it refuses a tracked file, which
         # only its git finds tracked, after its realpath resolves the

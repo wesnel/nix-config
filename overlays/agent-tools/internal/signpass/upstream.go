@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // Git object identity
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,8 +130,7 @@ func mirrorUpstream(ctx context.Context, destination string) (string, error) {
 func unchangedMirrorURL(ctx context.Context, destination string) error {
 	out, err := git.BytesContext(ctx, nil, "--no-pager", "config", "--null", "--get-regexp", `^url\..*\.(insteadof|pushinsteadof)$`)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if code, ok := git.ExitCode(err); ok && code == 1 {
 			return nil
 		}
 		return err

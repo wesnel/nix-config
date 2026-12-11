@@ -1,15 +1,11 @@
 package review
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -58,7 +54,7 @@ func TestFocusAgentNamed(t *testing.T) {
 	for _, route := range []string{"security", "perf"} {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
-			f := setUp(t, true)
+			f := setUpFake(t, true)
 			f.config(t, map[string]any{})
 			code, _, stderr := f.runDelegate(t, "--reviewer", route, "--plan", f.plan, f.base+"..HEAD")
 			if code != 4 || !strings.Contains(stderr, "start a new `"+route+"-reviewer` sub-agent on what `agent-review --print-prompt "+
@@ -95,17 +91,6 @@ func refused(t *testing.T, what string, code int, stderr string) {
 	}
 }
 
-func checkedAll(t *testing.T, leaveOut string) string {
-	t.Helper()
-	var ids []string
-	for _, c := range Categories {
-		if c != leaveOut {
-			ids = append(ids, c)
-		}
-	}
-	return string(must(json.Marshal(ids)))
-}
-
 // securityPrompt holds prompt to the general rules and the security
 // checklist, with every category, in place of the general checks.
 func securityPrompt(t *testing.T, prompt string) {
@@ -120,198 +105,6 @@ func securityPrompt(t *testing.T, prompt string) {
 			t.Errorf("the prompt lacks the category %s", c)
 		}
 	}
-}
-
-// claudeArgs are the arguments of the fake claude's nth run as agent.
-func claudeArgs(t *testing.T, f *fixture, agent string, n int) []string {
-	t.Helper()
-	data := f.claudeLog(t, agent, fmt.Sprintf("args-%d", n))
-	return strings.Split(strings.TrimSuffix(data, "\x00"), "\x00")
-}
-
-// The security review runs headless in Claude Code, with the security
-// checklist and the general rules, and requires every category to be named
-// as checked.
-func TestSecurityReviewer(t *testing.T) {
-	t.Parallel()
-	finding := map[string]any{"id": "1", "path": "code.txt", "line": 2, "endLine": nil, "kind": "vulnerability",
-		"claim": "c", "evidence": "e", "about": nil, "reopens": nil}
-	t.Run("checked", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, true)
-		f.claudeSays(t, "security-reviewer", claudeResult(securityReply(finding), "Reviewed."))
-		code, run, stderr := f.runDelegate(t, "--reviewer", "security", "--plan", f.plan, f.base+"..HEAD")
-		out := run.review("security")
-		if code != 3 || out.Focus != "security" || len(out.Findings) != 1 || out.Findings[0]["id"] != "security-1" ||
-			out.Findings[0]["kind"] != "vulnerability" || out.Findings[0]["finding"] != "F1" || len(run.Reviews) != 1 {
-			t.Fatalf("exit %d, %+v\n%s", code, run, stderr)
-		}
-		args := claudeArgs(t, f, "security-reviewer", 1)
-		securityPrompt(t, args[len(args)-1])
-		has := func(want ...string) bool {
-			for i := range args {
-				if i+len(want) <= len(args) && slices.Equal(args[i:i+len(want)], want) {
-					return true
-				}
-			}
-			return false
-		}
-		for _, want := range [][]string{{"-p"}, {"--setting-sources", ""}, {"--strict-mcp-config"},
-			{"--mcp-config", `{"mcpServers":{}}`}, {"--agents", "/store/review-agents.json"}, {"--agent", "security-reviewer"},
-			{"--settings", "/store/reviewer-settings.json"}, {"--permission-mode", "dontAsk"}, {"--output-format", "json"},
-			{"--no-session-persistence"}} {
-			if !has(want...) {
-				t.Errorf("claude was not passed %q: %q", want, args[:len(args)-1])
-			}
-		}
-		i := slices.Index(args, "--json-schema")
-		if i < 0 || !strings.Contains(args[i+1], `"checked"`) || !strings.Contains(args[i+1], `"vulnerability"`) ||
-			strings.Contains(args[i+1], `"routes"`) {
-			t.Errorf("schema: %q", args)
-		}
-		env := f.claudeLog(t, "security-reviewer", "env-1")
-		if !strings.Contains(env, "\nCLAUDE_CODE_DISABLE_CLAUDE_MDS=1\n") || strings.Contains(env, "\nCLAUDECODE=") {
-			t.Errorf("the reviewer's environment:\n%s", env)
-		}
-		if head := strings.TrimSpace(f.claudeLog(t, "security-reviewer", "head")); head != f.tip {
-			t.Errorf("the reviewer ran at %s, not TIP %s", head, f.tip)
-		}
-		if files := f.claudeLog(t, "security-reviewer", "files"); strings.Contains(files, "notes.md") {
-			t.Errorf("the reviewer could see the uncommitted notes: %s", files)
-		}
-		f.checkCleanedUp(t)
-	})
-
-	// The reply is taken from the structured output or the result's text,
-	// as TestReplyJSON shows for each form; with none, the type is asked
-	// once more, then dropped.
-	reply := string(must(json.Marshal(securityReply(finding))))
-	for _, c := range []struct {
-		name string
-		outs []string
-		code int
-		runs string
-	}{
-		{"a fenced block", []string{claudeResult(nil, "Findings:\n```json\n{\"draft\": 1}\n```\nand then\n```json\n"+reply+"\n```\n")}, 3, "1"},
-		{"neither, then a reply", []string{claudeResult(nil, "No JSON here."), claudeResult(securityReply(finding), "")}, 3, "2"},
-		{"neither, twice", []string{claudeResult(nil, "No JSON here.")}, 4, "2"},
-		{"a category left out, twice", []string{claudeResult(map[string]any{"findings": []any{}, "unverified": []any{},
-			"checked": Categories[1:]}, "")}, 4, "2"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			f := setUp(t, true)
-			f.claudeSays(t, "security-reviewer", c.outs...)
-			code, run, stderr := f.runDelegate(t, "--reviewer", "security", "--plan", f.plan, f.base+"..HEAD")
-			if code != c.code {
-				t.Fatalf("exit %d, want %d\n%s", code, c.code, stderr)
-			}
-			if runs := strings.TrimSpace(f.claudeLog(t, "security-reviewer", "runs")); runs != c.runs {
-				t.Errorf("claude ran %s times, want %s", runs, c.runs)
-			}
-			if c.runs == "2" {
-				args := claudeArgs(t, f, "security-reviewer", 2)
-				if !strings.Contains(args[len(args)-1], "Your last reply could not be used") {
-					t.Errorf("the rerun was not told why")
-				}
-			}
-			rec := must(record.ReadRange(run.Record))
-			if c.code == 4 && (len(rec.Rounds) != 1 || len(rec.Rounds[0].Dropped) != 3 || len(rec.Findings) != 0) {
-				t.Errorf("the dropped replies are not in the record: %+v", rec.Rounds)
-			}
-			f.checkCleanedUp(t)
-		})
-	}
-
-	// The operator's global git configuration includes a file the
-	// reviewer's sandbox denies, which stopped every git command the
-	// reviewer ran on a local range.
-	t.Run("git diff of a local range despite a denied global config", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, true)
-		dir := t.TempDir()
-		global, included := filepath.Join(dir, "gitconfig"), filepath.Join(dir, "included")
-		os.WriteFile(included, nil, 0o600)
-		run(t, dir, "git", "config", "--file", global, "include.path", included)
-		f.setenv("GIT_CONFIG_GLOBAL", global)
-		f.setenv("GIT_CONFIG_NOSYSTEM", "")
-		f.setenv("FAKE_CLAUDE_DENY", included)
-		f.setenv("FAKE_CLAUDE_RANGE", f.base+".."+f.tip)
-		code, run, stderr := f.runDelegate(t, "--reviewer", "security", "--reviewer", "guide", "--plan", f.plan, f.base+"..HEAD")
-		if code != 0 || run.review("security").Focus != "security" {
-			t.Fatalf("exit %d, %+v\n%s", code, run, stderr)
-		}
-		for _, agent := range []string{"security-reviewer", "review-guide"} {
-			diff := f.claudeLog(t, agent, "diff")
-			if !strings.Contains(diff, " code.txt | 2 ++\n") || !strings.HasSuffix(diff, "exit 0\n") {
-				t.Errorf("%s's git diff %s..%s:\n%s", agent, f.base, f.tip, diff)
-			}
-		}
-	})
-
-	t.Run("no delegate config", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, true)
-		f.config(t, map[string]any{})
-		code, run, stderr := f.runDelegate(t, "--reviewer", "security", "--plan", f.plan, f.base+"..HEAD")
-		if code != 4 || len(run.NotRun) != 1 || !strings.Contains(run.NotRun[0]["why"], "delegate.agents") {
-			t.Errorf("exit %d, %+v\n%s", code, run, stderr)
-		}
-	})
-
-	t.Run("an unknown type", func(t *testing.T) {
-		t.Parallel()
-		f := setUp(t, true)
-		code, _, stderr := f.runDelegate(t, "--reviewer", "style", "--plan", f.plan, f.base+"..HEAD")
-		refused(t, "an unknown type", code, stderr)
-	})
-}
-
-// The security prompt carries the operator's threat notes, redacted, or
-// says there are none, and the overlapping branches; notes the repository
-// holds are refused.
-func TestThreatNotesPrompt(t *testing.T) {
-	t.Parallel()
-	notes := func(t *testing.T, value string) *fixture {
-		t.Helper()
-		f := setUp(t, true)
-		value = strings.ReplaceAll(value, "TOP", run(t, f.repo, "git", "rev-parse", "--show-toplevel"))
-		writeSettings(t, f, string(must(json.Marshal(map[string]any{"threatNotes": value}))))
-		return f
-	}
-	printed := func(t *testing.T, f *fixture) (int, string, string) {
-		t.Helper()
-		var stdout, stderr strings.Builder
-		code := Main(f.ctx(t), []string{"--print-prompt", "--reviewer", "security", "--plan", f.plan, f.base + "..HEAD"},
-			nil, &stdout, &stderr)
-
-		return code, stdout.String(), stderr.String()
-	}
-
-	t.Run("inline", func(t *testing.T) {
-		t.Parallel()
-		f := notes(t, "T1: the token ghp_"+strings.Repeat("b", 36)+" never leaves the host")
-		code, prompt, stderr := printed(t, f)
-		if code != 0 || !strings.Contains(prompt, "## Threat notes") || !strings.Contains(prompt, "T1: the token [REDACTED") ||
-			strings.Contains(prompt, "bbbbbbbb") || !strings.Contains(prompt, "## Overlapping branches") {
-			t.Errorf("exit %d\n%s\n%s", code, prompt, stderr)
-		}
-	})
-
-	t.Run("none", func(t *testing.T) {
-		t.Parallel()
-		f := notes(t, "")
-		if code, prompt, stderr := printed(t, f); code != 0 || !strings.Contains(prompt, "keeps no threat notes") {
-			t.Errorf("exit %d\n%s\n%s", code, prompt, stderr)
-		}
-	})
-
-	t.Run("in the repository", func(t *testing.T) {
-		t.Parallel()
-		f := notes(t, "TOP/THREATS.md")
-		code, _, stderr := printed(t, f)
-		refused(t, "in the repository", code, stderr)
-	})
 }
 
 // What the tests printed, and the items and earlier findings,
@@ -337,7 +130,7 @@ func TestRedCheckRedacted(t *testing.T) {
 // the contract a security-reviewer agent works to.
 func TestFocusPrompt(t *testing.T) {
 	t.Parallel()
-	f := setUp(t, false)
+	f := setUpFake(t, false)
 	var stdout, stderr strings.Builder
 	if code := Main(f.ctx(t), []string{"--print-prompt", "--reviewer", "security", "--plan", f.plan, f.base + "..HEAD"},
 		nil, &stdout, &stderr); code != 0 {

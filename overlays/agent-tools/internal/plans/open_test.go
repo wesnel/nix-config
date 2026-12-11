@@ -24,7 +24,7 @@ func openFixture(t *testing.T) (Config, Plan, Plan) {
 	insertUnder(t, p.file(""), "** Steps", "*** TODO Write the loop\n:PROPERTIES:\n:CUSTOM_ID: S1\n:END:\n"+
 		"*** TODO Test the loop\n:PROPERTIES:\n:CUSTOM_ID: S2\n:AFTER: S1\n:END:\n")
 	addItems(t, p.file(""), "** Distribution", "P1")
-	if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
+	if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
 		t.Fatal(err)
 	}
 	must := func(_ any, err error) {
@@ -43,12 +43,12 @@ func openFixture(t *testing.T) (Config, Plan, Plan) {
 	must(p.Followup(FollowupOptions{Title: "Done already", FoundIn: "S1"}, day))
 	must(p.Log(Event{Kind: "done", Item: "F2"}, day))
 	must(p.Log(Event{Kind: "handed-back", Item: "P1", Summary: "ready to sign", Command: "git sign-pass", Dir: "/w/loop"}, later))
-	must(c.RequestSign(t.Context(), SignRequest{Session: "abc", Branches: []string{"loop"}}, later))
-	signed, err := c.RequestSign(t.Context(), SignRequest{Session: "abc", Branches: []string{"old"}}, day)
+	must(c.RequestSign(testCtx(t), SignRequest{Session: "abc", Branches: []string{"loop"}}, later))
+	signed, err := c.RequestSign(testCtx(t), SignRequest{Session: "abc", Branches: []string{"old"}}, day)
 	must(nil, err)
 	must(c.RecordSign(signed, SignResult{Exit: 0, Summary: "1 signed"}, day))
 
-	made, err := c.New(t.Context(), NewOptions{Title: "Parked work", Slug: "parked", Status: "halted"}, day)
+	made, err := c.New(testCtx(t), NewOptions{Title: "Parked work", Slug: "parked", Status: "halted"}, day)
 	must(nil, err)
 	halted, err := c.Open(made.Plan)
 	must(nil, err)
@@ -57,7 +57,7 @@ func openFixture(t *testing.T) (Config, Plan, Plan) {
 	must(halted.Followup(FollowupOptions{Title: "Forgotten idea", FoundIn: "S1"}, later))
 
 	mac := Config{Dir: c.Dir, Host: "mac"}
-	made, err = mac.New(t.Context(), NewOptions{Title: "Their plan", Slug: "theirs"}, day)
+	made, err = mac.New(testCtx(t), NewOptions{Title: "Their plan", Slug: "theirs"}, day)
 	must(nil, err)
 	theirs, err := mac.Open(made.Plan)
 	must(nil, err)
@@ -219,7 +219,7 @@ func TestOpenItems(t *testing.T) {
 		}{
 			{"repository", func(Config) OpenFilter { return OpenFilter{Repos: []string{"nix-config"}} }},
 			{"workstream", func(c Config) OpenFilter {
-				ws, err := c.NewWorkstream(t.Context(), "Agent tooling", "")
+				ws, err := c.NewWorkstream(testCtx(t), "Agent tooling", "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -247,12 +247,12 @@ func TestOpenItems(t *testing.T) {
 	// a workstream's file.
 	t.Run("by workstream", func(t *testing.T) {
 		c := testConfig(t)
-		tooling, err := c.NewWorkstream(t.Context(), "Agent tooling", "The agent tools.")
+		tooling, err := c.NewWorkstream(testCtx(t), "Agent tooling", "The agent tools.")
 		if err != nil {
 			t.Fatal(err)
 		}
 		mac := Config{Dir: c.Dir, Host: "mac"}
-		if _, err := mac.NewWorkstream(t.Context(), "Codex parity", ""); err != nil {
+		if _, err := mac.NewWorkstream(testCtx(t), "Codex parity", ""); err != nil {
 			t.Fatal(err)
 		}
 		// Their names order them d, c, b, a, newest first.
@@ -263,7 +263,7 @@ func TestOpenItems(t *testing.T) {
 		}
 		a, b, cp, d := plan("a", "agent-tooling"), plan("b", ""), plan("c", "codex-parity"), plan("d", "agent-tooling")
 		addItems(t, a.file(""), "** Distribution", "P1")
-		if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: a.file(""), Part: "P1"}, day); err != nil {
+		if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: a.file(""), Part: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
 		addItems(t, a.file("P1"), "** Steps", "P1.S1")
@@ -343,7 +343,7 @@ func TestOpenItems(t *testing.T) {
 	t.Run("filtered by workstream", func(t *testing.T) {
 		c := testConfig(t)
 		for _, title := range []string{"Agent tooling", "Codex parity"} {
-			if _, err := c.NewWorkstream(t.Context(), title, ""); err != nil {
+			if _, err := c.NewWorkstream(testCtx(t), title, ""); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -377,7 +377,7 @@ func TestOpenItems(t *testing.T) {
 	t.Run("filtered by repository", func(t *testing.T) {
 		c := testConfig(t)
 		plan := func(slug string, repos ...string) Plan {
-			made, err := c.New(t.Context(), NewOptions{Title: "Plan " + slug, Slug: slug, Repos: repos}, day)
+			made, err := c.New(testCtx(t), NewOptions{Title: "Plan " + slug, Slug: slug, Repos: repos}, day)
 			if err != nil {
 				t.Fatal(err)
 			}

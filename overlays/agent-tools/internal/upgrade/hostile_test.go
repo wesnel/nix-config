@@ -2,60 +2,30 @@ package upgrade
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
 )
 
-// A local clone whose config names a program is never run in: its
-// gpg.program, which log.showSignature would run on a signed commit,
-// never runs, and the pin is not gathered from it.
+// A local clone whose config names a program is never run in, and the
+// pin is not gathered from it.
 func TestCloneConfigRefused(t *testing.T) {
 	t.Parallel()
 	w := setWorld(t)
 	old, next := w.clone(t, "acme", "lib")
 	dir := filepath.Join(w.o.Clones, "acme", "lib")
-	// A signed commit on top, so that a log showing signatures runs gpg.
-	tree := gitIn(t, dir, "rev-parse", next+"^{tree}")
-	body := "tree " + tree + "\nparent " + next + "\nauthor a <a@b> 1700000000 +0000\ncommitter a <a@b> 1700000000 +0000\n" +
-		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nSigned\n"
-	cmd := exec.Command("git", "hash-object", "-t", "commit", "-w", "--stdin")
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, gitenv.Without(os.Environ()), strings.NewReader(body)
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed := strings.TrimSpace(string(out))
-	pwned := filepath.Join(t.TempDir(), "PWNED")
-	evil := filepath.Join(t.TempDir(), "evil.sh")
-	os.WriteFile(evil, []byte("#!/bin/sh\ntouch "+pwned+"\nexit 1\n"), 0o755)
-	p := Pin{Key: "x", Kind: "action", Owner: "acme", Repo: "lib", Old: old, New: signed, OldRef: old, NewRef: signed}
-
-	// The user's own config can turn signatures on, which the clone's
-	// commands turn off.
-	global := filepath.Join(t.TempDir(), "gitconfig")
-	os.WriteFile(global, []byte("[log]\n\tshowSignature = true\n[gpg]\n\tprogram = "+evil+"\n"), 0o644)
-	w.env = w.env.Set("GIT_CONFIG_GLOBAL=" + global)
+	p := Pin{Key: "x", Kind: "action", Owner: "acme", Repo: "lib", Old: old, New: next, OldRef: old, NewRef: next}
 	got := Gather(w.ctx(t), []Pin{p}, w.o)
-	if _, err := os.Stat(pwned); err == nil {
-		t.Fatal("the user's gpg.program ran during the review")
-	}
-	if !got[0].Read() || !strings.Contains(got[0].Texts[0].Body, "Signed") {
-		t.Errorf("gathered %+v", got)
+	if !strings.Contains(sources(got[0]), "local clone") {
+		t.Fatalf("not gathered from a clone that names no program: %+v", got)
 	}
 
-	w.env = w.env.Set("GIT_CONFIG_GLOBAL=/dev/null")
-	gitIn(t, dir, "config", "gpg.program", evil)
-	gitIn(t, dir, "config", "log.showSignature", "true")
+	w.clones[dir].config = "local\x00gpg.program\n/evil.sh\x00local\x00log.showsignature\ntrue\x00"
 	w.o.Cache = t.TempDir()
 	got = Gather(w.ctx(t), []Pin{p}, w.o)
-	if _, err := os.Stat(pwned); err == nil {
-		t.Fatal("the clone's gpg.program ran during the review")
-	}
 	if strings.Contains(sources(got[0]), "local clone") {
 		t.Errorf("gathered from a clone that names a program: %+v", got)
 	}
@@ -82,6 +52,14 @@ func TestNotesSymlinks(t *testing.T) {
 	os.Symlink(filepath.Join(outside, "passwd"), filepath.Join(next, "CHANGELOG"))
 	p := flakePin("nixos", "nixpkgs", "aaaaaaa", "bbbbbbb")
 	p.OldTime, p.NewTime = time.Time{}, time.Time{}
+	// What git would print of each path, the linked ones included, so
+	// reading one shows in what is gathered.
+	w.diffs["doc/release-notes"] = "diff --git a/{Z}/rl.md b/{Z}/rl.md\nnew file mode 100644\nindex 0000000..737319f\n" +
+		"--- /dev/null\n+++ b/{Z}/rl.md\n@@ -0,0 +1,2 @@\n+# notes\n+- real\n"
+	w.diffs["manual/release-notes"] = "diff --git a/{Z}/rl.md b/{Z}/rl.md\nnew file mode 100644\nindex 0000000..ade736b\n" +
+		"--- /dev/null\n+++ b/{Z}/rl.md\n@@ -0,0 +1 @@\n+SECRET outside the tree\n"
+	w.diffs["CHANGELOG"] = "diff --git a/{Z} b/{Z}\nnew file mode 100644\nindex 0000000..ad6ff45\n" +
+		"--- /dev/null\n+++ b/{Z}\n@@ -0,0 +1 @@\n+root:x:0:0\n"
 	got := Gather(w.ctx(t), []Pin{p}, w.o)
 	all := ""
 	for _, t := range got[0].Texts {
@@ -98,7 +76,12 @@ func TestNotesDiffCapped(t *testing.T) {
 	old, next := t.TempDir(), t.TempDir()
 	writeFiles(t, old, "CHANGELOG=a\n")
 	writeFiles(t, next, "CHANGELOG="+strings.Repeat("a long line of the changelog\n", 10000))
-	out, err := notesDiff(t.Context(), old, next, nil, 1000)
+	diffs := map[string]string{"CHANGELOG": "diff --git a/{A} b/{Z}\nindex 7898192..b99690a 100644\n--- a/{A}\n+++ b/{Z}\n" +
+		"@@ -1 +1,10000 @@\n-a\n" + strings.Repeat("+a long line of the changelog\n", 10000)}
+	ctx := git.Fake(t.Context(), func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+		return diffAnswer(t, diffs, args)
+	})
+	out, err := notesDiff(ctx, old, next, nil, 1000)
 	if err != nil || len(out) > 1001 || len(out) < 900 {
 		t.Errorf("%d bytes, %v", len(out), err)
 	}

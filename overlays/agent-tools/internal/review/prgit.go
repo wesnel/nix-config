@@ -5,11 +5,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
-	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
@@ -52,8 +51,8 @@ func environment(vars, extra []string) []string {
 // ctx's Env as environment says, fetching only over the transport of ctx's
 // seams. extra is added to environment's, and is where a credential helper
 // goes, never argv.
-func gitCommand(ctx context.Context, dir string, extra []string, args ...string) *exec.Cmd {
-	cmd := env.Command(ctx, "git", append(safe(seamsOf(ctx).transport), args...)...)
+func gitCommand(ctx context.Context, dir string, extra []string, args ...string) *git.Cmd {
+	cmd := git.Command(ctx, append(safe(seamsOf(ctx).transport), args...)...)
 	cmd.Dir = dir
 	cmd.Env = environment(cmd.Env, extra)
 	return cmd

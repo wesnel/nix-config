@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -113,7 +112,7 @@ func fakeGitHub(t *testing.T) context.Context {
 	e := env.Process()
 	e = e.Set("PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "FAKE_GH_FAIL=", "XDG_STATE_HOME="+t.TempDir())
 	writeRecords(t, e)
-	return env.With(t.Context(), e)
+	return env.With(outside(t), e)
 }
 
 // failingGitHub is ctx with its fake gh failing.
@@ -200,41 +199,25 @@ func write(t *testing.T, file, text string) {
 	}
 }
 
-// git runs git in dir with env added.
-func git(t *testing.T, dir string, env []string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 // fixture is a notes repository, with a remote, holding a plans directory,
 // box's, with a plan of box's with every section filled, synced and then
 // changed, one of mac's, committed in mac's zone, and a halted one; beside
 // it notes and org files, and outside it a plan linked into the directory.
 // Every text the export must leave out holds SENTINEL. Its context's Env
-// is fakeGitHub's.
+// is fakeGitHub's, and notesGit answers its git.
 func fixture(t *testing.T) (ctx context.Context, c plans.Config, own, theirs plans.Plan) {
 	t.Helper()
-	operator := []string{"GIT_AUTHOR_NAME=Operator", "GIT_AUTHOR_EMAIL=operator@example.com",
-		"GIT_COMMITTER_NAME=Operator", "GIT_COMMITTER_EMAIL=operator@example.com"}
 	root, _ := filepath.EvalSymlinks(t.TempDir())
-	origin, notes := filepath.Join(root, "origin.git"), filepath.Join(root, "notes")
-	git(t, root, nil, "init", "-q", "--bare", "-b", "main", origin)
-	git(t, root, nil, "init", "-q", "-b", "main", notes)
-	git(t, notes, operator, "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Start")
-	git(t, notes, nil, "remote", "add", "origin", origin)
-	git(t, notes, nil, "push", "-q", "origin", "main")
+	notes := filepath.Join(root, "notes")
+	ctx = notesGit(t, fakeGitHub(t), notes)
 
 	c = plans.Config{Dir: filepath.Join(notes, "agents"), Host: "box"}
 	// The workstream's title is exported; its summary never is.
-	ws, err := c.NewWorkstream(t.Context(), "Agent tooling "+fakeToken, "SENTINEL-workstream-summary")
+	ws, err := c.NewWorkstream(ctx, "Agent tooling "+fakeToken, "SENTINEL-workstream-summary")
 	if err != nil {
 		t.Fatal(err)
 	}
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Rotate " + fakeToken + "\u202e", Slug: "loop", Repos: []string{"o/SENTINEL-repo"},
+	made, err := c.New(ctx, plans.NewOptions{Title: "Rotate " + fakeToken + "\u202e", Slug: "loop", Repos: []string{"o/SENTINEL-repo"},
 		Branches: []string{"main..SENTINEL-branch"}, Worktrees: []string{"/w/SENTINEL-worktree"},
 		Sessions: []string{"claude:SENTINEL-session"}, Harness: "claude",
 		Goal: "Run the loop. password=SENTINEL-goal-password", Workstream: ws.Name}, day)
@@ -250,7 +233,7 @@ func fixture(t *testing.T) (ctx context.Context, c plans.Config, own, theirs pla
 	under(t, file, "** References", "- [[file:/SENTINEL-reference.org]]\n"+
 		"*** TODO SENTINEL-reference-step\n:PROPERTIES:\n:ID: S8\n:END:\n")
 	under(t, file, "** Verification", "SENTINEL-verification\n")
-	part, err := c.New(t.Context(), plans.NewOptions{Title: "SENTINEL-part-title", Parent: file, Part: "P1",
+	part, err := c.New(ctx, plans.NewOptions{Title: "SENTINEL-part-title", Parent: file, Part: "P1",
 		Goal: "SENTINEL-part-goal"}, day)
 	if err != nil {
 		t.Fatal(err)
@@ -296,14 +279,14 @@ func fixture(t *testing.T) (ctx context.Context, c plans.Config, own, theirs pla
 	}
 
 	mac := plans.Config{Dir: c.Dir, Host: "mac"}
-	made, err = mac.New(t.Context(), plans.NewOptions{Title: "Their plan", Slug: "theirs", Goal: "Their goal."}, day)
+	made, err = mac.New(ctx, plans.NewOptions{Title: "Their plan", Slug: "theirs", Goal: "Their goal."}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if theirs, err = c.Open(made.Plan); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.New(t.Context(), plans.NewOptions{Title: "SENTINEL-halted", Slug: "halted", Status: "halted"}, day); err != nil {
+	if _, err := c.New(ctx, plans.NewOptions{Title: "SENTINEL-halted", Slug: "halted", Status: "halted"}, day); err != nil {
 		t.Fatal(err)
 	}
 
@@ -323,21 +306,9 @@ func fixture(t *testing.T) (ctx context.Context, c plans.Config, own, theirs pla
 		write(t, filepath.Join(root, "org", name), "* TODO SENTINEL-org-"+name+"\n")
 	}
 
-	// mac's sync, on origin, then box's, then a change of box's not yet
-	// synced.
-	rel := func(p plans.Plan) []string {
-		return []string{filepath.Join("agents", filepath.Base(p.File())), filepath.Join("agents", p.Name+".log.org")}
-	}
-	git(t, notes, nil, append([]string{"add", "--"}, rel(theirs)...)...)
-	git(t, notes, append(operator, "GIT_COMMITTER_DATE="+theirsCommitted), "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Sync plans from mac")
-	git(t, notes, nil, "push", "-q", "origin", "main")
-	if _, err := c.Sync(t.Context(), plans.SyncOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	// A change of box's not yet synced, as notesGit answers.
 	under(t, file, "** Verification", "SENTINEL-after-sync\n")
-	// Staged, so the next sync is blocked until it is committed or unstaged.
-	git(t, notes, nil, "add", "--", file)
-	return fakeGitHub(t), c, own, theirs
+	return ctx, c, own, theirs
 }
 
 // The keys each document may hold, an array's elements' as "name[].key".
@@ -460,7 +431,7 @@ func TestSentinel(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A plan whose log is gone is counted, never exported.
-	broken, err := c.New(t.Context(), plans.NewOptions{Title: "SENTINEL-broken", Slug: "broken"}, day)
+	broken, err := c.New(ctx, plans.NewOptions{Title: "SENTINEL-broken", Slug: "broken"}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +647,7 @@ func TestFailures(t *testing.T) {
 	c := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
 	newPlan := func(slug, status string) plans.Plan {
 		t.Helper()
-		made, err := c.New(t.Context(), plans.NewOptions{Title: "Plan " + slug, Slug: slug, Status: status}, day)
+		made, err := c.New(outside(t), plans.NewOptions{Title: "Plan " + slug, Slug: slug, Status: status}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -742,7 +713,7 @@ func TestFailures(t *testing.T) {
 // and the plan it went to is there in its place.
 func TestCarried(t *testing.T) {
 	c := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop"}, day)
+	made, err := c.New(outside(t), plans.NewOptions{Title: "Add the loop", Slug: "loop"}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,11 +724,11 @@ func TestCarried(t *testing.T) {
 	if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Title: "Write the loop"}, day); err != nil {
 		t.Fatal(err)
 	}
-	carried, err := c.Carry(t.Context(), p.File(), plans.CarryOptions{}, day.Add(time.Hour))
+	carried, err := c.Carry(outside(t), p.File(), plans.CarryOptions{}, day.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps, _, err := Plans(t.Context(), c, day)
+	ps, _, err := Plans(outside(t), c, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,7 +747,7 @@ func TestCaps(t *testing.T) {
 	t.Parallel()
 	c := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
 	wide := func(n int) string { return strings.Repeat("😀", n) }
-	made, err := c.New(t.Context(), plans.NewOptions{Title: wide(300), Slug: "long", Goal: wide(2500)}, day)
+	made, err := c.New(outside(t), plans.NewOptions{Title: wide(300), Slug: "long", Goal: wide(2500)}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +782,7 @@ func TestCaps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, _, err := Plans(t.Context(), c, day)
+	got, _, err := Plans(outside(t), c, day)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("%+v, %v", got, err)
 	}

@@ -37,7 +37,7 @@ func TestMirror(t *testing.T) {
 			if full {
 				arg = p.File()
 			}
-			data, err := Mirror(t.Context(), c, arg, day)
+			data, err := Mirror(outside(t), c, arg, day)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,18 +74,18 @@ func TestMirror(t *testing.T) {
 		if _, err := p.Postpone("S1", "2026-12-01", day); err != nil {
 			t.Fatal(err)
 		}
-		first, err := Mirror(t.Context(), c, p.File(), day)
+		first, err := Mirror(outside(t), c, p.File(), day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		later, err := Mirror(t.Context(), c, p.File(), day.Add(time.Minute))
+		later, err := Mirror(outside(t), c, p.File(), day.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if MirrorRevision(first) == "" || MirrorRevision(first) != MirrorRevision(later) {
 			t.Error("collection-only change changed revision")
 		}
-		ready, err := Mirror(t.Context(), c, p.File(), day.AddDate(0, 2, 0))
+		ready, err := Mirror(outside(t), c, p.File(), day.AddDate(0, 2, 0))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +98,7 @@ func TestMirror(t *testing.T) {
 		if _, err := p.SetSection("", "Goal", "Changed source goal\nBuilds on: nothing.\nQualities: none moved.\nLikely next changes: none.", day); err != nil {
 			t.Fatal(err)
 		}
-		changed, err := Mirror(t.Context(), c, p.File(), day)
+		changed, err := Mirror(outside(t), c, p.File(), day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func TestMirror(t *testing.T) {
 	t.Run("scheduled question remains visible", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		under(t, p.File(), "** Questions", "*** ASK Later question\nSCHEDULED: <2026-12-01 Tue>\n:PROPERTIES:\n:CUSTOM_ID: Q1\n:END:\n")
-		data, err := Mirror(t.Context(), c, "", day)
+		data, err := Mirror(outside(t), c, "", day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestMirror(t *testing.T) {
 		if _, err := p.SetSection("", "Goal", hostile, day); err != nil {
 			t.Fatal(err)
 		}
-		data, err := Mirror(t.Context(), c, p.File(), day)
+		data, err := Mirror(outside(t), c, p.File(), day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func TestMirror(t *testing.T) {
 			fmt.Fprintf(&steps, "*** TODO %s %d\n:PROPERTIES:\n:CUSTOM_ID: S%d\n:END:\n", strings.Repeat("x", 200), i, i)
 		}
 		under(t, p.File(), "** Steps", steps.String())
-		data, err := Mirror(t.Context(), c, "", day)
+		data, err := Mirror(outside(t), c, "", day)
 		if err == nil || !strings.Contains(err.Error(), "256 KiB") || data != nil {
 			t.Fatalf("oversize: bytes=%d err=%v", len(data), err)
 		}
@@ -182,14 +182,14 @@ func TestMirror(t *testing.T) {
 		if err := os.Rename(strings.TrimSuffix(p.File(), ".org")+".log.org", filepath.Join(t.TempDir(), "log")); err != nil {
 			t.Fatal(err)
 		}
-		data, err := Mirror(t.Context(), c, "", day)
+		data, err := Mirror(outside(t), c, "", day)
 		if err == nil || data != nil {
 			t.Fatalf("missing source: bytes=%d err=%v", len(data), err)
 		}
 	})
 	t.Run("complete current plan and all open items", func(t *testing.T) {
 		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
-		made, err := c.New(t.Context(), plans.NewOptions{Title: "Current work", Slug: "mirror", Goal: "The complete goal"}, day)
+		made, err := c.New(outside(t), plans.NewOptions{Title: "Current work", Slug: "mirror", Goal: "The complete goal"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,12 +226,12 @@ func TestMirror(t *testing.T) {
 		if _, err := p.Log(plans.Event{Kind: "handed-back", Item: "S2", Summary: "SENTINEL-summary", Command: "SENTINEL-command", Dir: "/SENTINEL-dir"}, day); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.RequestSign(t.Context(), plans.SignRequest{Plan: p.File(), Session: "session", Worktree: "/SENTINEL-worktree", Branches: []string{"SENTINEL-branch"}}, day); err != nil {
+		if _, err := c.RequestSign(outside(t), plans.SignRequest{Plan: p.File(), Session: "session", Worktree: "/SENTINEL-worktree", Branches: []string{"SENTINEL-branch"}}, day); err != nil {
 			t.Fatal(err)
 		}
 		other := c
 		other.Host = "remote"
-		foreign, err := other.New(t.Context(), plans.NewOptions{Title: "Halted foreign plan", Slug: "foreign", Status: "halted", Goal: "Foreign goal"}, day)
+		foreign, err := other.New(outside(t), plans.NewOptions{Title: "Halted foreign plan", Slug: "foreign", Status: "halted", Goal: "Foreign goal"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +247,7 @@ func TestMirror(t *testing.T) {
 			if full {
 				arg = p.File()
 			}
-			data, err := Mirror(t.Context(), c, arg, day)
+			data, err := Mirror(outside(t), c, arg, day)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -280,7 +280,7 @@ func TestMirror(t *testing.T) {
 func mirrorFixture(t *testing.T) (plans.Config, plans.Plan) {
 	t.Helper()
 	c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
-	made, err := c.New(t.Context(), plans.NewOptions{Title: "Mirror fixture", Slug: "mirror", Goal: "Fixture goal"}, day)
+	made, err := c.New(outside(t), plans.NewOptions{Title: "Mirror fixture", Slug: "mirror", Goal: "Fixture goal"}, day)
 	if err != nil {
 		t.Fatal(err)
 	}

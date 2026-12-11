@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 // An event or tool input the guard cannot decode blocks the call: an
@@ -13,7 +15,7 @@ import (
 func TestUnreadable(t *testing.T) {
 	t.Parallel()
 	var out, errs bytes.Buffer
-	if code := Main([]string{"--baseline"}, strings.NewReader("{not json"), &out, &errs); code != 2 ||
+	if code := Main(env.With(t.Context(), env.Process()), []string{"--baseline"}, strings.NewReader("{not json"), &out, &errs); code != 2 ||
 		!strings.Contains(errs.String(), "cannot read") || out.Len() != 0 {
 		t.Errorf("an undecodable event: exit %d, stdout %q, stderr %q", code, out.String(), errs.String())
 	}
@@ -28,7 +30,7 @@ func TestUnreadable(t *testing.T) {
 			t.Parallel()
 			data, _ := json.Marshal(event)
 			var out bytes.Buffer
-			if code := Main([]string{"--baseline"}, bytes.NewReader(data), &out, &bytes.Buffer{}); code != 0 {
+			if code := Main(env.With(t.Context(), env.Process()), []string{"--baseline"}, bytes.NewReader(data), &out, &bytes.Buffer{}); code != 0 {
 				t.Fatalf("exit %d", code)
 			}
 			var got struct {

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -3319,18 +3320,19 @@ const stalledGit = "Git did not answer within the guard's deadline in this repos
 
 // timedGit runs git, found on the PATH of ctx's Env, with the variables
 // vars and args, its output trimmed and whether it succeeded, within
-// repoTimeout; a git that does not finish in time is killed, and it or a
+// gitDeadline; a git that does not finish in time is killed, and it or a
 // child that keeps its output open after it marks gitStalled.
 func timedGit(ctx context.Context, vars []string, args ...string) (string, bool) {
 	stalled := gitStalled(ctx)
 	if stalled.Load() {
 		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, repoTimeout)
+	deadline := gitDeadline(ctx)
+	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	cmd := env.Command(ctx, "git", args...)
+	cmd := git.Command(ctx, args...)
 	cmd.Env = vars
-	cmd.WaitDelay = repoTimeout
+	cmd.WaitDelay = deadline
 	out, err := cmd.Output()
 	if ctx.Err() != nil || errors.Is(err, exec.ErrWaitDelay) {
 		stalled.Store(true)

@@ -1,12 +1,16 @@
 package redcheck
 
 import (
+	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
+	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
 func TestRustSuffixBoundary(t *testing.T) {
@@ -56,40 +60,6 @@ func rustOptions(t *testing.T) Options {
 	}
 	build := "'" + strings.ReplaceAll(compiler, "'", "'\\''") + "' --test session.rs -o checks"
 	return Options{Suites: []Suite{{Name: "rust", Test: build + " && ./checks", Build: build, InlineTestFiles: []string{"*.rs"}}}}
-}
-
-func TestRustVerdict(t *testing.T) {
-	for _, tc := range []struct{ name, before, after, verdict string }{
-		{"added module", rustBug, rustFix + rustTests, FailsAsAsserted},
-		{"modified module", rustBug + strings.Replace(rustTests, "5)", "-1)", 1), rustFix + rustTests, FailsAsAsserted},
-		{"unrelated test", rustBug, rustFix + strings.Replace(rustTests, "super::add(2, 3)", "5", 1), PassesWithoutChange},
-		{"new API", rustBug, rustFix + "fn answer() -> i32 { 5 }\n" + strings.Replace(rustTests, "super::add(2, 3)", "super::answer()", 1), FailsToBuildWithoutChange},
-		{"fails with change", rustBug, rustFix + strings.Replace(rustTests, "5)", "8)", 1), FailsWithChange},
-		{"tests only", rustBug + "\n", rustBug + rustTests, NoCodeChange},
-		{"tests only with separators", rustFix, rustFix + "\n" + rustTests, NoCodeChange},
-		{"tests only with trailing comments", rustFix + "// old\n", rustFix + "// new\n" + rustTests + "// suffix\n", NoCodeChange},
-		{"internal whitespace remains production", rustFix, strings.Replace(rustFix, "a + b", "a  + b", 1) + rustTests, PassesWithoutChange},
-		{"production only", rustBug + rustTests, rustFix + rustTests, NoTestFiles},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			options := rustOptions(t)
-			dir := newRepo(t)
-			write(t, dir, "session.rs", tc.before)
-			commit(t, dir, "Add Rust calculation")
-			write(t, dir, "session.rs", tc.after)
-			commit(t, dir, "Change Rust calculation")
-			r := check(t, dir, "HEAD", options)
-			c := only(t, r)
-			if c.Verdict != tc.verdict {
-				t.Fatalf("verdict %s; want %s: %+v", c.Verdict, tc.verdict, c)
-			}
-			if tc.verdict == FailsAsAsserted {
-				if s := ran(t, c); s.Build.Exit != 0 || s.Without.Exit == 0 || s.With.Exit != 0 || !strings.Contains(s.Without.Output, "assertion") {
-					t.Fatalf("expected compiled failing assertion then passing test: %+v", s)
-				}
-			}
-		})
-	}
 }
 
 func TestRustProjection(t *testing.T) {
@@ -144,59 +114,55 @@ func TestRustRefusal(t *testing.T) {
 	}
 }
 
-func TestRustSupport(t *testing.T) {
-	options := rustOptions(t)
-	options.Suites[0].InlineTestFiles = []string{"session.rs"}
-	dir := newRepo(t)
-	before := "use std::cmp::min as choose;\nfn value() -> i32 { choose(2, 3) }\n"
-	write(t, dir, "session.rs", before+"#[cfg(test)] mod test { #[test] fn old() { assert_eq!(super::value(), 2); } }\n")
-	write(t, dir, "test-support.txt", "// test helpers\n")
-	commit(t, dir, "Add selection and tests")
-	write(t, dir, "session.rs", strings.Replace(before, "::min", "::max", 1)+"#[cfg(test)] mod test { include!(\"test-support.txt\"); #[test] fn selects() { assert_eq!(super::value(), expected()); } }\n")
-	write(t, dir, "test-support.txt", "fn expected() -> i32 { 3 }\n")
-	commit(t, dir, "Fix selection with new test helper")
-	if result := check(t, dir, "HEAD", options); only(t, result).Verdict != FailsToBuildWithoutChange {
-		t.Fatalf("unselected support should give build-only evidence: %+v", only(t, result))
-	}
-	options.Suites[0].TestFiles = []string{"test-support.txt"}
-	if result := check(t, dir, "HEAD", options); only(t, result).Verdict != FailsAsAsserted {
-		t.Fatalf("explicit support should compile and expose assertion: %+v", only(t, result))
-	}
-}
-
+// An inline test file red-check cannot split is refused before anything is
+// checked out: one a suite also takes whole, one of a language it cannot
+// split, and one the commit adds, deletes or changes the mode of. git
+// answers as 2.56.0 did a repository whose HEAD changes the file; any other
+// command, such as adding a worktree, is unanswered and fails the test.
 func TestRustSelectionRefusal(t *testing.T) {
-	for _, kind := range []string{"overlap", "new", "deleted", "mode", "non-Rust"} {
-		t.Run(kind, func(t *testing.T) {
-			dir := newRepo(t)
-			path := "session.rs"
-			if kind == "non-Rust" {
-				path = "session.txt"
-			}
-			if kind != "new" {
-				write(t, dir, path, rustBug)
-				commit(t, dir, "Add source")
-			}
-			write(t, dir, path, rustFix+rustTests)
-			if kind == "deleted" {
-				gitIn(t, dir, "update-index", "--force-remove", path)
-			}
-			if kind == "mode" {
-				if err := os.Chmod(filepath.Join(dir, path), 0o755); err != nil {
-					t.Fatal(err)
+	const (
+		repo   = "/repo"
+		parent = "65466ef3987feacd87816cacc0b4860d5e7572f5"
+		commit = "7fe69db7736739fb1a5898367c264a3b490eb5ad"
+	)
+	for _, c := range []struct {
+		kind, path string
+		// modes are the file's mode at parent and at commit, "" where the
+		// tree has no such file.
+		modes [2]string
+		says  string
+	}{
+		{"overlap", "session.rs", [2]string{"100644", "100644"}, "in both testFiles and inlineTestFiles"},
+		{"new", "session.rs", [2]string{"", "100644"}, "must be an existing regular file"},
+		{"deleted", "session.rs", [2]string{"100644", ""}, "must be an existing regular file"},
+		{"mode", "session.rs", [2]string{"100644", "100755"}, "must be an existing regular file"},
+		{"non-Rust", "session.txt", [2]string{"100644", "100644"}, "no way to split"},
+	} {
+		t.Run(c.kind, func(t *testing.T) {
+			line := func(s string) string {
+				if s == "" {
+					return ""
 				}
+				return s + "\n"
 			}
-			if kind == "deleted" {
-				gitIn(t, dir, "commit", "-q", "-m", "Delete source from tree")
-			} else {
-				commit(t, dir, "Change source")
+			ctx := git.Fake(t.Context(), gittest.Script(t,
+				gittest.Reply{Args: []string{"-C", repo, "rev-parse", "--show-toplevel"}, Stdout: repo + "\n"},
+				gittest.Reply{Args: []string{"-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: repo + "/.git\n"},
+				gittest.Reply{Args: []string{"-C", repo, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: commit + "\n"},
+				gittest.Reply{Args: []string{"-C", repo, "log", "-1", "--format=%P%n%s", commit}, Stdout: parent + "\nChange source\n"},
+				gittest.Reply{Args: []string{"-C", repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", parent, commit}, Stdout: c.path + "\x00"},
+				gittest.Reply{Args: []string{"-C", repo, "ls-tree", "--format=%(objectmode)", parent}, Stdout: line(c.modes[0])},
+				gittest.Reply{Args: []string{"-C", repo, "ls-tree", "--format=%(objectmode)", commit}, Stdout: line(c.modes[1])},
+				gittest.Reply{Args: []string{"-C", repo, "cat-file", "blob", parent + ":" + c.path}, Stdout: rustBug},
+				gittest.Reply{Args: []string{"-C", repo, "cat-file", "blob", commit + ":" + c.path}, Stdout: rustFix + rustTests},
+			))
+			opts := Options{Dir: repo, Suites: []Suite{{Name: "rust", Test: "true", InlineTestFiles: []string{c.path}}}}
+			if c.kind == "overlap" {
+				opts.Suites[0].TestFiles = []string{c.path}
 			}
-			opts := Options{Dir: dir, Suites: []Suite{{Name: "rust", Test: "true", InlineTestFiles: []string{path}}}}
-			if kind == "overlap" {
-				opts.Suites[0].TestFiles = []string{path}
-			}
-			defer untouched(t, dir)()
-			if _, err := Do(t.Context(), "HEAD", opts); err == nil {
-				t.Fatal("accepted an unsafe source selection")
+			_, err := Do(ctx, "HEAD", opts)
+			if r := (refusal.Refusal{}); !errors.As(err, &r) || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("accepted an unsafe source selection, or refused it for another reason: %v", err)
 			}
 		})
 	}

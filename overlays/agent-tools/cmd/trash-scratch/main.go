@@ -51,6 +51,7 @@ func main() {
 		Git:       gitProgram,
 		Realpath:  realpathProgram,
 		Protected: protectedPaths,
+		RunGit:    execGit,
 		// Each session's directory is under its project, named by the
 		// session's ID.
 		ScratchBase: fmt.Sprintf("/tmp/claude-%d", os.Getuid()),
@@ -71,6 +72,11 @@ type settings struct {
 	// that inspects their worktrees, and Realpath the GNU realpath that
 	// resolves the protected paths.
 	Trash, Git, Realpath string
+	// RunGit runs the program Git with args, in e's directory and with its
+	// environment, and returns its standard output: execGit in main, where
+	// it runs that program, and a test's answer in a test, which runs no
+	// git.
+	RunGit func(program string, e env.Env, args ...string) ([]byte, error)
 	// Protected are the paths the sandbox keeps from a sandboxed command's
 	// writes, absolute or relative to the working directory: no path in
 	// one, nor one holding it, is scratch.
@@ -219,11 +225,17 @@ func (r *run) readSession(caller env.Env) {
 // git runs git in dir, without a filesystem monitor or untracked cache, and
 // returns its output less the final newline.
 func (r *run) git(dir string, args ...string) (string, error) {
-	//nolint:gosec // the compiled-in git, reading the directory given.
-	cmd := exec.Command(r.Git, append([]string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, args...)...)
-	cmd.Dir, cmd.Env = r.env.Dir(), r.env.Environ()
-	out, err := cmd.Output()
+	out, err := r.RunGit(r.Git, r.env, append([]string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}, args...)...)
 	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+// execGit runs program, the compiled-in git, with args, in e's directory
+// and with its environment, and returns its standard output.
+func execGit(program string, e env.Env, args ...string) ([]byte, error) {
+	//nolint:gosec // the compiled-in git, reading the directory given.
+	cmd := exec.Command(program, args...)
+	cmd.Dir, cmd.Env = e.Dir(), e.Environ()
+	return cmd.Output()
 }
 
 // linkedWorktree reports whether dir is in a linked worktree, not a main

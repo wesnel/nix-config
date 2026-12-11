@@ -4,84 +4,84 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"syscall"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv/gitenvtest"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-func repository(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	dir, _ = filepath.EvalSymlinks(dir)
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	return dir
-}
+// decoy is an environment naming a repository other than the one a test
+// aims git at, as a git hook's or alias's does.
+var decoy = []string{"GIT_DIR=/decoy/.git", "GIT_WORK_TREE=/decoy", "GIT_INDEX_FILE=/decoy/.git/index"}
 
-// under is the test's context with an Env of its own: this process's, as
-// TestMain left it, in dir and with vars set.
-func under(t *testing.T, dir string, vars ...string) context.Context {
-	t.Helper()
-	return env.With(t.Context(), env.Process().In(dir).Set(vars...))
+// located reports whether vars hold any of gitenv.Location.
+func located(vars []string) bool {
+	return slices.ContainsFunc(vars, func(kv string) bool {
+		return slices.ContainsFunc(decoy, func(d string) bool { return kv == d })
+	})
 }
 
 func TestRun(t *testing.T) {
 	t.Parallel()
-	// A command aimed at a directory acts on the repository there, whatever
-	// repository the environment names.
+	// A command aimed at a directory runs without the environment's
+	// repository, so git acts on the one there.
 	t.Run("aimed at a directory ignores the environment", func(t *testing.T) {
 		t.Parallel()
-		repo := repository(t)
-		_, decoy := gitenvtest.DecoyEnv(t)
-		ctx := under(t, t.TempDir(), decoy...)
-
-		if _, err := In(ctx).Run("-C", repo, "config", "test.c", "1"); err != nil {
+		r := &recorder{}
+		ctx := faked(t, r, "/work", decoy...)
+		if _, err := In(ctx).Run("-C", "/work/repo", "config", "test.c", "1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := In(ctx).RunEnv([]string{"GIT_AUTHOR_NAME=T"}, "-C", repo, "config", "test.env", "1"); err != nil {
+		if c := r.only(t); located(c.env) {
+			t.Errorf("Run -C kept the environment's repository: %q", c.env)
+		}
+		if _, err := In(ctx).RunEnv([]string{"GIT_AUTHOR_NAME=T"}, "-C", "/work/repo", "config", "test.env", "1"); err != nil {
 			t.Fatal(err)
 		}
-		if code := Attached(ctx, nil, "-C", repo, "config", "test.attached", "1"); code != 0 {
+		if c := r.only(t); located(c.env) || !slices.Contains(c.env, "GIT_AUTHOR_NAME=T") {
+			t.Errorf("RunEnv -C ran with %q", c.env)
+		}
+		if code := Attached(ctx, nil, "-C", "/work/repo", "config", "test.attached", "1"); code != 0 {
 			t.Fatalf("attached: exit %d", code)
 		}
-		ctx = At(ctx, repo)
-		if _, err := In(ctx).Run("config", "test.dir", "1"); err != nil {
+		if c := r.only(t); located(c.env) {
+			t.Errorf("Attached -C kept the environment's repository: %q", c.env)
+		}
+		if _, err := In(At(ctx, "/work/repo")).Run("config", "test.dir", "1"); err != nil {
 			t.Fatal(err)
 		}
-		if !In(ctx).OK("config", "test.dir") {
-			t.Error("OK did not read the repository At aimed at")
-		}
-		got := gitIn(t, repo, "config", "--get-regexp", `^test\.`)
-		if got != "test.c 1\ntest.env 1\ntest.attached 1\ntest.dir 1" {
-			t.Errorf("config of the repository aimed at:\n%s", got)
+		if c := r.only(t); located(c.env) || c.dir != "/work/repo" {
+			t.Errorf("At ran in %s with %q", c.dir, c.env)
 		}
 	})
 
-	// A command attached to the terminal reads and writes the streams its
-	// caller gives, not this process's.
-	t.Run("attached to the caller's streams", func(t *testing.T) {
+	// Without -C or At, git finds the repository the environment names.
+	t.Run("discovery honours the environment", func(t *testing.T) {
 		t.Parallel()
-		bin := t.TempDir()
-		if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ncat >&2\n"), 0o755); err != nil {
+		r := &recorder{}
+		if _, err := In(faked(t, r, "/work", decoy...)).Run("rev-parse", "--absolute-git-dir"); err != nil {
 			t.Fatal(err)
 		}
-		ctx := under(t, repository(t), "PATH="+bin+string(os.PathListSeparator)+env.Process().Get("PATH"))
-		var stderr bytes.Buffer
-		if code, got := AttachedStderr(ctx, nil, strings.NewReader("typed\n"), &stderr, "status"); code != 0 || got != "typed\n" || stderr.String() != "typed\n" {
-			t.Errorf("AttachedStderr: exit %d, returned %q, wrote %q; want what was typed in both", code, got, stderr.String())
+		if c := r.only(t); !located(c.env) {
+			t.Errorf("an untargeted command ran without the environment's repository: %q", c.env)
 		}
-		stderr.Reset()
-		if code := AttachedQuiet(ctx, nil, strings.NewReader("typed\n"), &stderr, "status"); code != 0 || stderr.String() != "typed\n" {
-			t.Errorf("AttachedQuiet: exit %d, wrote %q; want what was typed", code, stderr.String())
+	})
+
+	// Every command In runs starts with the hardened prefix, which keeps
+	// the repository's hooks and fsmonitor from running. The options are
+	// spelled out here, not read from hardened, so dropping or changing one
+	// fails the test.
+	t.Run("hardened", func(t *testing.T) {
+		t.Parallel()
+		cmd := In(env.With(t.Context(), env.New("/work"))).command(t.Context(), nil, "status")
+		want := []string{"git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "status"}
+		if !slices.Equal(cmd.Args, want) {
+			t.Errorf("command line %q, want %q", cmd.Args, want)
 		}
 	})
 
@@ -93,7 +93,7 @@ func TestRun(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		ctx := under(t, repository(t), "PATH="+bin+string(os.PathListSeparator)+env.Process().Get("PATH"))
+		ctx := env.With(t.Context(), env.New(t.TempDir(), "PATH="+bin))
 		if got, err := In(ctx).Run("status"); err != nil || got != "fake git 5" {
 			t.Errorf("Run ran %q, %v; want the fake git on the Env's PATH", got, err)
 		}
@@ -101,128 +101,9 @@ func TestRun(t *testing.T) {
 		if code := AttachedQuiet(ctx, nil, os.Stdin, &stderr, "status"); code != 0 || stderr.String() != "fake\n" {
 			t.Errorf("AttachedQuiet: exit %d, %q; want the fake git on the Env's PATH", code, stderr.String())
 		}
-		missing := under(t, t.TempDir(), "PATH="+t.TempDir())
+		missing := env.With(t.Context(), env.New(t.TempDir(), "PATH="+t.TempDir()))
 		if _, err := In(missing).Run("status"); !errors.Is(err, exec.ErrNotFound) {
 			t.Errorf("with no git on the Env's PATH: %v", err)
-		}
-	})
-
-	t.Run("discovery honours the environment", func(t *testing.T) {
-		t.Parallel()
-		decoy, vars := gitenvtest.DecoyEnv(t)
-		ctx := under(t, t.TempDir(), vars...)
-		if got, _ := In(ctx).Run("rev-parse", "--absolute-git-dir"); got != filepath.Join(decoy, ".git") {
-			resolved, _ := filepath.EvalSymlinks(got)
-			want, _ := filepath.EvalSymlinks(filepath.Join(decoy, ".git"))
-			if resolved != want {
-				t.Errorf("an untargeted command found %s, not the decoy", got)
-			}
-		}
-	})
-}
-
-// Toplevel finds the worktree as git does, and refuses one the environment
-// gives another git directory.
-func TestToplevel(t *testing.T) {
-	t.Parallel()
-	// inSub makes a repository and a directory below its top, and returns
-	// the repository and that directory.
-	inSub := func(t *testing.T) (repo, sub string) {
-		t.Helper()
-		repo = repository(t)
-		sub = filepath.Join(repo, "sub")
-		os.Mkdir(sub, 0o755)
-		return repo, sub
-	}
-
-	t.Run("without GIT_DIR", func(t *testing.T) {
-		t.Parallel()
-		repo, sub := inSub(t)
-		ctx := under(t, sub)
-		if top, err := In(ctx).Toplevel(); err != nil || top != repo {
-			t.Errorf("without GIT_DIR: %q, %v", top, err)
-		}
-		if err := In(ctx).CheckLocation(); err != nil {
-			t.Errorf("without GIT_DIR: %v", err)
-		}
-	})
-
-	t.Run("GIT_DIR naming this repository", func(t *testing.T) {
-		t.Parallel()
-		repo, sub := inSub(t)
-		ctx := under(t, sub, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+repo)
-		if top, err := In(ctx).Toplevel(); err != nil || top != repo {
-			t.Errorf("GIT_DIR naming this repository: %q, %v", top, err)
-		}
-	})
-
-	t.Run("GIT_DIR naming another repository", func(t *testing.T) {
-		t.Parallel()
-		_, sub := inSub(t)
-		_, decoy := gitenvtest.DecoyEnv(t)
-		ctx := env.With(t.Context(), env.From(under(t, sub, decoy...)).Without("GIT_WORK_TREE"))
-		_, err := In(ctx).Toplevel()
-		if _, ok := err.(refusal.Refusal); !ok || !refusal.SaysInstead(err.Error()) {
-			t.Errorf("GIT_DIR naming another repository: %v", err)
-		}
-		if err := In(ctx).CheckLocation(); err == nil {
-			t.Error("CheckLocation accepted GIT_DIR naming another repository")
-		}
-	})
-
-	// A repository an agent can write puts its worktree elsewhere with its own
-	// config, and no variable in the environment: that is a git directory other
-	// than the worktree's own, as GIT_DIR naming another repository is.
-	t.Run("config naming another worktree", func(t *testing.T) {
-		t.Parallel()
-		repo, other := repository(t), repository(t)
-		cfg, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fmt.Fprintf(cfg, "[core]\n\tworktree = %s\n", other)
-		cfg.Close()
-		ctx := under(t, repo)
-		top, err := In(ctx).Toplevel()
-		if _, ok := err.(refusal.Refusal); !ok {
-			t.Errorf("a config naming the worktree %s: %q, %v; want a refusal", other, top, err)
-		}
-		if err := In(ctx).CheckLocation(); err == nil {
-			t.Error("CheckLocation accepted a config naming another worktree")
-		}
-	})
-
-	// Aimed at a directory, git finds the worktree there, whatever
-	// repository the caller's environment names.
-	t.Run("aimed at a directory", func(t *testing.T) {
-		t.Parallel()
-		repo, sub := inSub(t)
-		_, decoy := gitenvtest.DecoyEnv(t)
-		ctx := At(env.With(t.Context(), env.From(under(t, t.TempDir(), decoy...)).Without("GIT_WORK_TREE")), sub)
-		if top, err := In(ctx).Toplevel(); err != nil || top != repo {
-			t.Errorf("aimed at %s: %q, %v", sub, top, err)
-		}
-		if err := In(ctx).CheckLocation(); err != nil {
-			t.Errorf("aimed at %s: %v", sub, err)
-		}
-	})
-
-	// GIT_DIR and GIT_WORK_TREE that agree name a repository to act on.
-	t.Run("GIT_DIR and GIT_WORK_TREE agreeing", func(t *testing.T) {
-		t.Parallel()
-		_, sub := inSub(t)
-		_, decoy := gitenvtest.DecoyEnv(t)
-		if err := In(under(t, sub, decoy...)).CheckLocation(); err != nil {
-			t.Errorf("GIT_DIR and GIT_WORK_TREE naming the decoy: %v", err)
-		}
-	})
-
-	// Outside a repository there is nothing to check.
-	t.Run("outside a repository", func(t *testing.T) {
-		t.Parallel()
-		ctx := env.With(t.Context(), env.From(under(t, t.TempDir())).Without("GIT_DIR", "GIT_WORK_TREE"))
-		if err := In(ctx).CheckLocation(); err != nil {
-			t.Errorf("outside a repository: %v", err)
 		}
 	})
 }
@@ -230,34 +111,30 @@ func TestToplevel(t *testing.T) {
 // A repository an agent can write can stall git: a FIFO where git reads its
 // config blocks it until something writes there. Each method that runs
 // within Timeout or LongTimeout ends such a command at its deadline, with
-// an error that says so. The cases change those package variables, so they
-// run one at a time.
+// an error that says so. The cases shorten those package variables, so
+// they and the test run one at a time, before the parallel tests resume.
 func TestDeadline(t *testing.T) {
-	// stalled is where git runs in a repository whose config is a FIFO.
-	stalled := func(t *testing.T) Where {
-		t.Helper()
-		repo := repository(t)
-		config := filepath.Join(repo, ".git", "config")
-		if err := os.Remove(config); err != nil {
-			t.Fatal(err)
-		}
-		if err := syscall.Mkfifo(config, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		// A git left waiting on the FIFO, as one is before the deadline
-		// exists, reads its end once a writer opens and closes it.
-		t.Cleanup(func() {
-			if f, err := os.OpenFile(config, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-				f.Close()
-			}
-		})
-		return In(At(t.Context(), repo))
-	}
 	short := func(t *testing.T, d *time.Duration) {
 		t.Helper()
 		old := *d
-		*d = 200 * time.Millisecond
+		*d = 50 * time.Millisecond
 		t.Cleanup(func() { *d = old })
+	}
+	// ends is what call ended with, run where git stalls.
+	ends := func(t *testing.T, call func(w Where) error) error {
+		t.Helper()
+		r := &recorder{code: Stalled}
+		done := make(chan error, 1)
+		go func() { done <- call(In(faked(t, r, "/work/repo"))) }()
+		select {
+		case err := <-done:
+			r.only(t)
+			return err
+		// Only a broken test waits this long: the deadline is 50ms.
+		case <-time.After(30 * time.Second):
+			t.Fatal("a stalled git outlived its deadline")
+			return nil
+		}
 	}
 	cases := []struct {
 		name  string
@@ -274,40 +151,93 @@ func TestDeadline(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			w := stalled(t)
 			short(t, c.limit)
-			done := make(chan error, 1)
-			go func() { done <- c.call(w) }()
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("a stalled git ended with %v, want its deadline", err)
-				}
-			// Only a broken test waits this long: the deadline is 200ms.
-			case <-time.After(30 * time.Second):
-				t.Fatal("a stalled git outlived its deadline")
+			if err := ends(t, c.call); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("a stalled git ended with %v, want its deadline", err)
 			}
 		})
 	}
 	t.Run("OK", func(t *testing.T) {
-		w := stalled(t)
 		short(t, &Timeout)
-		done := make(chan bool, 1)
-		go func() { done <- w.OK("rev-parse", "HEAD") }()
-		select {
-		case ok := <-done:
-			if ok {
-				t.Error("a stalled git counted as success")
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("a stalled git outlived its deadline")
+		ok := false
+		ends(t, func(w Where) error { ok = w.OK("rev-parse", "HEAD"); return nil })
+		if ok {
+			t.Error("a stalled git counted as success")
 		}
 	})
-	// The same command ends well in the same repository without the FIFO,
-	// so the cases above fail for the stall.
-	t.Run("without the FIFO", func(t *testing.T) {
-		if _, err := In(At(t.Context(), repository(t))).Run("rev-parse", "HEAD"); err != nil {
-			t.Fatal(err)
+}
+
+// Toplevel finds the worktree as git does, and refuses one the environment
+// gives another git directory.
+func TestToplevel(t *testing.T) {
+	t.Parallel()
+	// git answers as it does in /repo/sub, with the environment naming
+	// gitDir, and the worktree's own git directory being /repo/.git.
+	git := func(gitDir string) Answer {
+		return func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+			switch {
+			case slices.Equal(args, []string{"rev-parse", "--show-toplevel"}):
+				return []byte("/repo\n"), "", 0
+			case slices.Equal(args, []string{"rev-parse", "--absolute-git-dir"}):
+				return []byte(gitDir + "\n"), "", 0
+			case slices.Equal(args, []string{"-C", "/repo", "rev-parse", "--absolute-git-dir"}):
+				return []byte("/repo/.git\n"), "", 0
+			}
+			t.Errorf("unscripted git %q", args)
+			return nil, "", 128
+		}
+	}
+	under := func(t *testing.T, answer Answer) Where {
+		t.Helper()
+		return In(Fake(env.With(t.Context(), env.New("/repo/sub", noGit(t))), answer))
+	}
+
+	t.Run("its own git directory", func(t *testing.T) {
+		t.Parallel()
+		w := under(t, git("/repo/.git"))
+		if top, err := w.Toplevel(); err != nil || top != "/repo" {
+			t.Errorf("Toplevel: %q, %v", top, err)
+		}
+		if err := w.CheckLocation(); err != nil {
+			t.Errorf("CheckLocation: %v", err)
+		}
+	})
+
+	// GIT_DIR naming another repository, or the repository's own config
+	// putting the worktree elsewhere: git names a git directory other than
+	// the worktree's own.
+	t.Run("another git directory", func(t *testing.T) {
+		t.Parallel()
+		w := under(t, git("/decoy/.git"))
+		_, err := w.Toplevel()
+		if _, ok := err.(refusal.Refusal); !ok || !refusal.SaysInstead(err.Error()) {
+			t.Errorf("Toplevel: %v, want a refusal", err)
+		}
+		if err := w.CheckLocation(); err == nil {
+			t.Error("CheckLocation accepted another git directory")
+		}
+	})
+
+	// Aimed at a directory, git finds the worktree there, and there is
+	// nothing to check: only --show-toplevel runs.
+	t.Run("aimed at a directory", func(t *testing.T) {
+		t.Parallel()
+		r := &recorder{stdout: "/repo\n"}
+		w := In(At(faked(t, r, "/work", decoy...), "/repo/sub"))
+		if top, err := w.Toplevel(); err != nil || top != "/repo" {
+			t.Errorf("Toplevel: %q, %v", top, err)
+		}
+		if c := r.only(t); !slices.Equal(c.args, []string{"rev-parse", "--show-toplevel"}) {
+			t.Errorf("ran %q", c.args)
+		}
+	})
+
+	// Outside a repository there is nothing to check.
+	t.Run("outside a repository", func(t *testing.T) {
+		t.Parallel()
+		r := &recorder{stderr: "fatal: not a git repository (or any of the parent directories): .git\n", code: 128}
+		if err := In(faked(t, r, "/tmp")).CheckLocation(); err != nil {
+			t.Errorf("CheckLocation: %v", err)
 		}
 	})
 }

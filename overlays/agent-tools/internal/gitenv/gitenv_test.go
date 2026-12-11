@@ -1,6 +1,7 @@
 package gitenv
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,142 +12,62 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
 )
 
-// git runs git in dir with the test process's environment, as a package's own
-// setup helper does.
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	return run(t, dir, os.Environ(), args...)
-}
+// isolatedChild, set in a child of this test binary, has TestIsolate print
+// the environment its TestMain's Isolate left, one "env: NAME=value" line
+// each.
+const isolatedChild = "GITENV_TEST_ISOLATED_CHILD"
 
-// bare runs git in dir without the variables that locate a repository.
-func bare(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	var env []string
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if !slices.Contains(Location, name) {
-			env = append(env, kv)
+// TestIsolate starts this test binary as a child, since Isolate changes the
+// whole process's environment, with what a caller can leave in it: git
+// sets Location for the commands it starts (`rebase --exec`, hooks), `git
+// -c` hands its pairs down, the user's global configuration signs commits,
+// and git init and clone copy a template directory's hooks.
+func TestIsolate(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(isolatedChild) != "" {
+		for _, kv := range os.Environ() {
+			fmt.Println("env: " + kv)
 		}
+		return
 	}
-	return run(t, dir, append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), args...)
-}
-
-func run(t *testing.T, dir string, env []string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = env
+	caller := []string{isolatedChild + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(),
+		"GIT_DIR=/caller/.git", "GIT_WORK_TREE=/caller", "GIT_INDEX_FILE=/caller/.git/index",
+		"GIT_CONFIG_PARAMETERS='core.pager'='x'", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path",
+		"GIT_CONFIG_VALUE_0=/secret", "GIT_CONFIG=/caller/config", "GIT_TEMPLATE_DIR=/caller/templates",
+		"GIT_CONFIG_GLOBAL=/home/u/.gitconfig", "GIT_CONFIG_NOSYSTEM=0", "GIT_CONFIGURED=kept"}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIsolate$")
+	cmd.Env = caller
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		t.Fatalf("the child test binary: %v\n%s", err, out)
 	}
-	return string(out)
-}
-
-// decoy makes a repository standing in for the caller's and points every
-// git command of the test process at it, as git does for `rebase --exec`.
-func decoy(t *testing.T) (snapshot func() string) {
-	t.Helper()
-	dir := t.TempDir()
-	bare(t, dir, "init", "-q", "-b", "main")
-	bare(t, dir, "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false",
-		"commit", "-q", "--allow-empty", "-m", "decoy")
-	snapshot = func() string {
-		config, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
-		if err != nil {
-			t.Fatal(err)
+	isolated := map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		if kv, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "env: "); ok {
+			name, value, _ := strings.Cut(kv, "=")
+			isolated[name] = value
 		}
-		return string(config) + bare(t, dir, "for-each-ref") + bare(t, dir, "status", "--porcelain")
 	}
-	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
-	t.Setenv("GIT_WORK_TREE", dir)
-	return snapshot
-}
-
-func TestIsolate(t *testing.T) {
-	// The sequence is what a package's test setup does.
-	t.Run("keeps setup out of the caller's repository", func(t *testing.T) {
-		snapshot := decoy(t)
-		before := snapshot()
-		t.Setenv("GIT_CONFIG_GLOBAL", "/nonexistent")
-		t.Setenv("GIT_CONFIG_NOSYSTEM", "0")
-		Isolate()
-
-		scratch := t.TempDir()
-		git(t, scratch, "init", "-q", "-b", "main")
-		git(t, scratch, "init", "-q", "--bare", filepath.Join(scratch, "fork.git"))
-		git(t, scratch, "remote", "add", "fork", "https://example.invalid/fork.git")
-		git(t, scratch, "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "x")
-		git(t, scratch, "config", "core.bare", "true")
-
-		if after := snapshot(); after != before {
-			t.Errorf("the caller's repository changed:\n--- before\n%s\n--- after\n%s", before, after)
+	if isolated[isolatedChild] != "1" {
+		t.Fatalf("the child printed no environment:\n%s", out)
+	}
+	for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+		"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG", "GIT_TEMPLATE_DIR"} {
+		if value, ok := isolated[name]; ok {
+			t.Errorf("%s survived Isolate: %q", name, value)
 		}
-		if got := os.Getenv("GIT_CONFIG_GLOBAL"); got != "/dev/null" {
-			t.Errorf("GIT_CONFIG_GLOBAL = %q", got)
+	}
+	for name, want := range map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIGURED": "kept"} {
+		if got := isolated[name]; got != want {
+			t.Errorf("after Isolate %s = %q, want %q", name, got, want)
 		}
-		if got := os.Getenv("GIT_CONFIG_NOSYSTEM"); got != "1" {
-			t.Errorf("GIT_CONFIG_NOSYSTEM = %q", got)
-		}
-		if remotes := git(t, scratch, "remote"); strings.TrimSpace(remotes) != "fork" {
-			t.Errorf("remotes of the scratch repository: %q", remotes)
-		}
-	})
-
-	// `git -c` hands its pairs down in these variables; left in place they
-	// would override the isolated configuration.
-	t.Run("drops the caller's git -c pairs", func(t *testing.T) {
-		pairs := map[string]string{
-			"GIT_CONFIG_PARAMETERS": "'core.pager'='x'",
-			"GIT_CONFIG_COUNT":      "1",
-			"GIT_CONFIG_KEY_0":      "include.path",
-			"GIT_CONFIG_VALUE_0":    "/secret",
-		}
-		for name, value := range pairs {
-			t.Setenv(name, value)
-		}
-		t.Setenv("GIT_CONFIGURED", "kept")
-		SetNoConfig()
-
-		for name := range pairs {
-			if value, ok := os.LookupEnv(name); ok {
-				t.Errorf("%s survived SetNoConfig: %q", name, value)
-			}
-		}
-		if got := os.Getenv("GIT_CONFIGURED"); got != "kept" {
-			t.Errorf("GIT_CONFIGURED = %q, want it kept", got)
-		}
-	})
-
-	// git init and clone copy the caller's template directory, hooks
-	// included, into the repository they make.
-	t.Run("drops the caller's template directory", func(t *testing.T) {
-		template := t.TempDir()
-		if err := os.WriteFile(filepath.Join(template, "from-template"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("GIT_TEMPLATE_DIR", template)
-		copied := func() bool {
-			repo := t.TempDir()
-			git(t, repo, "init", "-q")
-			_, err := os.Stat(filepath.Join(repo, ".git", "from-template"))
-			return err == nil
-		}
-		if !copied() {
-			t.Fatal("git init did not copy GIT_TEMPLATE_DIR, so this test cannot see it dropped")
-		}
-		Isolate()
-		if copied() {
-			t.Error("git init after Isolate copied the caller's GIT_TEMPLATE_DIR")
-		}
-	})
+	}
 }
 
 // noTestMain names the packages whose tests run no git, and so need no

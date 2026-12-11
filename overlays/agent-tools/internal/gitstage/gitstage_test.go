@@ -3,12 +3,13 @@ package gitstage
 import (
 	"bytes"
 	"compress/zlib"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // Git's object names and index checksum.
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,110 +32,222 @@ func realTempDir(t *testing.T) string {
 	return dir
 }
 
-func gitIn(t *testing.T, dir string, env []string, args ...string) string {
+func write(t *testing.T, path string, content []byte, mode os.FileMode) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %s: %v", strings.Join(args, " "), out, err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	return string(out)
-}
-
-func write(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, content, mode); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// fixture is a repository with code.txt and other.txt committed and a
-// linked worktree, task, on branch task.
-type fixture struct {
-	main, task string
+func read(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
-func newFixture(t *testing.T) fixture {
+// object is a Git object: its name and its loose file's bytes.
+func object(kind string, body []byte) (string, []byte) {
+	return objectOf(fmt.Appendf(nil, "%s %d\x00%s", kind, len(body), body))
+}
+
+// objectOf is the object whose uncompressed content, header included, is
+// content.
+func objectOf(content []byte) (string, []byte) {
+	sum := sha1.Sum(content) //nolint:gosec // Git's object name.
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	_, _ = w.Write(content)
+	_ = w.Close()
+	return hex.EncodeToString(sum[:]), z.Bytes()
+}
+
+func blobID(content string) string {
+	oid, _ := object("blob", []byte(content))
+	return oid
+}
+
+// putObject writes a loose object under the objects directory dir.
+func putObject(t *testing.T, dir, oid string, data []byte) {
+	t.Helper()
+	write(t, filepath.Join(dir, oid[:2], oid[2:]), data, 0o444)
+}
+
+// putBlob writes content as a loose blob under dir and returns its name.
+func putBlob(t *testing.T, dir, content string) string {
+	t.Helper()
+	oid, data := object("blob", []byte(content))
+	putObject(t, dir, oid, data)
+	return oid
+}
+
+// ent is an index entry as the format gives it, its stat fields zero.
+type ent struct {
+	mode  uint32
+	oid   string
+	name  string
+	stage int
+	flags uint16
+}
+
+func file(name, content string) ent { return ent{mode: 0o100644, oid: blobID(content), name: name} }
+
+// indexBytes is an index of the given version holding ents in order, as
+// gitformat-index.txt lays it out.
+func indexBytes(t *testing.T, version uint32, ents ...ent) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	b.WriteString("DIRC")
+	_ = binary.Write(&b, binary.BigEndian, version)
+	_ = binary.Write(&b, binary.BigEndian, uint32(len(ents))) //nolint:gosec // a test's few entries.
+	for _, e := range ents {
+		start := b.Len()
+		b.Write(make([]byte, 24))
+		_ = binary.Write(&b, binary.BigEndian, e.mode)
+		b.Write(make([]byte, 12))
+		oid, err := hex.DecodeString(e.oid)
+		if err != nil || len(oid) != sha1.Size {
+			t.Fatalf("object name %q", e.oid)
+		}
+		b.Write(oid)
+		flags := e.flags | uint16(e.stage)<<12 | uint16(min(len(e.name), nameMask)) //nolint:gosec // bounded.
+		_ = binary.Write(&b, binary.BigEndian, flags)
+		b.WriteString(e.name)
+		b.Write(make([]byte, 8-(b.Len()-start)%8))
+	}
+	sum := sha1.Sum(b.Bytes()) //nolint:gosec // Git's checksum.
+	b.Write(sum[:])
+	return b.Bytes()
+}
+
+// gitIndex is a version 2 index of ents with the TREE extension git add
+// leaves: the root's cache-tree entry, its path empty, invalidated (-1
+// entries) and with no subtrees, so no tree's object name follows.
+func gitIndex(t *testing.T, ents ...ent) []byte {
+	t.Helper()
+	return withExtension(t, indexBytes(t, 2, ents...), "TREE", []byte("\x00-1 0\n"))
+}
+
+// withExtension is index with the extension sig, holding payload, after its
+// entries, framed by its signature and big-endian size inside the checksum.
+func withExtension(t *testing.T, index []byte, sig string, payload []byte) []byte {
+	t.Helper()
+	if len(sig) != 4 {
+		t.Fatalf("extension signature %q", sig)
+	}
+	body := bytes.Clone(index[:len(index)-sha1.Size])
+	body = append(body, sig...)
+	body = binary.BigEndian.AppendUint32(body, uint32(len(payload))) //nolint:gosec // a test's short payload.
+	body = append(body, payload...)
+	sum := sha1.Sum(body) //nolint:gosec // Git's checksum.
+	return append(body, sum[:]...)
+}
+
+// repo is a repository laid out as git worktree add leaves it: a main
+// checkout, main, whose .git directory is common, and a linked worktree,
+// task, whose Git directory is gitDir, its index holding index.
+type repo struct {
+	main, task, common, gitDir string
+}
+
+func newRepo(t *testing.T, index ...ent) repo {
 	t.Helper()
 	root := realTempDir(t)
-	f := fixture{main: filepath.Join(root, "main"), task: filepath.Join(root, "task")}
-	gitIn(t, root, nil, "init", "-q", "-b", "main", f.main)
-	write(t, filepath.Join(f.main, "code.txt"), "a\n")
-	write(t, filepath.Join(f.main, "other.txt"), "o\n")
-	gitIn(t, f.main, nil, "add", "--", "code.txt", "other.txt")
-	gitIn(t, f.main, nil, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
-	gitIn(t, f.main, nil, "worktree", "add", "-q", "-b", "task", f.task)
-	return f
+	r := repo{main: filepath.Join(root, "main"), task: filepath.Join(root, "task")}
+	r.common = filepath.Join(r.main, ".git")
+	r.gitDir = filepath.Join(r.common, "worktrees", "task")
+	for _, dir := range []string{filepath.Join(r.common, "objects"), r.gitDir, r.task} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(r.task, ".git"), []byte("gitdir: "+r.gitDir+"\n"), 0o644)
+	write(t, filepath.Join(r.gitDir, "commondir"), []byte("../..\n"), 0o644)
+	write(t, filepath.Join(r.gitDir, "gitdir"), []byte(filepath.Join(r.task, ".git")+"\n"), 0o644)
+	if index == nil {
+		index = []ent{file("code.txt", "a\n"), file("other.txt", "o\n")}
+	}
+	write(t, filepath.Join(r.gitDir, "index"), gitIndex(t, index...), 0o644)
+	return r
 }
 
-// childStage does what the confined child does: git add of paths with a
-// private index and object directory (privateEnv).
-func childStage(t *testing.T, l Layout, private string, paths ...string) {
-	t.Helper()
-	gitIn(t, l.Worktree, privateEnv(private), append([]string{"add", "--all", "--"}, paths...)...)
-}
-
-// staged is what the real index holds at path: its blob's content.
-func staged(t *testing.T, worktree, path string) string {
-	t.Helper()
-	return gitIn(t, worktree, nil, "show", ":"+path)
-}
+func (r repo) layout() Layout { return Layout{Worktree: r.task, GitDir: r.gitDir, CommonDir: r.common} }
 
 func TestResolve(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, worktree, want string) {
+		t.Helper()
+		if l, err := Resolve(worktree); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Resolve(%s) = %+v, %v; want an error saying %q", worktree, l, err, want)
+		}
+	}
 	t.Run("a linked worktree resolves to its own and the common Git directory", func(t *testing.T) {
-		f := newFixture(t)
-		l, err := Resolve(f.task)
+		t.Parallel()
+		r := newRepo(t)
+		l, err := Resolve(r.task)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := Layout{Worktree: f.task, GitDir: filepath.Join(f.main, ".git", "worktrees", "task"), CommonDir: filepath.Join(f.main, ".git")}
-		if l != want {
-			t.Fatalf("layout %+v, want %+v", l, want)
+		if l != r.layout() {
+			t.Fatalf("layout %+v, want %+v", l, r.layout())
 		}
+	})
+	t.Run("a relative path is refused", func(t *testing.T) {
+		t.Parallel()
+		refused(t, "task", "absolute")
 	})
 	t.Run("the main checkout is refused", func(t *testing.T) {
-		f := newFixture(t)
-		if _, err := Resolve(f.main); err == nil || !strings.Contains(err.Error(), "linked worktree") {
-			t.Fatalf("main checkout: %v", err)
-		}
+		t.Parallel()
+		refused(t, newRepo(t).main, "linked worktree")
 	})
 	t.Run("a .git file naming another worktree's Git directory is refused", func(t *testing.T) {
-		f := newFixture(t)
-		other := filepath.Join(filepath.Dir(f.task), "other")
-		gitIn(t, f.main, nil, "worktree", "add", "-q", "-b", "other", other)
-		write(t, filepath.Join(f.task, ".git"), "gitdir: "+filepath.Join(f.main, ".git", "worktrees", "other")+"\n")
-		if _, err := Resolve(f.task); err == nil || !strings.Contains(err.Error(), "registered") {
-			t.Fatalf("redirected .git file: %v", err)
-		}
+		t.Parallel()
+		r := newRepo(t)
+		other := filepath.Join(r.common, "worktrees", "other")
+		write(t, filepath.Join(other, "commondir"), []byte("../..\n"), 0o644)
+		write(t, filepath.Join(other, "gitdir"), []byte(filepath.Join(filepath.Dir(r.task), "other", ".git")+"\n"), 0o644)
+		write(t, filepath.Join(r.task, ".git"), []byte("gitdir: "+other+"\n"), 0o644)
+		refused(t, r.task, "registered")
+	})
+	t.Run("a Git directory outside the common directory's worktrees is refused", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		elsewhere := filepath.Join(realTempDir(t), "gitdir")
+		write(t, filepath.Join(elsewhere, "commondir"), []byte(r.common+"\n"), 0o644)
+		write(t, filepath.Join(elsewhere, "gitdir"), []byte(filepath.Join(r.task, ".git")+"\n"), 0o644)
+		write(t, filepath.Join(r.task, ".git"), []byte("gitdir: "+elsewhere+"\n"), 0o644)
+		refused(t, r.task, "registered")
 	})
 	t.Run("a symlinked Git directory is refused", func(t *testing.T) {
-		f := newFixture(t)
-		gitDir := filepath.Join(f.main, ".git", "worktrees", "task")
+		t.Parallel()
+		r := newRepo(t)
 		moved := filepath.Join(realTempDir(t), "moved")
-		if err := os.Rename(gitDir, moved); err != nil {
+		if err := os.Rename(r.gitDir, moved); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(moved, gitDir); err != nil {
+		if err := os.Symlink(moved, r.gitDir); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Resolve(f.task); err == nil || !strings.Contains(err.Error(), "symlink") {
-			t.Fatalf("symlinked Git directory: %v", err)
-		}
+		refused(t, r.task, "symlink")
 	})
 	t.Run("a worktree path through a symlink is refused", func(t *testing.T) {
-		f := newFixture(t)
+		t.Parallel()
+		r := newRepo(t)
 		alias := filepath.Join(realTempDir(t), "alias")
-		if err := os.Symlink(f.task, alias); err != nil {
+		if err := os.Symlink(r.task, alias); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Resolve(alias); err == nil || !strings.Contains(err.Error(), "symlink") {
-			t.Fatalf("aliased worktree: %v", err)
-		}
+		refused(t, alias, "symlink")
 	})
 	t.Run("a symlinked object directory is refused", func(t *testing.T) {
-		f := newFixture(t)
-		objects := filepath.Join(f.main, ".git", "objects")
+		t.Parallel()
+		r := newRepo(t)
+		objects := filepath.Join(r.common, "objects")
 		moved := filepath.Join(realTempDir(t), "objects")
 		if err := os.Rename(objects, moved); err != nil {
 			t.Fatal(err)
@@ -142,318 +255,293 @@ func TestResolve(t *testing.T) {
 		if err := os.Symlink(moved, objects); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Resolve(f.task); err == nil || !strings.Contains(err.Error(), "object directory") {
-			t.Fatalf("symlinked objects: %v", err)
-		}
+		refused(t, r.task, "object directory")
 	})
+}
+
+// staging is a worktree's index locked and snapshotted into private, as
+// the server does before the confined child runs.
+type staging struct {
+	repo
+	lock    *Lock
+	private string
+}
+
+func stage(t *testing.T, r repo) staging {
+	t.Helper()
+	lock, err := r.layout().Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lock.Release)
+	private := realTempDir(t)
+	if err := lock.Snapshot(private); err != nil {
+		t.Fatal(err)
+	}
+	return staging{repo: r, lock: lock, private: private}
+}
+
+// child leaves what a confined git add would: its index, and every blob it
+// staged, under private.
+func (s staging) child(t *testing.T, index []ent, blobs ...string) {
+	t.Helper()
+	write(t, filepath.Join(s.private, "index"), gitIndex(t, index...), 0o600)
+	for _, b := range blobs {
+		putBlob(t, filepath.Join(s.private, "objects"), b)
+	}
+}
+
+// refused checks Install refuses paths with an error saying want, and
+// leaves the index and the shared objects as they were.
+func (s staging) refused(t *testing.T, paths []string, want string) {
+	t.Helper()
+	index := read(t, filepath.Join(s.gitDir, "index"))
+	objects := listObjects(t, s.common)
+	if err := s.lock.Install(s.private, paths); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Install(%q) = %v, want an error saying %q", paths, err, want)
+	}
+	if !bytes.Equal(read(t, filepath.Join(s.gitDir, "index")), index) {
+		t.Error("the index changed after a refusal")
+	}
+	if got := listObjects(t, s.common); !slices.Equal(got, objects) {
+		t.Errorf("shared objects %q after a refusal, want %q", got, objects)
+	}
+}
+
+// installed checks Install of paths succeeds and leaves the index holding
+// want, the blob of each requested path in the shared store as the child
+// wrote it, and no lock.
+func (s staging) installed(t *testing.T, paths []string, want ...ent) {
+	t.Helper()
+	if err := s.lock.Install(s.private, paths); err != nil {
+		t.Fatal(err)
+	}
+	if got, w := read(t, filepath.Join(s.gitDir, "index")), indexBytes(t, 2, want...); !bytes.Equal(got, w) {
+		t.Errorf("index\n%x\nwant\n%x", got, w)
+	}
+	for _, e := range want {
+		if !slices.Contains(paths, e.name) {
+			continue
+		}
+		theirs := read(t, filepath.Join(s.private, "objects", e.oid[:2], e.oid[2:]))
+		if got, err := os.ReadFile(filepath.Join(s.common, "objects", e.oid[:2], e.oid[2:])); err != nil || !bytes.Equal(got, theirs) {
+			t.Errorf("%s's blob %s is not in the shared store as the child wrote it: %v", e.name, e.oid, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(s.gitDir, "index.lock")); !os.IsNotExist(err) {
+		t.Errorf("the lock remains after install: %v", err)
+	}
+}
+
+// listObjects is the loose objects in the shared store, temporary files
+// included.
+func listObjects(t *testing.T, common string) []string {
+	t.Helper()
+	var out []string
+	root := filepath.Join(common, "objects")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(root, path)
+			out = append(out, rel)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func TestInstall(t *testing.T) {
-	setup := func(t *testing.T) (fixture, Layout, *Lock, string) {
-		t.Helper()
-		f := newFixture(t)
-		l, err := Resolve(f.task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock, err := l.Lock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(lock.Release)
-		private := realTempDir(t)
-		if err := lock.Snapshot(private); err != nil {
-			t.Fatal(err)
-		}
-		return f, l, lock, private
-	}
+	t.Parallel()
 	t.Run("stages requested paths and keeps unrelated staged entries", func(t *testing.T) {
-		f := newFixture(t)
-		write(t, filepath.Join(f.task, "other.txt"), "staged before\n")
-		gitIn(t, f.task, nil, "add", "--", "other.txt")
-		l, err := Resolve(f.task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock, err := l.Lock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Release()
-		private := realTempDir(t)
-		if err := lock.Snapshot(private); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(f.task, "code.txt"), "brokered\n")
-		write(t, filepath.Join(f.task, "new.txt"), "created\n")
-		childStage(t, l, private, "code.txt", "new.txt")
-		if err := lock.Install(private, []string{"code.txt", "new.txt"}); err != nil {
-			t.Fatal(err)
-		}
-		for path, want := range map[string]string{"code.txt": "brokered\n", "new.txt": "created\n", "other.txt": "staged before\n"} {
-			if got := staged(t, f.task, path); got != want {
-				t.Fatalf("%s staged %q, want %q", path, got, want)
-			}
-		}
-		if out := gitIn(t, f.task, nil, "fsck", "--no-dangling"); out != "" {
-			t.Fatalf("fsck: %s", out)
-		}
-		if _, err := os.Lstat(filepath.Join(l.GitDir, "index.lock")); !os.IsNotExist(err) {
-			t.Fatalf("lock remains after install: %v", err)
-		}
+		t.Parallel()
+		s := stage(t, newRepo(t, file("code.txt", "a\n"), file("other.txt", "staged before\n")))
+		s.child(t, []ent{file("code.txt", "brokered\n"), file("new.txt", "created\n"), file("other.txt", "staged before\n")},
+			"brokered\n", "created\n", "staged before\n")
+		s.installed(t, []string{"code.txt", "new.txt"},
+			file("code.txt", "brokered\n"), file("new.txt", "created\n"), file("other.txt", "staged before\n"))
 	})
 	t.Run("stages a deletion", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		if err := os.Remove(filepath.Join(f.task, "code.txt")); err != nil {
-			t.Fatal(err)
-		}
-		childStage(t, l, private, "code.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err != nil {
-			t.Fatal(err)
-		}
-		if out := gitIn(t, f.task, nil, "ls-files", "--", "code.txt"); out != "" {
-			t.Fatalf("deleted file still staged: %q", out)
-		}
-		if got := staged(t, f.task, "other.txt"); got != "o\n" {
-			t.Fatalf("other.txt staged %q", got)
-		}
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		s.child(t, []ent{file("other.txt", "o\n")})
+		s.installed(t, []string{"code.txt"}, file("other.txt", "o\n"))
 	})
 	t.Run("ignores the child's changes to paths not requested", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		write(t, filepath.Join(f.task, "code.txt"), "requested\n")
-		write(t, filepath.Join(f.task, "other.txt"), "not requested\n")
-		childStage(t, l, private, "code.txt", "other.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err != nil {
-			t.Fatal(err)
-		}
-		// The whole index, so an extra entry for other.txt shows.
-		want := "100644 " + blobID("requested\n") + " 0\tcode.txt\n100644 " + blobID("o\n") + " 0\tother.txt\n"
-		if got := gitIn(t, f.task, nil, "ls-files", "--stage"); got != want {
-			t.Fatalf("index:\n%s\nwant:\n%s", got, want)
-		}
-	})
-	t.Run("refuses a private object whose content does not match its name", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		write(t, filepath.Join(f.task, "code.txt"), "honest\n")
-		childStage(t, l, private, "code.txt")
-		oid := blobID("honest\n")
-		var forged bytes.Buffer
-		z := zlib.NewWriter(&forged)
-		fmt.Fprintf(z, "blob 7\x00forged\n")
-		z.Close()
-		object := filepath.Join(private, "objects", oid[:2], oid[2:])
-		if err := os.Chmod(object, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(object, forged.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		before, err := os.ReadFile(filepath.Join(l.GitDir, "index"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := lock.Install(private, []string{"code.txt"}); err == nil || !strings.Contains(err.Error(), "object") {
-			t.Fatalf("forged object: %v", err)
-		}
-		after, err := os.ReadFile(filepath.Join(l.GitDir, "index"))
-		if err != nil || !bytes.Equal(before, after) {
-			t.Fatalf("index changed after refusal: %v", err)
-		}
-		if _, err := os.Lstat(filepath.Join(l.CommonDir, "objects", oid[:2], oid[2:])); !os.IsNotExist(err) {
-			t.Fatalf("forged object promoted: %v", err)
-		}
-	})
-	t.Run("refuses a requested path the child left in a conflicted stage", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		write(t, filepath.Join(f.task, "code.txt"), "changed\n")
-		childStage(t, l, private, "code.txt")
-		oid := strings.Fields(gitIn(t, f.task, privateEnv(private), "ls-files", "-s", "--", "code.txt"))[1]
-		cmd := exec.Command("git", "-C", f.task, "update-index", "--index-info")
-		cmd.Env = append(os.Environ(), privateEnv(private)...)
-		cmd.Stdin = strings.NewReader("0 " + strings.Repeat("0", 40) + "\tcode.txt\n100644 " + oid + " 2\tcode.txt\n")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("make conflict: %s: %v", out, err)
-		}
-		if err := lock.Install(private, []string{"code.txt"}); err == nil || !strings.Contains(err.Error(), "stage") {
-			t.Fatalf("conflicted entry: %v", err)
-		}
-		if got := staged(t, f.task, "code.txt"); got != "a\n" {
-			t.Fatalf("code.txt staged %q after refusal", got)
-		}
-	})
-	t.Run("refuses a file whose directory another kept entry holds", func(t *testing.T) {
-		// a-b sorts between a and a/b, so a and a/b are not neighbours.
-		f := newFixture(t)
-		if err := os.Mkdir(filepath.Join(f.task, "a"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(f.task, "a", "b"), "inside\n")
-		write(t, filepath.Join(f.task, "a-b"), "beside\n")
-		gitIn(t, f.task, nil, "add", "--", "a/b", "a-b")
-		if err := os.RemoveAll(filepath.Join(f.task, "a")); err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(f.task, "a"), "now a file\n")
-		l, err := Resolve(f.task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock, err := l.Lock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Release()
-		private := realTempDir(t)
-		if err := lock.Snapshot(private); err != nil {
-			t.Fatal(err)
-		}
-		childStage(t, l, private, "a")
-		if err := lock.Install(private, []string{"a"}); err == nil || !strings.Contains(err.Error(), "directory") {
-			t.Fatalf("file over a kept directory entry: %v", err)
-		}
-		if got := gitIn(t, f.task, nil, "ls-files", "--", "a", "a/b"); got != "a/b\n" {
-			t.Fatalf("index after refusal: %q", got)
-		}
-	})
-	t.Run("refuses a blob whose header Git would not read", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		// Hashes to its name, but Git reads sizes as plain digits.
-		content := "blob +7\x00forged\n"
-		sum := sha1.Sum([]byte(content))
-		oid := hex.EncodeToString(sum[:])
-		var compressed bytes.Buffer
-		z := zlib.NewWriter(&compressed)
-		z.Write([]byte(content))
-		z.Close()
-		if err := os.MkdirAll(filepath.Join(private, "objects", oid[:2]), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(private, "objects", oid[:2], oid[2:]), compressed.Bytes(), 0o444); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, f.task, privateEnv(private), "update-index", "--cacheinfo", "100644,"+oid+",code.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err == nil || !strings.Contains(err.Error(), "not the blob") {
-			t.Fatalf("malformed header: %v", err)
-		}
-		if _, err := os.Lstat(filepath.Join(l.CommonDir, "objects", oid[:2], oid[2:])); !os.IsNotExist(err) {
-			t.Fatalf("malformed object promoted: %v", err)
-		}
-	})
-	t.Run("refuses an entry naming an object of the shared store that is not a blob", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		tree := strings.TrimSpace(gitIn(t, f.task, nil, "rev-parse", "HEAD^{tree}"))
-		if _, err := os.Lstat(filepath.Join(l.CommonDir, "objects", tree[:2], tree[2:])); err != nil {
-			t.Fatalf("the fixture's tree is not a loose object: %v", err)
-		}
-		gitIn(t, f.task, privateEnv(private), "update-index", "--cacheinfo", "100644,"+tree+",code.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err == nil {
-			t.Fatal("a tree was staged as code.txt's blob")
-		}
-		if got := staged(t, f.task, "code.txt"); got != "a\n" {
-			t.Fatalf("code.txt staged %q after refusal", got)
-		}
-	})
-	t.Run("refuses a file entry reusing a gitlink's commit", func(t *testing.T) {
-		f := newFixture(t)
-		commit := strings.TrimSpace(gitIn(t, f.task, nil, "rev-parse", "HEAD"))
-		gitIn(t, f.task, nil, "update-index", "--add", "--cacheinfo", "160000,"+commit+",sub")
-		l, err := Resolve(f.task)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lock, err := l.Lock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Release()
-		private := realTempDir(t)
-		if err := lock.Snapshot(private); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, f.task, privateEnv(private), "update-index", "--cacheinfo", "100644,"+commit+",sub")
-		if err := lock.Install(private, []string{"sub"}); err == nil {
-			t.Fatal("a commit was staged as sub's blob")
-		}
-		if got := gitIn(t, f.task, nil, "ls-files", "--stage", "--", "sub"); got != "160000 "+commit+" 0\tsub\n" {
-			t.Fatalf("index after refusal: %q", got)
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		s.child(t, []ent{file("code.txt", "requested\n"), file("other.txt", "not requested\n")}, "requested\n", "not requested\n")
+		s.installed(t, []string{"code.txt"}, file("code.txt", "requested\n"), file("other.txt", "o\n"))
+		if _, err := os.Lstat(filepath.Join(s.common, "objects", blobID("not requested\n")[:2])); !os.IsNotExist(err) {
+			t.Errorf("an unrequested path's blob was promoted: %v", err)
 		}
 	})
 	t.Run("stages a mode change", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		if err := os.Chmod(filepath.Join(f.task, "code.txt"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		childStage(t, l, private, "code.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err != nil {
-			t.Fatal(err)
-		}
-		want := "100755 " + blobID("a\n") + " 0\tcode.txt\n"
-		if got := gitIn(t, f.task, nil, "ls-files", "--stage", "--", "code.txt"); got != want {
-			t.Fatalf("index %q, want %q", got, want)
-		}
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		exe := file("code.txt", "a\n")
+		exe.mode = 0o100755
+		s.child(t, []ent{exe, file("other.txt", "o\n")}, "a\n")
+		s.installed(t, []string{"code.txt"}, exe, file("other.txt", "o\n"))
+	})
+	t.Run("refuses a private object whose content does not match its name", func(t *testing.T) {
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		s.child(t, []ent{file("code.txt", "honest\n"), file("other.txt", "o\n")})
+		oid := blobID("honest\n")
+		_, forged := objectOf([]byte("blob 7\x00forged\n"))
+		putObject(t, filepath.Join(s.private, "objects"), oid, forged)
+		s.refused(t, []string{"code.txt"}, "object")
+	})
+	t.Run("refuses a blob whose header Git would not read", func(t *testing.T) {
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		// Hashes to its name, but Git reads sizes as plain digits.
+		oid, data := objectOf([]byte("blob +7\x00forged\n"))
+		putObject(t, filepath.Join(s.private, "objects"), oid, data)
+		s.child(t, []ent{{mode: 0o100644, oid: oid, name: "code.txt"}, file("other.txt", "o\n")})
+		s.refused(t, []string{"code.txt"}, "not the blob")
+	})
+	t.Run("refuses an entry naming an object of the shared store that is not a blob", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		code, _ := hex.DecodeString(blobID("a\n"))
+		tree, data := object("tree", append([]byte("100644 code.txt\x00"), code...))
+		putObject(t, filepath.Join(r.common, "objects"), tree, data)
+		s := stage(t, r)
+		s.child(t, []ent{{mode: 0o100644, oid: tree, name: "code.txt"}, file("other.txt", "o\n")})
+		s.refused(t, []string{"code.txt"}, "no regular object")
+	})
+	t.Run("refuses a file entry reusing a gitlink's commit", func(t *testing.T) {
+		t.Parallel()
+		const commit = "f155f14facf3a5e29b0c9a0d3c210625db68e2f6"
+		s := stage(t, newRepo(t, file("code.txt", "a\n"), ent{mode: 0o160000, oid: commit, name: "sub"}))
+		s.child(t, []ent{file("code.txt", "a\n"), {mode: 0o100644, oid: commit, name: "sub"}})
+		s.refused(t, []string{"sub"}, "no regular object")
+	})
+	t.Run("refuses a requested path the child left in a conflicted stage", func(t *testing.T) {
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		ours := file("code.txt", "changed\n")
+		ours.stage = 2
+		s.child(t, []ent{ours, file("other.txt", "o\n")}, "changed\n")
+		s.refused(t, []string{"code.txt"}, "stage")
 	})
 	t.Run("refuses a requested entry marked assume-unchanged", func(t *testing.T) {
-		f, l, lock, private := setup(t)
-		write(t, filepath.Join(f.task, "code.txt"), "changed\n")
-		childStage(t, l, private, "code.txt")
-		gitIn(t, f.task, privateEnv(private), "update-index", "--assume-unchanged", "--", "code.txt")
-		if err := lock.Install(private, []string{"code.txt"}); err == nil || !strings.Contains(err.Error(), "flags") {
-			t.Fatalf("assume-unchanged entry: %v", err)
-		}
-		if got := gitIn(t, f.task, nil, "ls-files", "-v", "--", "code.txt"); got != "H code.txt\n" {
-			t.Fatalf("index after refusal: %q", got)
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		hidden := file("code.txt", "changed\n")
+		hidden.flags = assumeValidFlag
+		s.child(t, []ent{hidden, file("other.txt", "o\n")}, "changed\n")
+		s.refused(t, []string{"code.txt"}, "flags")
+	})
+	t.Run("refuses a requested path the child gave a symlink's mode", func(t *testing.T) {
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		link := file("code.txt", "/etc/passwd")
+		link.mode = 0o120000
+		s.child(t, []ent{link, file("other.txt", "o\n")}, "/etc/passwd")
+		s.refused(t, []string{"code.txt"}, "mode")
+	})
+	t.Run("refuses a file whose directory another kept entry holds", func(t *testing.T) {
+		t.Parallel()
+		// a-b sorts between a and a/b, so a and a/b are not neighbours.
+		s := stage(t, newRepo(t, file("a-b", "beside\n"), file("a/b", "inside\n")))
+		s.child(t, []ent{file("a", "now a file\n"), file("a-b", "beside\n")}, "now a file\n")
+		s.refused(t, []string{"a"}, "directory")
+	})
+	t.Run("refuses a path that is not literal", func(t *testing.T) {
+		t.Parallel()
+		for p, want := range map[string]string{
+			"": "literal", ".": "literal", "/abs": "literal", "a/../b": "literal", "..": "literal", "../x": "literal",
+			".git/config": "Git metadata", "sub/.GIT/hooks/x": "Git metadata",
+		} {
+			s := stage(t, newRepo(t))
+			s.child(t, []ent{file("code.txt", "a\n"), file("other.txt", "o\n")})
+			s.refused(t, []string{p}, want)
 		}
 	})
-}
-
-// privateEnv points Git at the private index and objects alone, as the
-// child runs.
-func privateEnv(private string) []string {
-	return []string{
-		"GIT_INDEX_FILE=" + filepath.Join(private, "index"),
-		"GIT_OBJECT_DIRECTORY=" + filepath.Join(private, "objects"),
-	}
+	t.Run("refuses an index whose meaning it cannot keep", func(t *testing.T) {
+		t.Parallel()
+		for name, data := range map[string][]byte{
+			"version 4":   indexBytes(t, 4, file("code.txt", "a\n")),
+			"split index": withExtension(t, indexBytes(t, 2, file("code.txt", "a\n")), "link", nil),
+			"sparse":      withExtension(t, indexBytes(t, 2, file("code.txt", "a\n")), "sdir", nil),
+			"damaged":     append(indexBytes(t, 2, file("code.txt", "a\n"))[:40], make([]byte, 20)...),
+		} {
+			r := newRepo(t)
+			write(t, filepath.Join(r.gitDir, "index"), data, 0o644)
+			lock, err := r.layout().Lock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = lock.Snapshot(realTempDir(t))
+			lock.Release()
+			if err == nil || !strings.Contains(err.Error(), "unsupported") {
+				t.Errorf("%s: Snapshot = %v, want the index refused", name, err)
+			}
+		}
+	})
 }
 
 func TestLock(t *testing.T) {
+	t.Parallel()
 	t.Run("another process's lock refuses and stays", func(t *testing.T) {
-		f := newFixture(t)
-		l, err := Resolve(f.task)
+		t.Parallel()
+		r := newRepo(t)
+		held := filepath.Join(r.gitDir, "index.lock")
+		write(t, held, []byte("theirs"), 0o644)
+		if _, err := r.layout().Lock(); err == nil || !strings.Contains(err.Error(), "held by another") {
+			t.Fatalf("second lock: %v", err)
+		}
+		if data := read(t, held); string(data) != "theirs" {
+			t.Fatalf("their lock changed: %q", data)
+		}
+	})
+	t.Run("release removes its own lock", func(t *testing.T) {
+		t.Parallel()
+		r := newRepo(t)
+		lock, err := r.layout().Lock()
 		if err != nil {
 			t.Fatal(err)
 		}
-		held := filepath.Join(l.GitDir, "index.lock")
-		write(t, held, "theirs")
-		if _, err := l.Lock(); err == nil || !strings.Contains(err.Error(), "lock") {
-			t.Fatalf("second lock: %v", err)
-		}
-		if data, err := os.ReadFile(held); err != nil || string(data) != "theirs" {
-			t.Fatalf("their lock changed: %q %v", data, err)
+		lock.Release()
+		if _, err := os.Lstat(filepath.Join(r.gitDir, "index.lock")); !os.IsNotExist(err) {
+			t.Fatalf("the lock remains after release: %v", err)
 		}
 	})
 	t.Run("release removes only its own lock", func(t *testing.T) {
-		f := newFixture(t)
-		l, err := Resolve(f.task)
+		t.Parallel()
+		r := newRepo(t)
+		lock, err := r.layout().Lock()
 		if err != nil {
 			t.Fatal(err)
 		}
-		lock, err := l.Lock()
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := filepath.Join(l.GitDir, "index.lock")
+		held := filepath.Join(r.gitDir, "index.lock")
 		if err := os.Remove(held); err != nil {
 			t.Fatal(err)
 		}
-		write(t, held, "theirs")
+		write(t, held, []byte("theirs"), 0o644)
 		lock.Release()
-		if data, err := os.ReadFile(held); err != nil || string(data) != "theirs" {
-			t.Fatalf("release removed another lock: %q %v", data, err)
+		if data := read(t, held); string(data) != "theirs" {
+			t.Fatalf("release removed another lock: %q", data)
 		}
 	})
-}
-
-func blobID(content string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("blob %d\x00%s", len(content), content)))
-	return hex.EncodeToString(sum[:])
+	t.Run("install refuses once another process took the lock's place", func(t *testing.T) {
+		t.Parallel()
+		s := stage(t, newRepo(t))
+		s.child(t, []ent{file("code.txt", "b\n"), file("other.txt", "o\n")}, "b\n")
+		held := filepath.Join(s.gitDir, "index.lock")
+		if err := os.Remove(held); err != nil {
+			t.Fatal(err)
+		}
+		write(t, held, []byte("theirs"), 0o644)
+		if err := s.lock.Install(s.private, []string{"code.txt"}); err == nil || !strings.Contains(err.Error(), "replaced") {
+			t.Fatalf("Install over another lock: %v", err)
+		}
+		if data := read(t, held); string(data) != "theirs" {
+			t.Fatalf("their lock changed: %q", data)
+		}
+	})
 }

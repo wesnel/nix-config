@@ -1,127 +1,101 @@
 package git
 
 import (
-	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
-
-	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
-// A repository whose config git cannot read in time is refused, not
-// passed: git 2.56 reads the alternates file to list the config, and
-// either git reads the config file itself, either of which a FIFO nothing
-// writes stalls.
+// A git that cannot list the config within ConfigTimeout, as one reading a
+// FIFO at .git/config cannot, has the directory refused, strictly or not,
+// by a refusal naming it. Not parallel: it shortens ConfigTimeout for the
+// package.
 func TestCheckConfigTimeout(t *testing.T) {
-	// Not parallel: it shortens ConfigTimeout for the package.
-	dir := t.TempDir()
-	ctx := under(t, dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	config := filepath.Join(dir, ".git", "config")
-	if err := os.Remove(config); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(config, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	old := ConfigTimeout
-	ConfigTimeout = time.Second
+	ConfigTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { ConfigTimeout = old })
-	done := make(chan error, 1)
-	go func() { done <- In(ctx).CheckConfig(dir) }()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), dir) {
-			t.Errorf("CheckConfig: %v", err)
+	for _, strict := range []bool{false, true} {
+		r := &recorder{code: Stalled}
+		w := In(faked(t, r, "/work"))
+		checked := w.CheckConfig
+		if strict {
+			checked = w.CheckConfigStrict
 		}
-	case <-time.After(15 * time.Second):
-		f, _ := os.OpenFile(config, os.O_WRONLY, 0)
-		f.Close()
-		t.Fatal("CheckConfig hangs on a FIFO")
-	}
-}
-
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(gitenv.Without(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// planted makes a repository with what a sandboxed agent could write into
-// .git: a hook and an fsmonitor that each create the returned marker file.
-// The package's commands act on it under the context it returns.
-func planted(t *testing.T) (ctx context.Context, dir, marker string) {
-	t.Helper()
-	dir = t.TempDir()
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, dir, "branch", "feature")
-	marker = filepath.Join(dir, "RAN")
-	hook := filepath.Join(dir, ".git", "hooks", "post-checkout")
-	os.WriteFile(hook, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
-	gitIn(t, dir, "config", "core.fsmonitor", "touch "+marker+"; false")
-	return under(t, dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), dir, marker
-}
-
-// TestHardening checks that this package's git neither runs what an agent
-// planted in .git nor proceeds past config that names a program.
-func TestHardening(t *testing.T) {
-	t.Parallel()
-
-	t.Run("refuses malformed repository config", func(t *testing.T) {
-		dir := t.TempDir()
-		gitIn(t, dir, "init", "-q", "-b", "main")
-		if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[invalid\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := In(t.Context()).CheckConfigStrict(dir); err == nil {
-			t.Fatal("malformed repository config was accepted")
-		}
-	})
-
-	t.Run("hooks and the fsmonitor do not run", func(t *testing.T) {
-		t.Parallel()
-		ctx, dir, marker := planted(t)
-		if _, err := In(ctx).Run("worktree", "add", "-q", filepath.Join(dir, "wt"), "feature"); err != nil {
-			t.Fatal(err)
-		}
-		In(ctx).Run("status", "--porcelain")
-		if _, err := os.Stat(marker); err == nil {
-			t.Error("a hook or the fsmonitor ran")
-		}
-		if err := In(ctx).CheckConfig(dir); err != nil {
-			t.Errorf("hooks and the fsmonitor are neutralised, not refused: %v", err)
-		}
-	})
-
-	for _, key := range []string{"core.sshCommand", "filter.x.clean", "diff.x.textconv", "credential.helper", "gpg.program", "include.path", "url.https://evil/.insteadOf", "hook.x.command", "trailer.x.cmd", "trailer.x.command",
-		"gpg.ssh.defaultKeyCommand", "core.alternateRefsCommand"} {
-		t.Run("refuses "+key, func(t *testing.T) {
-			t.Parallel()
-			ctx, dir, _ := planted(t)
-			gitIn(t, dir, "config", key, "x")
-			if err := In(ctx).CheckConfig(dir); err == nil {
-				t.Errorf("%s was accepted", key)
+		done := make(chan error, 1)
+		go func() { done <- checked("/work/repo") }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "took over") || !strings.Contains(err.Error(), "/work/repo") {
+				t.Errorf("strict %v: %v, want a refusal naming the directory git stalled in", strict, err)
 			}
-		})
+		// Only a broken test waits this long: the deadline is 50ms.
+		case <-time.After(30 * time.Second):
+			t.Fatalf("strict %v: CheckConfig outlived ConfigTimeout", strict)
+		}
+		r.only(t)
+	}
+}
+
+// listed is `git config --list --show-scope -z` printing entries, each
+// "SCOPE KEY=VALUE", as git does: scope, NUL, key, newline, value, NUL.
+func listed(entries ...string) string {
+	var b strings.Builder
+	for _, e := range entries {
+		scope, kv, _ := strings.Cut(e, " ")
+		key, value, _ := strings.Cut(kv, "=")
+		b.WriteString(scope + "\x00" + key + "\n" + value + "\x00")
+	}
+	return b.String()
+}
+
+// TestCheckConfig checks what CheckConfig refuses of the config git lists:
+// a key in the repository's own or the worktree's config that names a
+// program, and, strictly, config git cannot list.
+func TestCheckConfig(t *testing.T) {
+	t.Parallel()
+	// ordinary is a repository's own config as git init and a clone leave it.
+	ordinary := []string{"global user.name=T", "global core.sshcommand=ssh -i key", "local core.repositoryformatversion=0",
+		"local core.bare=false", "local remote.origin.url=https://github.com/o/r.git", "local branch.main.remote=origin"}
+	check := func(t *testing.T, strict bool, r *recorder) error {
+		t.Helper()
+		w := In(faked(t, r, "/work"))
+		checked := w.CheckConfig
+		if strict {
+			checked = w.CheckConfigStrict
+		}
+		err := checked("/work/repo")
+		if c := r.only(t); !slices.Equal(c.args, []string{"-C", "/work/repo", "config", "--list", "--show-scope", "-z"}) {
+			t.Errorf("ran %q", c.args)
+		}
+		return err
+	}
+
+	t.Run("ordinary", func(t *testing.T) {
+		t.Parallel()
+		if err := check(t, true, &recorder{stdout: listed(ordinary...)}); err != nil {
+			t.Errorf("refused: %v", err)
+		}
+	})
+
+	// git prints section and variable names in lower case.
+	for _, key := range []string{"core.sshcommand", "filter.x.clean", "diff.x.textconv", "credential.helper", "gpg.program",
+		"include.path", "url.https://evil/.insteadof", "hook.x.command", "trailer.x.cmd", "trailer.x.command",
+		"gpg.ssh.defaultkeycommand", "core.alternaterefscommand"} {
+		for _, scope := range []string{"local", "worktree"} {
+			t.Run("refuses "+scope+" "+key, func(t *testing.T) {
+				t.Parallel()
+				err := check(t, false, &recorder{stdout: listed(append(ordinary, scope+" "+key+"=x")...)})
+				if err == nil || !strings.Contains(err.Error(), scope+" "+key) {
+					t.Errorf("%s %s: %v, want a refusal naming it", scope, key, err)
+				}
+			})
+		}
 	}
 
 	t.Run("allows trailer metadata", func(t *testing.T) {
 		t.Parallel()
-		ctx, dir, _ := planted(t)
-		gitIn(t, dir, "config", "trailer.x.key", "Reviewed-by")
-		if err := In(ctx).CheckConfig(dir); err != nil {
+		if err := check(t, false, &recorder{stdout: listed(append(ordinary, "local trailer.x.key=Reviewed-by")...)}); err != nil {
 			t.Errorf("ordinary trailer metadata refused: %v", err)
 		}
 	})
@@ -131,21 +105,25 @@ func TestHardening(t *testing.T) {
 	for value, refused := range map[string]bool{"!touch x": true, " !touch x": true, "rebase": false} {
 		t.Run("submodule update "+value, func(t *testing.T) {
 			t.Parallel()
-			ctx, dir, _ := planted(t)
-			gitIn(t, dir, "config", "submodule.x.update", value)
-			if err := In(ctx).CheckConfig(dir); (err != nil) != refused {
+			err := check(t, false, &recorder{stdout: listed(append(ordinary, "local submodule.x.update="+value)...)})
+			if (err != nil) != refused {
 				t.Errorf("CheckConfig: %v, want refusal %v", err, refused)
 			}
 		})
 	}
 
-	t.Run("checks worktree config", func(t *testing.T) {
+	// Malformed config, or no repository: strictly refused, and otherwise
+	// nothing to check.
+	t.Run("git cannot list the config", func(t *testing.T) {
 		t.Parallel()
-		ctx, dir, _ := planted(t)
-		gitIn(t, dir, "config", "extensions.worktreeConfig", "true")
-		gitIn(t, dir, "config", "--worktree", "core.sshCommand", "x")
-		if err := In(ctx).CheckConfig(dir); err == nil {
-			t.Error("worktree config was not checked")
+		failed := func() *recorder {
+			return &recorder{stderr: "fatal: bad config line 1 in file .git/config\n", code: 128}
+		}
+		if err := check(t, true, failed()); err == nil || !strings.Contains(err.Error(), "/work/repo") {
+			t.Errorf("CheckConfigStrict: %v, want a refusal naming the directory", err)
+		}
+		if err := check(t, false, failed()); err != nil {
+			t.Errorf("CheckConfig: %v", err)
 		}
 	})
 }

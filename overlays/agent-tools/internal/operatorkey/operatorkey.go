@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -186,8 +185,7 @@ func (p Profile) settings(ctx context.Context, key string) ([]protectedSetting, 
 	out, err := Git(ctx, []string{"HOME=" + p.home, "XDG_CONFIG_HOME=" + p.configHome}, nil,
 		"config", "--file", config, "--includes", "--null", "--show-origin", "--get-all", key)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if code, ok := git.ExitCode(err); ok && code == 1 {
 			return nil, nil
 		}
 		return nil, err

@@ -10,13 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
@@ -353,61 +354,48 @@ func TestEnvSearch(t *testing.T) {
 	}
 }
 
-// gitIn runs git in dir, isolated from the caller's repository.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitenv.Without(os.Environ())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
 // gitStateRepos is a repository, main, with a linked worktree on feature,
 // whose commit no remote has, a branch origin has, pushed, and a clean and
 // a dirty detached worktree, the dirty one with an empty directory sub, all
-// under the returned root. TestGitState's
-// cases share it, built once, as it takes a dozen git commands to make and
-// the guard only reads it.
-var gitStateRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
+// under the returned root, with ctx answering git in them.
+func gitStateRepos(t *testing.T, ctx context.Context) (root string, _ context.Context) {
+	t.Helper()
+	root = madeReal(t, t.TempDir())
+	r := newRepo(t, filepath.Join(root, "main"), "main")
+	r.add(filepath.Join(root, "linked"), "feature")
+	r.add(filepath.Join(root, "clean"), "")
+	dirty := r.add(filepath.Join(root, "dirty"), "")
+	mkdir(t, filepath.Join(dirty.top, "sub"))
+	write(t, filepath.Join(dirty.top, "new"), "x\n")
+	dirty.replies = []gittest.Reply{{Args: []string{"status", "--porcelain"}, Stdout: "?? new\n"}}
+	// What a commit no remote has, made on feature in linked, leaves.
+	const onlyHere = "7f0c3be5d41a96e28c7b0f4d9a1e6253b8c4d07e"
+	unpushed := func(ref string) []string {
+		return []string{"rev-list", "--max-count=1", ref, "--not", "--remotes"}
 	}
-	root, err := os.MkdirTemp(fixtures, "git-state")
-	if err != nil {
-		return "", err
+	r.worktrees[1].replies = []gittest.Reply{{Args: unpushed("HEAD"), Stdout: onlyHere + "\n"}}
+	for _, w := range r.worktrees {
+		w.replies = append(w.replies,
+			gittest.Reply{Args: unpushed("refs/heads/feature"), Stdout: onlyHere + "\n"},
+			gittest.Reply{Args: unpushed("refs/heads/unpushed"), Stdout: onlyHere + "\n"},
+			gittest.Reply{Args: unpushed("refs/heads/pushed")},
+			gittest.Reply{Args: unpushed("HEAD")},
+			gittest.Reply{Args: unpushed("refs/heads/gone"), Code: 128,
+				Stderr: "fatal: ambiguous argument 'refs/heads/gone': unknown revision or path not in the working tree.\n" +
+					"Use '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n"},
+			gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "pushed^{commit}"}, Stdout: commitID + "\n"},
+			gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "HEAD~0^{commit}"}, Stdout: commitID + "\n"},
+			gittest.Reply{Args: []string{"rev-parse", "--verify", "-q"}, Code: 1},
+		)
 	}
-	root, _ = filepath.EvalSymlinks(root)
-	main, linked := filepath.Join(root, "main"), filepath.Join(root, "linked")
-	os.Mkdir(main, 0o755)
-	if err := fixtureGits(
-		[]string{main, "init", "-q", "-b", "main"},
-		[]string{main, "commit", "-q", "--allow-empty", "-m", "base"},
-		[]string{main, "worktree", "add", "-q", "-b", "feature", linked},
-		[]string{main, "branch", "pushed"},
-		[]string{linked, "commit", "-q", "--allow-empty", "-m", "only here"},
-		[]string{main, "branch", "unpushed", "feature"},
-		[]string{main, "update-ref", "refs/remotes/origin/pushed", "pushed"},
-		[]string{main, "worktree", "add", "-q", "--detach", filepath.Join(root, "clean")},
-		[]string{main, "worktree", "add", "-q", "--detach", filepath.Join(root, "dirty")},
-	); err != nil {
-		return "", err
-	}
-	if err := os.Mkdir(filepath.Join(root, "dirty", "sub"), 0o755); err != nil {
-		return "", err
-	}
-	return root, os.WriteFile(filepath.Join(root, "dirty", "new"), []byte("x\n"), 0o644)
-})
+	return root, withRepos(t, ctx, []*repo{r})
+}
 
 // TestGitState covers the rules that depend on where a git command runs
 // and what the repository holds there.
 func TestGitState(t *testing.T) {
 	t.Parallel()
-	ctx := guardCtx(t)
-	root := fixture(t, gitStateRepos)
+	root, ctx := gitStateRepos(t, guardCtx(t))
 	main := filepath.Join(root, "main")
 	linked := filepath.Join(root, "linked")
 
@@ -522,8 +510,7 @@ func TestGitState(t *testing.T) {
 // they hold.
 func TestExitWorktree(t *testing.T) {
 	t.Parallel()
-	ctx := guardCtx(t)
-	root := fixture(t, gitStateRepos)
+	root, ctx := gitStateRepos(t, guardCtx(t))
 	discard := `{"action":"remove","discard_changes":true}`
 	for _, c := range []struct {
 		name, dir, input string
@@ -560,64 +547,80 @@ func TestExitWorktree(t *testing.T) {
 	}
 }
 
-// markerRepos are repositories whose index or worktree holds conflict
-// markers, under the returned root: staged, with a.txt staged holding a
-// resolved conflict's markers; unstaged, with a.txt holding them in the
-// worktree alone and c.txt changed and staged; headfile, as unstaged with
-// an untracked file named HEAD beside them, which a diff against HEAD
-// without -- reads as ambiguous; clean, with lines staged that only look
-// like markers. TestConflictMarkers and TestPolicy share
-// them, built once; the guard only reads them.
-var markerRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
-	}
-	root, err := os.MkdirTemp(fixtures, "markers")
-	if err != nil {
-		return "", err
-	}
-	root, _ = filepath.EvalSymlinks(root)
-	conflict := "one\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"
-	lookalikes := "<<<<<<<< eight\n <<<<<<< indented\n>>>>>>>x attached\n"
-	for _, name := range []string{"staged", "unstaged", "headfile", "clean"} {
-		dir := filepath.Join(root, name)
-		os.Mkdir(dir, 0o755)
-		for _, f := range []string{"a.txt", "c.txt"} {
-			if err := os.WriteFile(filepath.Join(dir, f), []byte("one\n"), 0o644); err != nil {
-				return "", err
+// What `git diff -U0 --no-color --no-ext-diff --no-textconv
+// --src-prefix=a/ --dst-prefix=b/` prints of each file of markerRepos, from
+// a real git: a.txt gaining a conflict's markers, or lines that only look
+// like markers; c.txt changed from one to two.
+const (
+	markedDiff = "diff --git a/a.txt b/a.txt\nindex 5626abf..8b66794 100644\n--- a/a.txt\n+++ b/a.txt\n" +
+		"@@ -1,0 +2,5 @@ one\n+<<<<<<< HEAD\n+ours\n+=======\n+theirs\n+>>>>>>> topic\n"
+	lookalikeDiff = "diff --git a/a.txt b/a.txt\nindex 5626abf..aa2a2bf 100644\n--- a/a.txt\n+++ b/a.txt\n" +
+		"@@ -1 +1,3 @@\n-one\n+<<<<<<<< eight\n+ <<<<<<< indented\n+>>>>>>>x attached\n"
+	changedDiff = "diff --git a/c.txt b/c.txt\nindex 5626abf..f719efd 100644\n--- a/c.txt\n+++ b/c.txt\n@@ -1 +1 @@\n-one\n+two\n"
+)
+
+// markerRepos lays out repositories under root, with ctx answering git in
+// them: staged, with a.txt staged holding a resolved conflict's markers;
+// unstaged, with a.txt holding them in the worktree alone and c.txt
+// changed and staged; headfile, as unstaged with a file named HEAD beside
+// them; clean, with lines staged that only look like markers. Each answers
+// the guard's diffs of the index (--cached) and of the worktree (HEAD --),
+// of the whole or of a.txt or c.txt by a relative or an absolute path; a
+// diff against HEAD without -- as git does, ambiguous in headfile; another
+// diff gets withRepos's empty one.
+func markerRepos(t *testing.T, ctx context.Context) (root string, _ context.Context) {
+	t.Helper()
+	root = madeReal(t, t.TempDir())
+	var repos []*repo
+	for _, r := range []struct {
+		name                    string
+		cachedA, headA, cachedC string
+	}{
+		{"staged", markedDiff, markedDiff, changedDiff},
+		{"unstaged", "", markedDiff, changedDiff},
+		{"headfile", "", markedDiff, changedDiff},
+		{"clean", lookalikeDiff, lookalikeDiff, changedDiff},
+	} {
+		dir := filepath.Join(root, r.name)
+		w := newRepo(t, dir, "main").main()
+		diff := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"}
+		answer := func(out string, args ...string) {
+			w.replies = append(w.replies, gittest.Reply{Args: append(slices.Clone(diff), args...), Stdout: out})
+		}
+		for _, against := range [][]string{{"--cached"}, {"HEAD"}} {
+			a := r.cachedA
+			if against[0] == "HEAD" {
+				a = r.headA
 			}
-		}
-		if err := fixtureGits([]string{dir, "init", "-q", "-b", "main"}, []string{dir, "add", "a.txt", "c.txt"},
-			[]string{dir, "commit", "-q", "-m", "base"}); err != nil {
-			return "", err
-		}
-		written := map[string]string{"staged": conflict, "unstaged": conflict, "headfile": conflict, "clean": lookalikes}[name]
-		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(written), 0o644); err != nil {
-			return "", err
-		}
-		os.WriteFile(filepath.Join(dir, "c.txt"), []byte("two\n"), 0o644)
-		staged := []string{"a.txt", "c.txt"}
-		if name == "unstaged" || name == "headfile" {
-			staged = staged[1:]
-		}
-		if name == "headfile" {
-			if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("not a revision\n"), 0o644); err != nil {
-				return "", err
+			for _, path := range []string{"a.txt", filepath.Join(dir, "a.txt")} {
+				answer(a, append(against, "--", path)...)
 			}
+			for _, path := range []string{"c.txt", filepath.Join(dir, "c.txt")} {
+				answer(r.cachedC, append(against, "--", path)...)
+			}
+			answer(a+r.cachedC, append(against, "--")...)
+			if r.name == "headfile" && against[0] == "HEAD" {
+				w.replies = append(w.replies, gittest.Reply{
+					Args:   append(slices.Clone(diff), against...),
+					Stderr: "fatal: ambiguous argument 'HEAD': both revision and filename\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n",
+					Code:   128,
+				})
+				continue
+			}
+			answer(a+r.cachedC, against...)
 		}
-		if err := fixtureGit(dir, append([]string{"add"}, staged...)...); err != nil {
-			return "", err
-		}
+		repos = append(repos, w.repo)
 	}
-	return root, nil
-})
+	return root, withRepos(t, ctx, repos)
+}
 
 // TestConflictMarkers covers the commands that would commit the index, or
 // the worktree's changes, while a line there starts with a conflict marker:
 // they are refused naming the file, and the same commands are let through
 // where no such line would be committed.
 func TestConflictMarkers(t *testing.T) {
-	root := fixture(t, markerRepos)
+	t.Parallel()
+	root, ctx := markerRepos(t, guardCtx(t))
 	staged, unstaged, clean := filepath.Join(root, "staged"), filepath.Join(root, "unstaged"), filepath.Join(root, "clean")
 	headfile := filepath.Join(root, "headfile")
 	for _, c := range []struct {
@@ -660,6 +663,7 @@ func TestConflictMarkers(t *testing.T) {
 		// A file named HEAD does not make the worktree scan ambiguous.
 		{true, headfile, "git commit --all --no-such-option -m x"},
 		{true, headfile, "git commit -a -m x"},
+		{true, headfile, "git add a.txt && git commit -m x"},
 		{false, staged, "git rebase --abort"},
 		{false, staged, "git cherry-pick --skip"},
 		{false, staged, "git diff --cached"},
@@ -700,7 +704,8 @@ func TestConflictMarkers(t *testing.T) {
 		{false, unstaged, "git add a.txt && git commit --dry-run"},
 	} {
 		t.Run(caseName(c.deny, filepath.Base(c.dir)+": "+c.command), func(t *testing.T) {
-			reason := judge(guardCtx(t), c.dir, c.command)
+			t.Parallel()
+			reason := judge(ctx, c.dir, c.command)
 			if (reason != "") != c.deny {
 				t.Errorf("%s: %q: deny=%v, reason %q", filepath.Base(c.dir), c.command, !c.deny, reason)
 			}
@@ -716,38 +721,45 @@ func TestConflictMarkers(t *testing.T) {
 
 // signingRepos is a repository, signing, that signs its commits, a linked
 // worktree of it, loop, that does not, and a repository, plain, with no
-// signing set, all under the returned root. TestSigning's cases share them,
-// built once, as they take several git commands to make and the guard only
-// reads them.
-var signingRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
-	}
-	root, err := os.MkdirTemp(fixtures, "signing")
-	if err != nil {
-		return "", err
-	}
-	root, _ = filepath.EvalSymlinks(root)
-	signing, loop, plain := filepath.Join(root, "signing"), filepath.Join(root, "loop"), filepath.Join(root, "plain")
-	os.Mkdir(signing, 0o755)
-	os.Mkdir(plain, 0o755)
-	return root, fixtureGits(
-		[]string{signing, "init", "-q", "-b", "main"},
-		[]string{signing, "commit", "-q", "--allow-empty", "-m", "base"},
-		[]string{signing, "config", "commit.gpgsign", "true"},
-		[]string{signing, "config", "extensions.worktreeConfig", "true"},
-		[]string{signing, "worktree", "add", "-q", "-b", "loop", loop},
-		[]string{loop, "config", "--worktree", "commit.gpgsign", "false"},
-		[]string{plain, "init", "-q", "-b", "main"},
-	)
-})
+// signing set, all under the returned root, with ctx answering git in
+// them. `git config --bool commit.gpgsign` there prints the value the
+// command's own -c options give, else its GIT_CONFIG_KEY_n assignments, the
+// last of each, as git 2.56.0 reads them before the repository's.
+func signingRepos(t *testing.T, ctx context.Context) (root string, _ context.Context) {
+	t.Helper()
+	root = madeReal(t, t.TempDir())
+	r := newRepo(t, filepath.Join(root, "signing"), "main")
+	loop := r.add(filepath.Join(root, "loop"), "loop")
+	plain := newRepo(t, filepath.Join(root, "plain"), "main")
+	signs := []string{"config", "--bool", "commit.gpgsign"}
+	r.main().replies = []gittest.Reply{{Args: signs, Stdout: "true\n"}}
+	loop.replies = []gittest.Reply{{Args: signs, Stdout: "false\n"}}
+	answer := reposAnswer(t, []*repo{r, plain})
+	return root, git.Fake(ctx, func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+		value := ""
+		for _, e := range env {
+			if k, n, ok := strings.Cut(e, "="); ok && strings.HasPrefix(k, "GIT_CONFIG_KEY_") && strings.EqualFold(n, "commit.gpgsign") {
+				value, _ = envValue(env, "GIT_CONFIG_VALUE_"+strings.TrimPrefix(k, "GIT_CONFIG_KEY_"))
+			}
+		}
+		for i := 0; i+1 < len(args) && args[i] == "-c"; i += 2 {
+			if k, v, _ := strings.Cut(args[i+1], "="); strings.EqualFold(k, "commit.gpgsign") {
+				value = v
+			}
+		}
+		if value != "" && len(args) >= len(signs) && slices.Equal(args[len(args)-len(signs):], signs) {
+			bools := map[string]string{"true": "true\n", "yes": "true\n", "on": "true\n", "false": "false\n", "no": "false\n", "off": "false\n"}
+			return []byte(bools[strings.ToLower(value)]), "", 0
+		}
+		return answer(dir, env, stdin, args)
+	})
+}
 
 // TestSigning covers commands that write commits where the configuration
 // signs them, which would wait for a key touch.
 func TestSigning(t *testing.T) {
 	t.Parallel()
-	ctx := guardCtx(t)
-	root := fixture(t, signingRepos)
+	root, ctx := signingRepos(t, guardCtx(t))
 	signing := filepath.Join(root, "signing")
 	loop := filepath.Join(root, "loop")
 	plain := filepath.Join(root, "plain")
@@ -767,6 +779,8 @@ func TestSigning(t *testing.T) {
 		{true, signing, "git am --continue"},
 		{true, signing, "git pull"},
 		{true, signing, "git -c commit.gpgsign=true commit -m x"},
+		// git takes -c over GIT_CONFIG_COUNT's assignments.
+		{true, signing, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false git -c commit.gpgsign=true commit -m x"},
 		{true, plain, "git -C " + signing + " commit -m x"},
 		{true, plain, "git commit -S -m x"},
 		{true, loop, "git commit --gpg-sign -m x"},
@@ -805,52 +819,39 @@ func TestSigning(t *testing.T) {
 	}
 }
 
-// remoteRepos are repositories whose remotes the guard resolves, under the
-// returned root: ssh, with remotes over SSH, HTTPS, an insteadOf alias,
-// an HTTPS fetch URL with an SSH push URL, and groups of them; https, whose
-// only remote is HTTPS; short, whose origin only the global configuration
-// TestKeyTouch sets turns into an SSH URL; and three whose submodules are
-// over SSH, over HTTPS, and relative to an SSH origin. No URL is ever
-// contacted. TestKeyTouch's cases share them, built once, as they take
-// several git commands to make and the guard only reads them.
-var remoteRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
+// remoteRepos are repositories whose remotes the guard resolves, under
+// root, answering as a real git does: ssh, with remotes over SSH, HTTPS,
+// an insteadOf alias (gh: for git@github.com:), an HTTPS fetch URL with an
+// SSH push URL, and groups of them; https, whose only remote is HTTPS; and
+// three whose submodules are over SSH, over HTTPS, and relative to an SSH
+// origin.
+func remoteRepos(t *testing.T, root string) []*repo {
+	t.Helper()
+	var repos []*repo
+	in := func(name string, remotes map[string]string, replies ...gittest.Reply) {
+		r := newRepo(t, filepath.Join(root, name), "main")
+		r.remotes = remotes
+		r.main().replies = replies
+		repos = append(repos, r)
 	}
-	root, err := os.MkdirTemp(fixtures, "remotes")
-	if err != nil {
-		return "", err
+	modules := func(name, url string) gittest.Reply {
+		return gittest.Reply{
+			Args:   []string{"config", "-f", filepath.Join(root, name, ".gitmodules"), "--get-regexp", `^submodule\..*\.url$`},
+			Stdout: "submodule.m.url " + url + "\n",
+		}
 	}
-	root, _ = filepath.EvalSymlinks(root)
-	dir := func(name string) string { return filepath.Join(root, name) }
-	for _, name := range []string{"ssh", "https", "short", "sub-ssh", "sub-https", "sub-relative"} {
-		os.Mkdir(dir(name), 0o755)
-	}
-	return root, fixtureGits(
-		[]string{dir("ssh"), "init", "-q", "-b", "main"},
-		[]string{dir("ssh"), "remote", "add", "origin", "git@github.com:o/r.git"},
-		[]string{dir("ssh"), "remote", "add", "web", "https://github.com/o/r.git"},
-		[]string{dir("ssh"), "config", "url.git@github.com:.insteadOf", "gh:"},
-		[]string{dir("ssh"), "remote", "add", "aliased", "gh:o/r"},
-		[]string{dir("ssh"), "remote", "add", "sourcehut", "ssh://git@git.sr.ht/~w/r"},
-		[]string{dir("ssh"), "remote", "add", "pushonly", "https://github.com/o/p.git"},
-		[]string{dir("ssh"), "config", "remote.pushonly.pushurl", "git@github.com:o/p.git"},
-		[]string{dir("ssh"), "config", "remotes.mixed", "web sourcehut"},
-		[]string{dir("ssh"), "config", "remotes.webonly", "web pushonly"},
-		[]string{dir("https"), "init", "-q", "-b", "main"},
-		[]string{dir("https"), "remote", "add", "origin", "https://github.com/o/r.git"},
-		[]string{dir("short"), "init", "-q", "-b", "main"},
-		[]string{dir("short"), "remote", "add", "origin", "https://mirror.invalid/o/r"},
-		[]string{dir("sub-ssh"), "init", "-q", "-b", "main"},
-		[]string{dir("sub-ssh"), "remote", "add", "origin", "https://github.com/o/r.git"},
-		[]string{dir("sub-ssh"), "config", "-f", ".gitmodules", "submodule.m.url", "git@github.com:o/m.git"},
-		[]string{dir("sub-https"), "init", "-q", "-b", "main"},
-		[]string{dir("sub-https"), "config", "-f", ".gitmodules", "submodule.m.url", "https://github.com/o/m.git"},
-		[]string{dir("sub-relative"), "init", "-q", "-b", "main"},
-		[]string{dir("sub-relative"), "remote", "add", "origin", "git@github.com:o/r.git"},
-		[]string{dir("sub-relative"), "config", "-f", ".gitmodules", "submodule.m.url", "../m.git"},
-	)
-})
+	in("ssh", map[string]string{
+		"origin": "git@github.com:o/r.git", "web": "https://github.com/o/r.git", "aliased": "git@github.com:o/r",
+		"sourcehut": "ssh://git@git.sr.ht/~w/r", "pushonly": "https://github.com/o/p.git",
+	},
+		gittest.Reply{Args: []string{"config", "--get-all", "remotes.mixed"}, Stdout: "web sourcehut\n"},
+		gittest.Reply{Args: []string{"config", "--get-all", "remotes.webonly"}, Stdout: "web pushonly\n"})
+	in("https", map[string]string{"origin": "https://github.com/o/r.git"})
+	in("sub-ssh", map[string]string{"origin": "https://github.com/o/r.git"}, modules("sub-ssh", "git@github.com:o/m.git"))
+	in("sub-https", nil, modules("sub-https", "https://github.com/o/m.git"))
+	in("sub-relative", map[string]string{"origin": "git@github.com:o/r.git"}, modules("sub-relative", "../m.git"))
+	return repos
+}
 
 // TestKeyTouch covers commands that would connect over SSH, which waits for
 // a touch of the operator's hardware key: git commands that contact a remote
@@ -858,8 +859,8 @@ var remoteRepos = sync.OnceValues(func() (string, error) {
 // and the signing pass.
 func TestKeyTouch(t *testing.T) {
 	t.Parallel()
-	ctx := guardCtx(t)
-	root := fixture(t, remoteRepos)
+	root := madeReal(t, t.TempDir())
+	ctx := withRepos(t, guardCtx(t), remoteRepos(t, root))
 	dir := func(name string) string { return filepath.Join(root, name) }
 	sshConfig := filepath.Join(t.TempDir(), "ssh_config")
 	if err := os.WriteFile(sshConfig, []byte("Host gh\n\tHostName github.com\nHost box\n\tHostName 192.0.2.1\n"), 0o600); err != nil {
@@ -1058,20 +1059,32 @@ func TestKeyTouch(t *testing.T) {
 		}
 	})
 
+	// The guard asks git for a remote's URL with the caller's environment,
+	// so an insteadOf that GIT_CONFIG_GLOBAL's file maps to SSH counts.
+	// git resolves it; here the answer rewrites the URL when the variable
+	// names that file.
 	t.Run("an insteadOf in the global configuration", func(t *testing.T) {
 		t.Parallel()
-		global := filepath.Join(t.TempDir(), "gitconfig")
-		if err := os.WriteFile(global, []byte("[url \"git@github.com:\"]\n\tinsteadOf = https://mirror.invalid/\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		root := madeReal(t, t.TempDir())
+		short := newRepo(t, filepath.Join(root, "short"), "main")
+		short.remotes = map[string]string{"origin": "https://mirror.invalid/o/r"}
+		global := filepath.Join(root, "gitconfig")
+		answer := reposAnswer(t, []*repo{short})
+		ctx := git.Fake(guardCtx(t), func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+			out, stderr, code := answer(dir, env, stdin, args)
+			if v, _ := envValue(env, "GIT_CONFIG_GLOBAL"); v == global && slices.Contains(args, "--get-url") {
+				out = []byte(strings.Replace(string(out), "https://mirror.invalid/", "git@github.com:", 1))
+			}
+			return out, stderr, code
+		})
 		for _, command := range []string{"git fetch", "git clone https://mirror.invalid/o/r"} {
-			if reason := judge(ctx, dir("short"), command); reason != "" {
+			if reason := judge(ctx, short.main().top, command); reason != "" {
 				t.Errorf("%q without the global insteadOf, denied: %q", command, reason)
 			}
 		}
-		ctx := withVars(ctx, "GIT_CONFIG_GLOBAL="+global)
+		ctx = withVars(ctx, "GIT_CONFIG_GLOBAL="+global)
 		for _, command := range []string{"git fetch", "git clone https://mirror.invalid/o/r"} {
-			if reason := judge(ctx, dir("short"), command); !strings.Contains(reason, "hardware key") {
+			if reason := judge(ctx, short.main().top, command); !strings.Contains(reason, "hardware key") {
 				t.Errorf("%q with the global insteadOf: reason %q", command, reason)
 			}
 		}
@@ -1107,43 +1120,42 @@ func TestKeyTouch(t *testing.T) {
 	})
 }
 
-// shellEditRepos is a repository, work, with tracked, ignored, force-added
-// and untracked files; a scratch directory holding a repository of its own;
-// and a directory outside both, all under the returned root. TestShellEdits'
-// cases share them, built once, as they take several git commands to make
-// and the guard only reads them.
-var shellEditRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
-	}
-	root, err := os.MkdirTemp(fixtures, "shell-edits")
-	if err != nil {
-		return "", err
-	}
-	root, _ = filepath.EvalSymlinks(root)
+// shellEditRepos lays out, under root, a repository, work, with tracked,
+// ignored, force-added and untracked files; a scratch directory holding a
+// repository of its own; and a directory outside both. Git answers `git
+// ls-files --error-unmatch -- NAME` and `git check-ignore -q --no-index --
+// NAME` for work's files as a real git does.
+func shellEditRepos(t *testing.T, root string) []*repo {
+	t.Helper()
 	work := filepath.Join(root, "work")
 	outside := filepath.Join(root, "outside")
 	scratchRepo := filepath.Join(root, "scratch", "repo")
 	for _, d := range []string{filepath.Join(work, "sub"), filepath.Join(work, "build"), outside, scratchRepo} {
-		os.MkdirAll(d, 0o755)
+		mkdir(t, d)
 	}
 	files := map[string]string{"a.go": "a\n", "sub/b.go": "b\n", ".gitignore": "build/\nvendored.txt\n", "vendored.txt": "v\n",
 		"new.txt": "n\n", "build/out.log": "o\n", "glob[a].go": "g\n"}
 	for name, content := range files {
-		os.WriteFile(filepath.Join(work, name), []byte(content), 0o644)
+		write(t, filepath.Join(work, name), content)
 	}
-	os.WriteFile(filepath.Join(outside, "f"), []byte("f\n"), 0o644)
-	os.WriteFile(filepath.Join(scratchRepo, "a"), []byte("a\n"), 0o644)
-	return root, fixtureGits(
-		[]string{work, "init", "-q", "-b", "main"},
-		[]string{work, "add", "a.go", "sub/b.go", ".gitignore", "glob[a].go"},
-		[]string{work, "add", "-f", "vendored.txt"},
-		[]string{work, "commit", "-q", "-m", "base"},
-		[]string{scratchRepo, "init", "-q", "-b", "main"},
-		[]string{scratchRepo, "add", "a"},
-		[]string{scratchRepo, "commit", "-q", "-m", "base"},
-	)
-})
+	write(t, filepath.Join(outside, "f"), "f\n")
+	write(t, filepath.Join(scratchRepo, "a"), "a\n")
+	w := newRepo(t, work, "main").main()
+	tracked := func(name string) gittest.Reply {
+		return gittest.Reply{Args: []string{"ls-files", "--error-unmatch", "--", name}, Stdout: name + "\n"}
+	}
+	untracked := func(name string) gittest.Reply {
+		return gittest.Reply{Args: []string{"ls-files", "--error-unmatch", "--", name}, Code: 1,
+			Stderr: "error: pathspec '" + name + "' did not match any file(s) known to git\nDid you forget to 'git add'?\n"}
+	}
+	w.replies = []gittest.Reply{
+		tracked("a.go"), tracked("b.go"), tracked(".gitignore"), tracked("glob[a].go"), tracked("vendored.txt"),
+		untracked("new.txt"), untracked("out.log"),
+		{Args: []string{"check-ignore", "-q", "--no-index", "--", "vendored.txt"}},
+		{Args: []string{"check-ignore", "-q", "--no-index", "--"}, Code: 1},
+	}
+	return []*repo{w.repo, newRepo(t, scratchRepo, "main")}
+}
 
 // TestShellEdits covers shell commands that write a tracked file, or edit
 // any existing file in place, which go through the file-editing tools
@@ -1151,12 +1163,13 @@ var shellEditRepos = sync.OnceValues(func() (string, error) {
 // scratch, ignored or untracked one.
 func TestShellEdits(t *testing.T) {
 	t.Parallel()
-	root := fixture(t, shellEditRepos)
+	root := madeReal(t, t.TempDir())
+	repos := shellEditRepos(t, root)
 	work := filepath.Join(root, "work")
 	scratch := filepath.Join(root, "scratch")
 	outside := filepath.Join(root, "outside")
 	scratchRepo := filepath.Join(scratch, "repo")
-	ctx := withVars(guardCtx(t), "TMPDIR="+scratch)
+	ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch)
 
 	cases := []struct {
 		deny    bool
@@ -1371,10 +1384,11 @@ func TestTrash(t *testing.T) {
 // if it ran without nwrap, and nwrap's own commands are allowed.
 func TestNwrap(t *testing.T) {
 	t.Parallel()
-	ssh := filepath.Join(fixture(t, remoteRepos), "ssh")
-	edits := fixture(t, shellEditRepos)
+	remotes, edits := madeReal(t, t.TempDir()), madeReal(t, t.TempDir())
+	repos := slices.Concat(remoteRepos(t, remotes), shellEditRepos(t, edits))
+	ssh := filepath.Join(remotes, "ssh")
 	work := filepath.Join(edits, "work")
-	ctx := withTrash(t, withVars(guardCtx(t), "TMPDIR="+filepath.Join(edits, "scratch")))
+	ctx := withTrash(t, withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+filepath.Join(edits, "scratch")))
 
 	prefixes := []string{"nwrap", "./scripts/nwrap", "/src/ngrok/scripts/nwrap", "nwrap --", "nwrap -b main --",
 		"nwrap --branch=main", "nwrap -B feat --no-autocommit --no-copy-files --no-direnv-exec", "nwrap attach -s 3 --",
@@ -1826,6 +1840,7 @@ func TestFileTools(t *testing.T) {
 func TestGitConfigAlias(t *testing.T) {
 	t.Parallel()
 	ctx, h := fakeHome(t)
+	var linkedRepos []*repo // the test's repo shadows the type
 	write := func(name, text string) string {
 		path := filepath.Join(h, name)
 		os.MkdirAll(filepath.Dir(path), 0o755)
@@ -1898,18 +1913,16 @@ func TestGitConfigAlias(t *testing.T) {
 	}
 	// A hard link outside the repository, written from a session in one of
 	// its linked worktrees, is the config it links to.
-	real := filepath.Join(h, "real")
-	gitIn(t, h, "init", "-q", "-b", "main", real)
-	gitIn(t, real, "commit", "-q", "--allow-empty", "-m", "x")
-	linked := filepath.Join(h, "linked")
-	gitIn(t, real, "worktree", "add", "-q", linked)
-	worktreeConfig := filepath.Join(real, ".git", "worktrees", "linked", "config.worktree")
+	real := newRepo(t, filepath.Join(h, "real"), "main")
+	linked := real.add(filepath.Join(h, "linked"), "linked").top
+	inReal := withRepos(t, ctx, append(linkedRepos, real))
+	worktreeConfig := filepath.Join(real.common, "worktrees", "linked", "config.worktree")
 	os.WriteFile(worktreeConfig, []byte("[core]\n"), 0o644)
-	for _, target := range []string{filepath.Join(real, ".git", "config"), worktreeConfig} {
+	for _, target := range []string{filepath.Join(real.common, "config"), worktreeConfig} {
 		copied := filepath.Join(h, "work", "copy-of-"+filepath.Base(target))
 		os.Link(target, copied)
 		data, _ := json.Marshal(map[string]string{"file_path": copied, "content": include})
-		if reason := check(ctx, "Write", data, baseline, linked); reason != includeConfig {
+		if reason := check(inReal, "Write", data, baseline, linked); reason != includeConfig {
 			t.Errorf("a hard link to %s: reason %q", target, reason)
 		}
 	}
@@ -1962,11 +1975,10 @@ func TestGitConfigAlias(t *testing.T) {
 func TestSharedConfigFile(t *testing.T) {
 	t.Parallel()
 	ctx, h := fakeHome(t)
-	repo := filepath.Join(h, "repo")
-	gitIn(t, h, "init", "-q", "-b", "main", repo)
-	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "x")
-	linked := filepath.Join(h, "linked")
-	gitIn(t, repo, "worktree", "add", "-q", linked)
+	r := newRepo(t, filepath.Join(h, "repo"), "main")
+	linked := r.add(filepath.Join(h, "linked"), "linked").top
+	ctx = withRepos(t, ctx, []*repo{r})
+	repo := r.main().top
 	config := filepath.Join(repo, ".git", "config")
 	link := filepath.Join(h, "link")
 	os.Symlink(config, link)
@@ -1975,9 +1987,9 @@ func TestSharedConfigFile(t *testing.T) {
 	// A submodule's git directory, under the modules directory of the git
 	// directory of the worktree it is checked out in, holds a config git
 	// reads in the submodule's checkout.
-	gitIn(t, h, "init", "-q", "--bare", filepath.Join(repo, ".git", "modules", "sub"))
+	bare(t, filepath.Join(repo, ".git", "modules", "sub"))
 	inLinked := filepath.Join(repo, ".git", "worktrees", "linked", "modules", "lib", "sub")
-	gitIn(t, h, "init", "-q", "--bare", inLinked)
+	bare(t, inLinked)
 	// A name git does not read, which only its identity makes the
 	// submodule's config.
 	subHard := filepath.Join(repo, ".git", "modules", "sub", "notes")
@@ -2023,11 +2035,11 @@ func TestSharedConfigFile(t *testing.T) {
 	// submodule, and, from a session in no repository at all, one inside a
 	// submodule's git directory.
 	nested := filepath.Join(repo, ".git", "modules", "sub", "modules", "deep")
-	gitIn(t, h, "init", "-q", "--bare", nested)
+	bare(t, nested)
 	nestedOutside := filepath.Join(h, "nested-copy")
 	os.Link(filepath.Join(nested, "config"), nestedOutside)
 	other := filepath.Join(repo, ".git", "modules", "b")
-	gitIn(t, h, "init", "-q", "--bare", other)
+	bare(t, other)
 	otherInside := filepath.Join(other, "notes")
 	os.Link(filepath.Join(other, "config"), otherInside)
 	nowhere := t.TempDir()
@@ -2074,10 +2086,11 @@ func TestSharedConfigFile(t *testing.T) {
 // scan's limit may be the config it links to.
 func TestSubmoduleScanLimit(t *testing.T) {
 	ctx, h := fakeHome(t)
-	repo := filepath.Join(h, "repo")
-	gitIn(t, h, "init", "-q", "-b", "main", repo)
+	r := newRepo(t, filepath.Join(h, "repo"), "main")
+	ctx = withRepos(t, ctx, []*repo{r})
+	repo := r.main().top
 	for _, name := range []string{"a", "b", "c", "z"} {
-		gitIn(t, h, "init", "-q", "--bare", filepath.Join(repo, ".git", "modules", name))
+		bare(t, filepath.Join(repo, ".git", "modules", name))
 	}
 	toConfig := filepath.Join(h, "z-config")
 	if err := os.Link(filepath.Join(repo, ".git", "modules", "z", "config"), toConfig); err != nil {

@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/git"
 )
 
 // A command refused writes nothing: not when the log's seal is broken,
@@ -62,7 +64,7 @@ func TestRefusedWritesNothing(t *testing.T) {
 			return p.RemoveFromProperty("", "BRANCHES", "main..loop", "It is plan y's work.", day)
 		},
 		"new part": func(p Plan) error {
-			_, err := Config{Dir: p.Dir, Host: p.Host}.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+			_, err := Config{Dir: p.Dir, Host: p.Host}.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
 			return err
 		},
 	}
@@ -190,9 +192,11 @@ var limitCommands = map[string]func(Plan) error{
 		_, err := p.AddEntry(EntryOptions{Section: "Steps", Title: "Tag it"}, day)
 		return err
 	},
-	// part has a branch, which its creation logs.
+	// part has a branch, which its creation logs. It runs in a child with
+	// no test, so its git answers with no replies given: outside any
+	// repository.
 	"part": func(p Plan) error {
-		_, err := Config{Dir: p.Dir, Host: p.Host}.New(context.Background(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1", Branches: []string{"main..part"}}, day)
+		_, err := Config{Dir: p.Dir, Host: p.Host}.New(git.Fake(context.Background(), (&answers{}).answer), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1", Branches: []string{"main..part"}}, day)
 		return err
 	},
 }

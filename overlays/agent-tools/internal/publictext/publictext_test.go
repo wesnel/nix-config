@@ -130,31 +130,49 @@ func TestIn(t *testing.T) {
 	t.Parallel()
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"publicText": {"harnessRepos": ["o/Harness"]}}`), 0o644)
-	ctx := env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config))
-
+	// One checkout, at dir, whose remotes the test adds; every other
+	// directory is outside any repository, as git answers there.
 	dir := t.TempDir()
-	run := func(args ...string) {
-		t.Helper()
-		if _, err := git.In(ctx).Run(append([]string{"-C", dir}, args...)...); err != nil {
-			t.Fatal(err)
+	var remotes string
+	answer := func(at string, e []string, stdin []byte, args []string) ([]byte, string, int) {
+		if len(args) < 3 || args[0] != "-C" || args[1] != dir {
+			return outsideRepository(at, e, stdin, args)
 		}
+		switch {
+		case slices.Equal(args[2:], []string{"rev-parse", "--show-toplevel"}):
+			return []byte(dir + "\n"), "", 0
+		case slices.Equal(args[2:], []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"}):
+			gitDir := filepath.Join(dir, ".git")
+			return []byte(gitDir + "\n" + gitDir + "\n"), "", 0
+		case slices.Equal(args[2:], []string{"remote", "-v"}):
+			return []byte(remotes), "", 0
+		}
+		t.Errorf("git %q has no answer", args)
+		return nil, "fatal: unanswered", 128
 	}
-	run("init", "-q", "-b", "main")
+	home := t.TempDir()
+	ctx := git.Fake(env.With(t.Context(), env.New(home, "HOME="+home, "AGENT_TOOLS_CONFIG="+config)), answer)
+
 	os.WriteFile(filepath.Join(dir, "README.md"), []byte("Run `agent-pr` here.\n"), 0o644)
-	run("add", "README.md")
-	run("-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "Start")
 	if In(ctx, dir).Harness {
 		t.Error("a repository without remotes that names agent-pr is the harness's")
 	}
-	run("remote", "add", "origin", "https://github.com/o/product.git")
+	remotes = "origin\thttps://github.com/o/product.git (fetch)\n" +
+		"origin\thttps://github.com/o/product.git (push)\n"
 	if In(ctx, dir).Harness {
 		t.Error("a product repository that names agent-pr is the harness's")
 	}
-	run("remote", "add", "upstream", "git@github.com:o/harness.git")
+	// Pushing to a listed repository is not fetching from it.
+	remotes += "mirror\tgit@github.com:o/harness.git (push)\n"
+	if In(ctx, dir).Harness {
+		t.Error("a checkout that only pushes to a listed repository is the harness's")
+	}
+	remotes += "upstream\tgit@github.com:o/harness.git (fetch)\n" +
+		"upstream\tgit@github.com:o/harness.git (push)\n"
 	if !In(ctx, dir).Harness {
 		t.Error("a checkout of a listed repository is not the harness's")
 	}
-	absent := env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+filepath.Join(t.TempDir(), "absent.json")))
+	absent := git.Fake(env.With(t.Context(), env.New(home, "HOME="+home, "AGENT_TOOLS_CONFIG="+filepath.Join(t.TempDir(), "absent.json"))), answer)
 	if In(absent, dir).Harness {
 		t.Error("without a config, a repository is the harness's")
 	}
@@ -176,7 +194,7 @@ func TestInPaths(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := env.With(t.Context(), env.Process().Set("HOME=/Users/someone", "TMPDIR="+c.tmp))
+			ctx := git.Fake(env.With(t.Context(), env.New(t.TempDir(), "HOME=/Users/someone", "TMPDIR="+c.tmp)), outsideRepository)
 			paths := In(ctx, t.TempDir()).Paths
 			if len(paths) < len(c.want) || !slices.Equal(paths[:len(c.want)], c.want) {
 				t.Errorf("Paths = %q, want %q first", paths, c.want)
@@ -193,8 +211,9 @@ func TestInSession(t *testing.T) {
 	plans := t.TempDir()
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"plans": {"dir": "`+plans+`", "host": "box"}}`), 0o644)
-	ctx := env.With(t.Context(), env.Process().Without("CLAUDE_CODE_SESSION_ID").
-		Set("CODEX_THREAD_ID=thread-of-the-env", "AGENT_TOOLS_CONFIG="+config))
+	home := t.TempDir()
+	ctx := git.Fake(env.With(t.Context(), env.New(home, "HOME="+home,
+		"CODEX_THREAD_ID=thread-of-the-env", "AGENT_TOOLS_CONFIG="+config)), outsideRepository)
 	got := In(ctx, t.TempDir())
 	if !slices.Contains(got.Sessions, "thread-of-the-env") {
 		t.Errorf("Sessions = %q, want the Env's thread", got.Sessions)
@@ -202,4 +221,10 @@ func TestInSession(t *testing.T) {
 	if !slices.Contains(got.Paths, filepath.Clean(plans)) {
 		t.Errorf("Paths = %q, want the plans directory of the Env's config, %s", got.Paths, plans)
 	}
+}
+
+// outsideRepository answers every git command as git does outside any
+// repository.
+func outsideRepository(string, []string, []byte, []string) ([]byte, string, int) {
+	return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
 }

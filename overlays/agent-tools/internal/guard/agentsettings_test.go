@@ -16,12 +16,9 @@ func TestAgentSettings(t *testing.T) {
 	t.Parallel()
 	ctx, h := fakeHome(t)
 	work := filepath.Join(h, "work")
-	main := filepath.Join(work, "repo")
-	os.MkdirAll(main, 0o755)
-	gitIn(t, main, "init", "-q", "-b", "main")
-	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "x")
-	wt := filepath.Join(work, "wt")
-	gitIn(t, main, "worktree", "add", "-q", "-b", "side", wt)
+	r := newRepo(t, filepath.Join(work, "repo"), "main")
+	main := r.main().top
+	wt := r.add(filepath.Join(work, "wt"), "side").top
 	settings := filepath.Join(main, ".git", "info", "agents.json")
 	os.MkdirAll(filepath.Dir(settings), 0o755)
 	os.WriteFile(settings, []byte("{}"), 0o644)
@@ -30,8 +27,7 @@ func TestAgentSettings(t *testing.T) {
 	// file names, and a hard link to its settings under a plain name.
 	sepDir := filepath.Join(h, "gitdirs", "sep")
 	sep := filepath.Join(work, "sep")
-	os.MkdirAll(filepath.Dir(sepDir), 0o755)
-	gitIn(t, work, "init", "-q", "-b", "main", "--separate-git-dir="+sepDir, sep)
+	separated := separate(t, sep, sepDir, "main")
 	sepSettings := filepath.Join(sepDir, "info", "agents.json")
 	os.MkdirAll(filepath.Dir(sepSettings), 0o755)
 	os.WriteFile(sepSettings, []byte("{}"), 0o644)
@@ -45,9 +41,8 @@ func TestAgentSettings(t *testing.T) {
 	fileLink := filepath.Join(work, "settings-link")
 	os.Symlink(settings, fileLink)
 	os.WriteFile(filepath.Join(work, "x.json"), []byte("{}"), 0o644)
-	scratch := filepath.Join(work, "scratch")
-	os.MkdirAll(scratch, 0o755)
-	gitIn(t, scratch, "init", "-q")
+	scratch := newRepo(t, filepath.Join(work, "scratch"), "main")
+	ctx = withRepos(t, ctx, []*repo{r, separated, scratch})
 
 	write := func(path string) map[string]string { return map[string]string{"file_path": path, "content": "{}"} }
 	bash := func(command string) map[string]string { return map[string]string{"command": command} }
@@ -120,12 +115,9 @@ func TestGitLinkFiles(t *testing.T) {
 	t.Parallel()
 	ctx, h := fakeHome(t)
 	work := filepath.Join(h, "work")
-	main := filepath.Join(work, "repo")
-	os.MkdirAll(main, 0o755)
-	gitIn(t, main, "init", "-q", "-b", "main")
-	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "x")
-	wt := filepath.Join(work, "wt")
-	gitIn(t, main, "worktree", "add", "-q", "-b", "side", wt)
+	r := newRepo(t, filepath.Join(work, "repo"), "main")
+	main := r.main().top
+	wt := r.add(filepath.Join(work, "wt"), "side").top
 	dotGit := filepath.Join(wt, ".git")
 	admin := filepath.Join(main, ".git", "worktrees", "wt")
 	commondir, gitdir := filepath.Join(admin, "commondir"), filepath.Join(admin, "gitdir")
@@ -136,9 +128,8 @@ func TestGitLinkFiles(t *testing.T) {
 	if err := os.Link(commondir, hard); err != nil {
 		t.Fatal(err)
 	}
-	scratch := filepath.Join(work, "scratch")
-	os.MkdirAll(scratch, 0o755)
-	gitIn(t, scratch, "init", "-q")
+	scratch := newRepo(t, filepath.Join(work, "scratch"), "main")
+	ctx = withRepos(t, ctx, []*repo{r, scratch})
 	os.WriteFile(filepath.Join(work, "x"), []byte("gitdir: /tmp/x\n"), 0o644)
 
 	write := func(path string) map[string]string {

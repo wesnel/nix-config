@@ -2,7 +2,6 @@ package guard
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,12 +32,11 @@ func TestMain(m *testing.M) {
 	}
 	testConfig = filepath.Join(dir, "config.json")
 	os.WriteFile(testConfig, []byte(`{"plans": {"dir": "`+filepath.Join(dir, "agents")+`", "host": "box"}}`), 0o600)
-	fixtures = filepath.Join(dir, "fixtures")
 	testBin = filepath.Join(dir, "bin")
 	if err := os.Mkdir(testBin, 0o700); err != nil {
 		panic(err)
 	}
-	for _, name := range []string{"git", "ssh", "sleep"} {
+	for _, name := range []string{"ssh", "sleep"} {
 		if path, err := exec.LookPath(name); err == nil {
 			if err := os.Symlink(path, filepath.Join(testBin, name)); err != nil {
 				panic(err)
@@ -50,10 +48,10 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// testBin holds links to the programs the guard runs, and the tests' fake
-// gits run, as this process's PATH finds them. It is the whole PATH of
-// guardEnv, so whether trash is on it, which differs between hosts and the
-// Nix build, is each test's to say.
+// testBin holds links to the programs the guard runs, as this process's
+// PATH finds them, but git, which withRepos answers. It is the whole PATH
+// of guardEnv, so whether trash is on it, which differs between hosts and
+// the Nix build, is each test's to say.
 var testBin string
 
 // testConfig is the agent-tools config every test shares unless it names
@@ -67,8 +65,12 @@ func guardEnv() env.Env {
 	return env.Process().Set("PATH="+testBin, "AGENT_TOOLS_CONFIG="+testConfig)
 }
 
-// guardCtx is t's context, carrying guardEnv.
-func guardCtx(t *testing.T) context.Context { return env.With(t.Context(), guardEnv()) }
+// guardCtx is t's context, carrying guardEnv, with git answering as it does
+// where no repository is (withRepos); a test that needs a repository lays
+// it out and calls withRepos itself.
+func guardCtx(t *testing.T) context.Context {
+	return withRepos(t, env.With(t.Context(), guardEnv()), nil)
+}
 
 // withVars is ctx with each "NAME=value" of vars set in its Env.
 func withVars(ctx context.Context, vars ...string) context.Context {
@@ -89,40 +91,4 @@ func withTrash(t *testing.T, ctx context.Context) context.Context {
 // inDir is ctx with the working directory of its Env dir.
 func inDir(ctx context.Context, dir string) context.Context {
 	return env.With(ctx, env.From(ctx).In(dir))
-}
-
-// fixtures is where the repositories several tests' cases share are made,
-// each once, by the sync.OnceValues that builds it.
-var fixtures string
-
-// fixture returns what build made, failing the test if it could not.
-func fixture[T any](t *testing.T, build func() (T, error)) T {
-	t.Helper()
-	v, err := build()
-	if err != nil {
-		t.Fatalf("building a shared fixture: %v", err)
-	}
-	return v
-}
-
-// fixtureGit runs git in dir for a shared fixture, which no test owns.
-func fixtureGit(dir string, args ...string) error {
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitenv.Without(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git %v: %v\n%s", args, err, out)
-	}
-	return nil
-}
-
-// fixtureGits runs each of commands, a directory and git's arguments, in
-// turn, stopping at the first that fails.
-func fixtureGits(commands ...[]string) error {
-	for _, c := range commands {
-		if err := fixtureGit(c[0], c[1:]...); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -90,7 +90,7 @@ func TestSessionWorktrees(t *testing.T) {
 			addItems(t, parent, "** Distribution", "P1")
 			o.Title, o.Slug, o.Parent, o.Part = "Part", "", parent, "P1"
 		}
-		made, err := c.New(t.Context(), o, day.Add(time.Duration(hours)*time.Hour))
+		made, err := c.New(testCtx(t), o, day.Add(time.Duration(hours)*time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}

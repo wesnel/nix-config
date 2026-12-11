@@ -1,12 +1,17 @@
 package upgrade
 
 import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"maps"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
@@ -15,44 +20,161 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false",
-		"-c", "tag.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = append(gitenv.Without(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
+// repo is a repository's history, one line of commits, as the commands
+// Pins and routes.Scan run answer it. Its outputs take git 2.56.0's
+// form; patches holds, by commit, what it cannot work out: the hunks of
+// the commit's `diff-tree -p -U0` of its one modified file, as captured
+// from git.
+type repo struct {
+	t       *testing.T
+	dir     string
+	commits []snapshot
+	patches map[string]string
+}
+
+// snapshot is a commit: its ID and its whole tree, by path.
+type snapshot struct {
+	id    string
+	files map[string]string
+}
+
+func newRepo(t *testing.T) *repo {
+	return &repo{t: t, dir: "/repo", patches: map[string]string{}}
 }
 
 // commit commits files, each "path=content", or "path=" to remove it.
-func commit(t *testing.T, repo, message string, files ...string) string {
-	t.Helper()
+func (r *repo) commit(message string, files ...string) string {
+	tree := map[string]string{}
+	if n := len(r.commits); n > 0 {
+		maps.Copy(tree, r.commits[n-1].files)
+	}
 	for _, f := range files {
 		path, content, _ := strings.Cut(f, "=")
 		if content == "" {
-			gitIn(t, repo, "rm", "-q", path)
-			continue
+			delete(tree, path)
+		} else {
+			tree[path] = content
 		}
-		full := filepath.Join(repo, path)
-		os.MkdirAll(filepath.Dir(full), 0o755)
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, repo, "add", path)
 	}
-	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", message)
-	return gitIn(t, repo, "rev-parse", "HEAD")
+	sum := sha1.Sum(fmt.Appendf(nil, "%d %s", len(r.commits), message))
+	id := hex.EncodeToString(sum[:])
+	r.commits = append(r.commits, snapshot{id, tree})
+	return id
 }
 
-func newRepo(t *testing.T) string {
-	t.Helper()
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	return repo
+// ctx answers git from r.
+func (r *repo) ctx() context.Context { return git.Fake(r.t.Context(), r.answer) }
+
+// at is the index of rev, a commit's ID with any number of ^ after it.
+func (r *repo) at(rev string) int {
+	id := strings.TrimRight(rev, "^")
+	i := slices.IndexFunc(r.commits, func(s snapshot) bool { return s.id == id })
+	if i < 0 {
+		r.t.Errorf("no commit %s", rev)
+		return 0
+	}
+	return i - (len(rev) - len(id))
+}
+
+// tree is rev's tree, or none before the first commit.
+func (r *repo) tree(rev string) map[string]string {
+	if i := r.at(rev); i >= 0 {
+		return r.commits[i].files
+	}
+	return map[string]string{}
+}
+
+// gitBlobID is the ID git gives a file of content.
+func gitBlobID(content string) string {
+	sum := sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content))
+	return hex.EncodeToString(sum[:])
+}
+
+// changed are the paths whose content differs between two trees, in
+// git's order.
+func changed(old, next map[string]string) []string {
+	var paths []string
+	for p, o := range old {
+		if n, ok := next[p]; !ok || n != o {
+			paths = append(paths, p)
+		}
+	}
+	for p := range next {
+		if _, ok := old[p]; !ok {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func (r *repo) answer(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+	if len(args) < 3 || args[0] != "-C" || args[1] != r.dir {
+		r.t.Errorf("git %q outside %s", args, r.dir)
+		return nil, "", 128
+	}
+	a := args[2:]
+	switch {
+	case len(a) == 6 && slices.Equal(a[:4], []string{"diff", "--name-only", "-z", "--no-renames"}):
+		var out strings.Builder
+		for _, p := range changed(r.tree(a[4]), r.tree(a[5])) {
+			out.WriteString(p + "\x00")
+		}
+		return []byte(out.String()), "", 0
+	case len(a) == 3 && a[0] == "cat-file" && a[1] == "blob":
+		rev, path, _ := strings.Cut(a[2], ":")
+		content, ok := r.tree(rev)[path]
+		if !ok {
+			return nil, fmt.Sprintf("fatal: path '%s' does not exist in '%s'\n", path, rev), 128
+		}
+		return []byte(content), "", 0
+	case len(a) == 4 && slices.Equal(a[:3], []string{"rev-parse", "--verify", "-q"}):
+		rev, path, _ := strings.Cut(a[3], ":")
+		content, ok := r.tree(rev)[path]
+		if !ok {
+			return nil, "", 1
+		}
+		return []byte(gitBlobID(content) + "\n"), "", 0
+	case len(a) == 4 && slices.Equal(a[:3], []string{"rev-list", "--reverse", "--no-merges"}):
+		base, tip, _ := strings.Cut(a[3], "..")
+		var out strings.Builder
+		for _, s := range r.commits[r.at(base)+1 : r.at(tip)+1] {
+			out.WriteString(s.id + "\n")
+		}
+		return []byte(out.String()), "", 0
+	case slices.Equal(a, []string{"diff-tree", "-r", "-z", "--raw", "--no-commit-id", "--no-renames", "--root", a[len(a)-1]}):
+		c := a[len(a)-1]
+		old, next := r.tree(c+"^"), r.tree(c)
+		var out strings.Builder
+		for _, p := range changed(old, next) {
+			o, inOld := old[p]
+			n, inNext := next[p]
+			mode, oldID, newID, status := ":100644 100644 ", gitBlobID(o), gitBlobID(n), "M"
+			switch {
+			case !inOld:
+				mode, oldID, status = ":000000 100644 ", strings.Repeat("0", 40), "A"
+			case !inNext:
+				mode, newID, status = ":100644 000000 ", strings.Repeat("0", 40), "D"
+			}
+			out.WriteString(mode + oldID + " " + newID + " " + status + "\x00" + p + "\x00")
+		}
+		return []byte(out.String()), "", 0
+	case slices.Equal(a, []string{"diff-tree", "-r", "-p", "-U0", "--no-commit-id", "--no-ext-diff", "--no-textconv",
+		"--no-color", "--no-renames", "--root", a[len(a)-1]}):
+		c := a[len(a)-1]
+		old, next := r.tree(c+"^"), r.tree(c)
+		paths := changed(old, next)
+		hunks, ok := r.patches[c]
+		if !ok || len(paths) != 1 || old[paths[0]] == "" || next[paths[0]] == "" {
+			r.t.Errorf("no patch for %s, which changes %q", c, paths)
+			return nil, "", 128
+		}
+		p := paths[0]
+		return fmt.Appendf(nil, "diff --git a/%s b/%s\nindex %s..%s 100644\n--- a/%s\n+++ b/%s\n%s",
+			p, p, gitBlobID(old[p])[:7], gitBlobID(next[p])[:7], p, p, hunks), "", 0
+	}
+	r.t.Errorf("unanswered git %q", args)
+	return nil, "", 128
 }
 
 const lockBefore = `{
@@ -119,17 +241,17 @@ buildGoModule rec {
 func TestPins(t *testing.T) {
 	t.Parallel()
 	repo := newRepo(t)
-	base := commit(t, repo, "Start", "flake.lock="+lockBefore,
+	base := repo.commit("Start", "flake.lock="+lockBefore,
 		"go.mod=module x\n\ngo 1.25\n\nrequire (\n\tgithub.com/a/b v1.0.0\n\tgolang.org/x/mod v0.20.0 // indirect\n\texample.com/same v1.0.0\n)\n\nrequire github.com/c/d v0.0.0-20240101000000-abcdefabcdef\n",
 		"go.sum=x\n", "pkgs/tool.nix="+nixBefore, "web/package-lock.json={}\n",
 		".github/workflows/ci.yml=jobs:\n  x:\n    steps:\n      - uses: actions/checkout@v3\n      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.0.1\n      - uses: ./local\n",
 		"README.md=hi\n")
-	tip := commit(t, repo, "Bump", "flake.lock="+lockAfter,
+	tip := repo.commit("Bump", "flake.lock="+lockAfter,
 		"go.mod=module x\n\ngo 1.26\n\nrequire (\n\tgithub.com/a/b v1.1.0\n\tgolang.org/x/mod v0.21.0 // indirect\n\texample.com/same v1.0.0\n)\n\nrequire github.com/c/d v0.0.0-20240202000000-123456123456\n",
 		"go.sum=y\n", "pkgs/tool.nix="+nixAfter, "web/package-lock.json={\"a\": 1}\n",
 		".github/workflows/ci.yml=jobs:\n  x:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@41dfa10bad2bb2ae585af6ee5bb4d7d973ad74ed # v5.1.0\n      - uses: ./local\n",
 		"README.md=hello\n")
-	pins, err := Pins(t.Context(), repo, base, tip)
+	pins, err := Pins(repo.ctx(), repo.dir, base, tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,9 +316,9 @@ func TestPins(t *testing.T) {
 func TestNixHashOnly(t *testing.T) {
 	t.Parallel()
 	repo := newRepo(t)
-	base := commit(t, repo, "Start", "x.nix={ fetchurl }:\n{\n  pname = \"thing\";\n  src = fetchurl {\n    url = \"https://e.example/x.tar.gz\";\n    sha256 = \"aaa\";\n  };\n}\n")
-	tip := commit(t, repo, "Bump", "x.nix={ fetchurl }:\n{\n  pname = \"thing\";\n  src = fetchurl {\n    url = \"https://e.example/y.tar.gz\";\n    sha256 = \"bbb\";\n  };\n}\n")
-	pins, err := Pins(t.Context(), repo, base, tip)
+	base := repo.commit("Start", "x.nix={ fetchurl }:\n{\n  pname = \"thing\";\n  src = fetchurl {\n    url = \"https://e.example/x.tar.gz\";\n    sha256 = \"aaa\";\n  };\n}\n")
+	tip := repo.commit("Bump", "x.nix={ fetchurl }:\n{\n  pname = \"thing\";\n  src = fetchurl {\n    url = \"https://e.example/y.tar.gz\";\n    sha256 = \"bbb\";\n  };\n}\n")
+	pins, err := Pins(repo.ctx(), repo.dir, base, tip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,14 +342,14 @@ func TestPinsPaired(t *testing.T) {
 	}
 	sub := "sub/flake.nix={\n  inputs = {\n    hm.url = \"github:nix-community/home-manager/release-24.05\";\n" +
 		"    other = {\n      url = \"github:o/other\";\n    };\n  };\n}\n"
-	base := commit(t, repo, "Start", "flake.lock="+lock("nixpkgs_2", strings.Repeat("a", 40), "sha256-same1=", "odd"),
+	base := repo.commit("Start", "flake.lock="+lock("nixpkgs_2", strings.Repeat("a", 40), "sha256-same1=", "odd"),
 		"go.mod=module x\n\nrequire github.com/a/b v1.9.0\n\nreplace github.com/q/r => github.com/q/r v1.0.0\n\nreplace (\n\tgithub.com/l/m => ../m\n)\n",
 		sub, "one/flake.nix={ inputs.x.url = \"github:o/x/v1\"; inputs.y.url = \"github:o/y\"; }\n")
-	commit(t, repo, "Bump one line", "one/flake.nix={ inputs.x.url = \"github:o/x/v2\"; inputs.y.url = \"github:o/y\"; }\n")
-	tip := commit(t, repo, "Bump", "flake.lock="+lock("nixpkgs_3", strings.Repeat("b", 40), "sha256-same2=", "odd\\n``` ## Output"),
+	repo.commit("Bump one line", "one/flake.nix={ inputs.x.url = \"github:o/x/v2\"; inputs.y.url = \"github:o/y\"; }\n")
+	tip := repo.commit("Bump", "flake.lock="+lock("nixpkgs_3", strings.Repeat("b", 40), "sha256-same2=", "odd\\n``` ## Output"),
 		"go.mod=module x\n\nrequire github.com/a/b/v2 v2.0.0\n\nreplace github.com/q/r => github.com/q/r v1.5.0\n\nreplace (\n\tgithub.com/l/m => ../m2\n)\n",
 		strings.Replace(strings.Replace(sub, "release-24.05", "release-25.05", 1), "github:o/other", "github:o/other/v2", 1))
-	pins, err := Pins(t.Context(), repo, base, tip)
+	pins, err := Pins(repo.ctx(), repo.dir, base, tip)
 	if err != nil {
 		t.Fatal(err)
 	}

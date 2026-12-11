@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,18 +9,32 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
 
-// commitRepo makes a repository whose origin is GitHub's o/r and whose
-// origin/main is its first commit, as a session commits in.
-func commitRepo(t *testing.T) string {
+// commitRepo is the main checkout of a repository whose origin is GitHub's
+// o/r, on main at base, as a session commits in, with git's replies there.
+func commitRepo(ctx context.Context, t *testing.T) string {
 	t.Helper()
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	gitIn(t, repo, "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-	gitIn(t, repo, "remote", "add", "origin", "https://github.com/o/r.git")
-	return repo
+	top := repoDir(t)
+	answerIn(ctx, t, top, checkoutReplies(top, filepath.Join(top, ".git"), filepath.Join(top, ".git"), "main")...)
+	return top
+}
+
+// checkoutReplies are what git says in top, a checkout of commitRepo's
+// repository on branch at base, whose git directory is gitDir and the
+// repository's common.
+func checkoutReplies(top, gitDir, common, branch string) []gittest.Reply {
+	return []gittest.Reply{
+		{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: top + "\n"},
+		{Args: []string{"branch", "--show-current"}, Stdout: branch + "\n"},
+		{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"}, Stdout: gitDir + "\n" + common + "\n"},
+		{Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: common + "\n"},
+		{Args: []string{"remote", "get-url", "origin"}, Stdout: "https://github.com/o/r.git\n"},
+		{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: baseID + "\n"},
+		{Args: []string{"show", "-s", "--format=%s", baseID}, Stdout: "base\n"},
+	}
 }
 
 // commitsOf are the summaries of the committed events in p's log, each with
@@ -45,9 +60,9 @@ func TestRecordCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
 		t.Parallel()
-		c := testConfig(t)
-		repo := commitRepo(t)
-		p, created, err := c.RecordCommit(t.Context(), "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, day)
+		ctx, c := testCtx(t), testConfig(t)
+		repo := commitRepo(ctx, t)
+		p, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, day)
 		if err != nil || !created {
 			t.Fatalf("created %v, %v", created, err)
 		}
@@ -65,7 +80,7 @@ func TestRecordCommit(t *testing.T) {
 		if goal, err := p.Goal(""); err != nil || goal != "Unplanned work in o/r.\n" {
 			t.Errorf("goal %q, %v", goal, err)
 		}
-		again, created, err := c.RecordCommit(t.Context(), "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day)
+		again, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day)
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit: %s, created %v, %v", again.File(), created, err)
 		}
@@ -73,13 +88,13 @@ func TestRecordCommit(t *testing.T) {
 
 	t.Run("a plan names the linked worktree", func(t *testing.T) {
 		t.Parallel()
-		c := testConfig(t)
-		_, linked := checkouts(t, 1)
-		made, err := c.New(t.Context(), NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{linked[0]}}, day)
+		ctx, c := testCtx(t), testConfig(t)
+		_, linked := checkouts(ctx, t, 1)
+		made, err := c.New(ctx, NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{linked[0]}}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, created, err := c.RecordCommit(t.Context(), "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, day)
+		p, created, err := c.RecordCommit(ctx, "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, day)
 		if err != nil || created || p.File() != made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want %s", p.File(), created, err, made.Plan)
 		}
@@ -89,13 +104,13 @@ func TestRecordCommit(t *testing.T) {
 	// commit there by a session no plan names is unplanned work.
 	t.Run("a plan names only the main checkout", func(t *testing.T) {
 		t.Parallel()
-		c := testConfig(t)
-		repo, _ := checkouts(t, 0)
-		made, err := c.New(t.Context(), NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{repo}, Sessions: []string{"other"}}, day)
+		ctx, c := testCtx(t), testConfig(t)
+		repo, _ := checkouts(ctx, t, 0)
+		made, err := c.New(ctx, NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{repo}, Sessions: []string{"other"}}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, created, err := c.RecordCommit(t.Context(), "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, day)
+		p, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, day)
 		if err != nil || !created || p.File() == made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want a new plan, not %s", p.File(), created, err, made.Plan)
 		}
@@ -110,17 +125,17 @@ func TestRecordCommit(t *testing.T) {
 	// that does not name the session, so it takes none of the session's
 	// later work.
 	t.Run("the session's plan names another repository", func(t *testing.T) {
-		c := testConfig(t)
-		main, linked := checkouts(t, 1)
-		made, err := c.New(t.Context(), NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{linked[0]}, Sessions: []string{"s1"}}, day)
+		ctx, c := testCtx(t), testConfig(t)
+		main, linked := checkouts(ctx, t, 1)
+		made, err := c.New(ctx, NewOptions{Title: "Add x", Slug: "x", Worktrees: []string{linked[0]}, Sessions: []string{"s1"}}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p, _, err := c.RecordCommit(t.Context(), "s1", main, Event{Commit: "Add x", Summary: "Add x"}, day); err != nil || p.File() != made.Plan {
+		if p, _, err := c.RecordCommit(ctx, "s1", main, Event{Commit: "Add x", Summary: "Add x"}, day); err != nil || p.File() != made.Plan {
 			t.Errorf("commit in the plan's repository went to %s, %v; want %s", p.File(), err, made.Plan)
 		}
-		other := commitRepo(t)
-		p, created, err := c.RecordCommit(t.Context(), "s1", other, Event{Commit: "Probe", Summary: "Probe"}, day)
+		other := commitRepo(ctx, t)
+		p, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe", Summary: "Probe"}, day)
 		if err != nil || !created || p.File() == made.Plan {
 			t.Fatalf("commit in another repository went to %s, created %v, %v", p.File(), created, err)
 		}
@@ -128,7 +143,7 @@ func TestRecordCommit(t *testing.T) {
 		if props := items[p.Name].Props; props["SESSIONS"] != "" || props["WORKTREES"] != other {
 			t.Errorf("unplanned plan names sessions %q, worktrees %q", props["SESSIONS"], props["WORKTREES"])
 		}
-		again, created, err := c.RecordCommit(t.Context(), "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, day)
+		again, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, day)
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit there: %s, created %v, %v; want %s", again.File(), created, err, p.File())
 		}
@@ -144,15 +159,15 @@ func TestRecordCommit(t *testing.T) {
 	// Hooks of the same session running at once make one plan between them.
 	t.Run("concurrent commits", func(t *testing.T) {
 		t.Parallel()
-		c := testConfig(t)
-		repo := commitRepo(t)
+		ctx, c := testCtx(t), testConfig(t)
+		repo := commitRepo(ctx, t)
 		var wg sync.WaitGroup
 		for i := range 8 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				subject := "Commit " + string(rune('a'+i))
-				if _, _, err := c.RecordCommit(t.Context(), "s1", repo, Event{Commit: subject, Summary: subject}, day); err != nil {
+				if _, _, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: subject, Summary: subject}, day); err != nil {
 					t.Error(err)
 				}
 			}()
@@ -169,23 +184,29 @@ func TestRecordCommit(t *testing.T) {
 }
 
 // checkouts makes a repository, as commitRepo does, and n linked worktrees
-// of it, and returns its main checkout and the linked worktrees.
-func checkouts(t *testing.T, n int) (main string, linked []string) {
+// of it, each on a branch of its own at base, as `git worktree add -b`
+// makes them, and returns its main checkout and the linked worktrees.
+func checkouts(ctx context.Context, t *testing.T, n int) (main string, linked []string) {
 	t.Helper()
-	main = commitRepo(t)
+	main = commitRepo(ctx, t)
+	common := filepath.Join(main, ".git")
 	for i := range n {
-		dir, _ := filepath.EvalSymlinks(t.TempDir())
-		gitIn(t, main, "worktree", "add", "-q", "-b", "w"+strconv.Itoa(i), dir)
-		linked = append(linked, dir)
+		top, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitDir := filepath.Join(common, "worktrees", filepath.Base(top))
+		answerIn(ctx, t, top, checkoutReplies(top, gitDir, common, "w"+strconv.Itoa(i))...)
+		linked = append(linked, top)
 	}
 	return main, linked
 }
 
 // locatePlan makes a plan, made at, whose own file names worktrees and
 // sessions, and returns its file.
-func locatePlan(t *testing.T, c Config, slug string, at time.Time, worktrees, sessions []string) string {
+func locatePlan(ctx context.Context, t *testing.T, c Config, slug string, at time.Time, worktrees, sessions []string) string {
 	t.Helper()
-	made, err := c.New(t.Context(), NewOptions{Title: "Add " + slug, Slug: slug, Worktrees: worktrees, Sessions: sessions}, at)
+	made, err := c.New(ctx, NewOptions{Title: "Add " + slug, Slug: slug, Worktrees: worktrees, Sessions: sessions}, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +214,7 @@ func locatePlan(t *testing.T, c Config, slug string, at time.Time, worktrees, se
 }
 
 // locatePart gives plan a part id whose file names worktrees and sessions.
-func locatePart(t *testing.T, c Config, plan, id string, worktrees, sessions []string) {
+func locatePart(ctx context.Context, t *testing.T, c Config, plan, id string, worktrees, sessions []string) {
 	t.Helper()
 	text, err := os.ReadFile(plan)
 	if err != nil {
@@ -207,7 +228,7 @@ func locatePart(t *testing.T, c Config, plan, id string, worktrees, sessions []s
 	if err := os.WriteFile(plan, []byte(withPart), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.New(t.Context(), NewOptions{Title: "The part", Parent: plan, Part: id, Worktrees: worktrees,
+	if _, err := c.New(ctx, NewOptions{Title: "The part", Parent: plan, Part: id, Worktrees: worktrees,
 		Sessions: sessions}, day); err != nil {
 		t.Fatal(err)
 	}
@@ -216,132 +237,132 @@ func locatePart(t *testing.T, c Config, plan, id string, worktrees, sessions []s
 func TestLocate(t *testing.T) {
 	t.Parallel()
 	later := day.AddDate(0, 0, 1)
-	locate := func(t *testing.T, c Config, session, worktree, wantPlan, wantPart string) {
+	locate := func(ctx context.Context, t *testing.T, c Config, session, worktree, wantPlan, wantPart string) {
 		t.Helper()
-		p, part, ok := c.Locate(t.Context(), session, worktree)
+		p, part, ok := c.Locate(ctx, session, worktree)
 		if !ok || p.File() != wantPlan || part != wantPart {
 			t.Errorf("Locate(%q, %q) = %s part %q, %v; want %s part %q", session, worktree, p.File(), part, ok,
 				wantPlan, wantPart)
 		}
 	}
 
-	none := func(t *testing.T, c Config, session, worktree string) {
+	none := func(ctx context.Context, t *testing.T, c Config, session, worktree string) {
 		t.Helper()
-		if p, part, ok := c.Locate(t.Context(), session, worktree); ok {
+		if p, part, ok := c.Locate(ctx, session, worktree); ok {
 			t.Errorf("Locate(%q, %q) = %s part %q; want none", session, worktree, p.File(), part)
 		}
 	}
 
 	t.Run("the session's plan over an older plan of the worktree", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 2)
-		locatePlan(t, c, "old", day, []string{w[0]}, []string{"claude:other"})
-		mine := locatePlan(t, c, "mine", later, []string{w[1]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[0], mine, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 2)
+		locatePlan(ctx, t, c, "old", day, []string{w[0]}, []string{"claude:other"})
+		mine := locatePlan(ctx, t, c, "mine", later, []string{w[1]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[0], mine, "")
 	})
 
 	t.Run("the session's older plan that names the worktree", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 2)
-		older := locatePlan(t, c, "older", day, []string{w[0]}, []string{"claude:s1"})
-		locatePlan(t, c, "newer", later, []string{w[1]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[0], older, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 2)
+		older := locatePlan(ctx, t, c, "older", day, []string{w[0]}, []string{"claude:s1"})
+		locatePlan(ctx, t, c, "newer", later, []string{w[1]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[0], older, "")
 	})
 
 	t.Run("the linked worktree's plan when no plan names the session", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 1)
-		plan := locatePlan(t, c, "x", day, []string{w[0]}, []string{"claude:other"})
-		locate(t, c, "s1", w[0], plan, "")
-		locate(t, c, "", w[0], plan, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 1)
+		plan := locatePlan(ctx, t, c, "x", day, []string{w[0]}, []string{"claude:other"})
+		locate(ctx, t, c, "s1", w[0], plan, "")
+		locate(ctx, t, c, "", w[0], plan, "")
 	})
 
 	// Many plans name the main checkout, and none of them is the plan of a
 	// session they do not name.
 	t.Run("no plan for the main checkout when no plan names the session", func(t *testing.T) {
-		c := testConfig(t)
-		main, _ := checkouts(t, 0)
-		locatePlan(t, c, "older", day, []string{main}, []string{"claude:other"})
-		locatePlan(t, c, "newer", later, []string{main}, []string{"claude:another"})
-		none(t, c, "s1", main)
-		none(t, c, "", main)
+		ctx, c := testCtx(t), testConfig(t)
+		main, _ := checkouts(ctx, t, 0)
+		locatePlan(ctx, t, c, "older", day, []string{main}, []string{"claude:other"})
+		locatePlan(ctx, t, c, "newer", later, []string{main}, []string{"claude:another"})
+		none(ctx, t, c, "s1", main)
+		none(ctx, t, c, "", main)
 	})
 
 	// The session's older plan, such as an unplanned plan made for a
 	// commit in the main checkout, is not its plan for naming it too.
 	t.Run("the session's newest plan over its older plan of the main checkout", func(t *testing.T) {
-		c := testConfig(t)
-		main, w := checkouts(t, 1)
-		locatePlan(t, c, "older", day, []string{main}, []string{"claude:s1"})
-		newer := locatePlan(t, c, "newer", later, []string{w[0]}, []string{"claude:s1"})
-		locate(t, c, "s1", main, newer, "")
+		ctx, c := testCtx(t), testConfig(t)
+		main, w := checkouts(ctx, t, 1)
+		locatePlan(ctx, t, c, "older", day, []string{main}, []string{"claude:s1"})
+		newer := locatePlan(ctx, t, c, "newer", later, []string{w[0]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", main, newer, "")
 	})
 
 	t.Run("a part naming the worktree over its own file naming it", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 1)
-		plan := locatePlan(t, c, "x", day, []string{w[0]}, []string{"claude:s1"})
-		locatePart(t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[0], plan, "P1")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 1)
+		plan := locatePlan(ctx, t, c, "x", day, []string{w[0]}, []string{"claude:s1"})
+		locatePart(ctx, t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[0], plan, "P1")
 	})
 
 	t.Run("a part naming the worktree but no session", func(t *testing.T) {
-		c := testConfig(t)
-		main, w := checkouts(t, 1)
-		plan := locatePlan(t, c, "x", day, []string{main}, []string{"claude:s1"})
-		locatePart(t, c, plan, "P1", []string{w[0]}, nil)
-		locate(t, c, "s1", w[0], plan, "P1")
+		ctx, c := testCtx(t), testConfig(t)
+		main, w := checkouts(ctx, t, 1)
+		plan := locatePlan(ctx, t, c, "x", day, []string{main}, []string{"claude:s1"})
+		locatePart(ctx, t, c, plan, "P1", []string{w[0]}, nil)
+		locate(ctx, t, c, "s1", w[0], plan, "P1")
 	})
 
 	// After a /clear only the plan's own file names the new session.
 	t.Run("a part naming an earlier session", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 1)
-		plan := locatePlan(t, c, "x", day, nil, []string{"claude:s1", "claude:s2"})
-		locatePart(t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
-		locate(t, c, "s2", w[0], plan, "P1")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 1)
+		plan := locatePlan(ctx, t, c, "x", day, nil, []string{"claude:s1", "claude:s2"})
+		locatePart(ctx, t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s2", w[0], plan, "P1")
 	})
 
 	t.Run("the own file when no file names the worktree", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 2)
-		plan := locatePlan(t, c, "x", day, nil, []string{"claude:s1"})
-		locatePart(t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[1], plan, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 2)
+		plan := locatePlan(ctx, t, c, "x", day, nil, []string{"claude:s1"})
+		locatePart(ctx, t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[1], plan, "")
 	})
 
 	t.Run("the own file in the main checkout a part names", func(t *testing.T) {
-		c := testConfig(t)
-		main, _ := checkouts(t, 0)
-		plan := locatePlan(t, c, "x", day, nil, []string{"claude:s1"})
-		locatePart(t, c, plan, "P1", []string{main}, []string{"claude:s1"})
-		locate(t, c, "s1", main, plan, "")
+		ctx, c := testCtx(t), testConfig(t)
+		main, _ := checkouts(ctx, t, 0)
+		plan := locatePlan(ctx, t, c, "x", day, nil, []string{"claude:s1"})
+		locatePart(ctx, t, c, plan, "P1", []string{main}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", main, plan, "")
 	})
 
 	t.Run("the first part when only parts name the session", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 3)
-		plan := locatePlan(t, c, "x", day, nil, []string{"claude:lead"})
-		locatePart(t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
-		locatePart(t, c, plan, "P2", []string{w[1]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[2], plan, "P1")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 3)
+		plan := locatePlan(ctx, t, c, "x", day, nil, []string{"claude:lead"})
+		locatePart(ctx, t, c, plan, "P1", []string{w[0]}, []string{"claude:s1"})
+		locatePart(ctx, t, c, plan, "P2", []string{w[1]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[2], plan, "P1")
 	})
 
 	t.Run("the newest of equally named plans", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 1)
-		locatePlan(t, c, "older", day, []string{w[0]}, []string{"claude:s1"})
-		newer := locatePlan(t, c, "newer", later, []string{w[0]}, []string{"claude:s1"})
-		locate(t, c, "s1", w[0], newer, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 1)
+		locatePlan(ctx, t, c, "older", day, []string{w[0]}, []string{"claude:s1"})
+		newer := locatePlan(ctx, t, c, "newer", later, []string{w[0]}, []string{"claude:s1"})
+		locate(ctx, t, c, "s1", w[0], newer, "")
 	})
 
 	t.Run("one key", func(t *testing.T) {
-		c := testConfig(t)
-		_, w := checkouts(t, 2)
-		bySession := locatePlan(t, c, "a", day, []string{w[0]}, []string{"claude:s1"})
-		byWorktree := locatePlan(t, c, "b", later, []string{w[1]}, []string{"claude:other"})
-		locate(t, c, "s1", "", bySession, "")
-		locate(t, c, "", w[1], byWorktree, "")
+		ctx, c := testCtx(t), testConfig(t)
+		_, w := checkouts(ctx, t, 2)
+		bySession := locatePlan(ctx, t, c, "a", day, []string{w[0]}, []string{"claude:s1"})
+		byWorktree := locatePlan(ctx, t, c, "b", later, []string{w[1]}, []string{"claude:other"})
+		locate(ctx, t, c, "s1", "", bySession, "")
+		locate(ctx, t, c, "", w[1], byWorktree, "")
 	})
 
 	// Plans made the same day order by slug alone, so the one handed back
@@ -349,14 +370,14 @@ func TestLocate(t *testing.T) {
 	t.Run("the plan under way over one handed back the same day", func(t *testing.T) {
 		for _, handedBack := range []string{"zzz", "aaa"} {
 			t.Run(handedBack+" handed back", func(t *testing.T) {
-				c := testConfig(t)
+				ctx, c := testCtx(t), testConfig(t)
 				files := map[string]string{}
 				for _, slug := range []string{"aaa", "zzz"} {
 					status := "working"
 					if slug == handedBack {
 						status = "handed-back"
 					}
-					made, err := c.New(t.Context(), NewOptions{Title: "Add " + slug, Slug: slug, Sessions: []string{"claude:s1"},
+					made, err := c.New(ctx, NewOptions{Title: "Add " + slug, Slug: slug, Sessions: []string{"claude:s1"},
 						Status: status}, day)
 					if err != nil {
 						t.Fatal(err)
@@ -364,7 +385,7 @@ func TestLocate(t *testing.T) {
 					files[slug] = made.Plan
 				}
 				underWay := map[string]string{"zzz": "aaa", "aaa": "zzz"}[handedBack]
-				locate(t, c, "s1", "", files[underWay], "")
+				locate(ctx, t, c, "s1", "", files[underWay], "")
 			})
 		}
 	})
@@ -373,10 +394,10 @@ func TestLocate(t *testing.T) {
 	// under way; another session's later event in the other says nothing
 	// of this one.
 	t.Run("the plan of the session's latest event", func(t *testing.T) {
-		c := testConfig(t)
+		ctx, c := testCtx(t), testConfig(t)
 		files := map[string]Plan{}
 		for _, slug := range []string{"aaa", "zzz"} {
-			p, err := c.Open(locatePlan(t, c, slug, day, nil, []string{"claude:s1", "claude:s2"}))
+			p, err := c.Open(locatePlan(ctx, t, c, slug, day, nil, []string{"claude:s1", "claude:s2"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -391,9 +412,9 @@ func TestLocate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		locate(t, c, "s1", "", files["aaa"].File(), "")
-		locate(t, c, "claude:s1", "", files["aaa"].File(), "")
-		locate(t, c, "s2", "", files["zzz"].File(), "")
+		locate(ctx, t, c, "s1", "", files["aaa"].File(), "")
+		locate(ctx, t, c, "claude:s1", "", files["aaa"].File(), "")
+		locate(ctx, t, c, "s2", "", files["zzz"].File(), "")
 	})
 }
 

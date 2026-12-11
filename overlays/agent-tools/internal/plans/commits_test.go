@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
 
 func TestCommitAssociations(t *testing.T) {
@@ -13,7 +15,8 @@ func TestCommitAssociations(t *testing.T) {
 	t.Run("retry after a partial chained rewrite", func(t *testing.T) {
 		t.Parallel()
 		c := testConfig(t)
-		repo := commitRepo(t)
+		ctx := testCtx(t)
+		repo := commitRepo(ctx, t)
 		p := newPlan(t, c, "partial")
 		a, b, d, x, y := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
 		for _, e := range []Event{
@@ -25,7 +28,7 @@ func TestCommitAssociations(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := c.RecordRewrites(t.Context(), "session", repo, "o/r", map[string]string{b: d, x: y}, day); err != nil {
+		if err := c.RecordRewrites(ctx, "session", repo, "o/r", map[string]string{b: d, x: y}, day); err != nil {
 			t.Fatal(err)
 		}
 		got, err := c.ResolveCommit("o/r", x)
@@ -36,14 +39,15 @@ func TestCommitAssociations(t *testing.T) {
 	t.Run("rewrites go to the plan holding the commit", func(t *testing.T) {
 		t.Parallel()
 		c := testConfig(t)
-		repo := commitRepo(t)
+		ctx := testCtx(t)
+		repo := commitRepo(ctx, t)
 		p := newPlan(t, c, "holder")
 		a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 		if _, err := p.Record("", Event{Kind: "committed", Commit: "Original", Repository: "o/r", Revision: a}, day); err != nil {
 			t.Fatal(err)
 		}
 		before, _, _ := c.Plans()
-		if err := c.RecordRewrites(t.Context(), "", repo, "o/r", map[string]string{a: b}, day); err != nil {
+		if err := c.RecordRewrites(ctx, "", repo, "o/r", map[string]string{a: b}, day); err != nil {
 			t.Fatal(err)
 		}
 		after, _, _ := c.Plans()
@@ -95,7 +99,7 @@ func TestCommitAssociations(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "part-sessions")
 		// newPlan's SESSIONS is claude:abc; the part's own is codex:cdx.
-		locatePart(t, c, p.File(), "P1", nil, []string{"codex:cdx"})
+		locatePart(testCtx(t), t, c, p.File(), "P1", nil, []string{"codex:cdx"})
 		a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 		for _, e := range []Event{
 			{Kind: "committed", Commit: "Parent's", Repository: "o/r", Revision: a, Session: "abc"},
@@ -169,7 +173,8 @@ func TestCommitAssociations(t *testing.T) {
 		// unmoved commit's plan first once.
 		for _, slugs := range [][2]string{{"aaa-unmoved", "zzz-moved"}, {"zzz-unmoved", "aaa-moved"}} {
 			c := testConfig(t)
-			repo := commitRepo(t)
+			ctx := testCtx(t)
+			repo := commitRepo(ctx, t)
 			unmoved, moved := newPlan(t, c, slugs[0]), newPlan(t, c, slugs[1])
 			if _, err := unmoved.Record("", Event{Kind: "committed", Commit: "Kept", Repository: "o/r", Revision: a}, day); err != nil {
 				t.Fatal(err)
@@ -177,7 +182,7 @@ func TestCommitAssociations(t *testing.T) {
 			if _, err := moved.Record("", Event{Kind: "committed", Commit: "Signed", Repository: "o/r", Revision: b}, day); err != nil {
 				t.Fatal(err)
 			}
-			if err := c.RecordRewrites(t.Context(), "", repo, "o/r", map[string]string{a: a, b: d}, day); err != nil {
+			if err := c.RecordRewrites(ctx, "", repo, "o/r", map[string]string{a: a, b: d}, day); err != nil {
 				t.Fatal(err)
 			}
 			events, _ := moved.Events()
@@ -189,7 +194,8 @@ func TestCommitAssociations(t *testing.T) {
 	t.Run("host owned idempotent rewrites", func(t *testing.T) {
 		t.Parallel()
 		c := testConfig(t)
-		repo := commitRepo(t)
+		ctx := testCtx(t)
+		repo := commitRepo(ctx, t)
 		remote := c
 		remote.Host = "away"
 		p := newPlan(t, remote, "mirrored")
@@ -199,7 +205,7 @@ func TestCommitAssociations(t *testing.T) {
 		}
 		before, _ := p.Events()
 		for range 2 {
-			if err := c.RecordRewrites(t.Context(), "session", repo, "o/r", map[string]string{a: b}, day); err != nil {
+			if err := c.RecordRewrites(ctx, "session", repo, "o/r", map[string]string{a: b}, day); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -334,44 +340,45 @@ func TestCommitIdentityLabel(t *testing.T) {
 	// ownerName is the pattern an agent-plan that needs a label holds
 	// REPOSITORY to, refusing the whole log read where one fails it.
 	ownerName := regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	// Each repository is run in at dir, with its git common dir at
+	// common, both under a directory of the test's own, and git's reply to
+	// `git remote get-url origin` there is origin, or no such remote.
 	for _, test := range []struct {
-		name, dir, origin, want string
-		linked, bare            bool
+		name, dir, common, origin, want string
 	}{
-		{name: "a GitHub origin", dir: "r", origin: "git@github.com:o/r.git", want: "o/r"},
-		{name: "no remote", dir: "nix-config", want: "local/nix-config"},
-		{name: "an origin off GitHub", dir: "r", origin: "https://git.sr.ht/~o/r", want: "local/r"},
-		{name: "a directory name no owner/name holds", dir: "my repo+é", want: "local/my-repo--"},
+		{name: "a GitHub origin", dir: "r", common: "r/.git", origin: "git@github.com:o/r.git", want: "o/r"},
+		{name: "no remote", dir: "nix-config", common: "nix-config/.git", want: "local/nix-config"},
+		{name: "an origin off GitHub", dir: "r", common: "r/.git", origin: "https://git.sr.ht/~o/r", want: "local/r"},
+		{name: "a directory name no owner/name holds", dir: "my repo+é", common: "my repo+é/.git", want: "local/my-repo--"},
 		// Every worktree of a repository gives its commits one label, the
 		// main checkout's, as an agent-plan that keys rewrites by label
 		// needs.
-		{name: "a linked worktree", dir: "nix-config", want: "local/nix-config", linked: true},
+		{name: "a linked worktree", dir: "linked", common: "nix-config/.git", want: "local/nix-config"},
+		{name: "a linked worktree of a GitHub checkout", dir: "linked", common: "r/.git", origin: "git@github.com:o/r.git", want: "o/r"},
 		// A bare repository has no checkout: its own directory names it.
-		{name: "a bare repository", dir: "work", want: "local/store.git", bare: true},
+		{name: "a bare repository", dir: "store.git", common: "store.git", origin: "/srv/work", want: "local/store.git"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			repo := filepath.Join(t.TempDir(), test.dir)
-			if err := os.Mkdir(repo, 0o700); err != nil {
+			ctx := testCtx(t)
+			root := t.TempDir()
+			repo := filepath.Join(root, test.dir)
+			if err := os.MkdirAll(repo, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			gitIn(t, repo, "init", "-q", "-b", "main")
-			if test.origin != "" {
-				gitIn(t, repo, "remote", "add", "origin", test.origin)
+			origin := gittest.Reply{Args: []string{"remote", "get-url", "origin"}, Stdout: test.origin + "\n"}
+			if test.origin == "" {
+				origin = gittest.Reply{Args: origin.Args, Stderr: "error: No such remote 'origin'\n", Code: 2}
 			}
-			gitIn(t, repo, "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false",
-				"commit", "-q", "--allow-empty", "-m", "One")
-			if test.linked {
-				linked := filepath.Join(filepath.Dir(repo), "linked")
-				gitIn(t, repo, "worktree", "add", "-q", "-b", "linked", linked)
-				repo = linked
-			}
-			if test.bare {
-				bare := filepath.Join(filepath.Dir(repo), "store.git")
-				gitIn(t, repo, "clone", "-q", "--bare", repo, bare)
-				repo = bare
-			}
-			identity, err := CommitIdentity(t.Context(), repo, "HEAD")
+			// The commit `git commit --allow-empty -m One` makes by T <t@e>
+			// at 2026-12-10T12:00:00Z.
+			answerIn(ctx, t, repo, origin,
+				gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
+					Stdout: filepath.Join(root, test.common) + "\n"},
+				gittest.Reply{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"},
+					Stdout: "9f9d0a0e281b956f5c2d33f59fe35535ba145e3d\n"},
+				gittest.Reply{Args: []string{"show", "-s", "--format=%s", "9f9d0a0e281b956f5c2d33f59fe35535ba145e3d"}, Stdout: "One\n"})
+			identity, err := CommitIdentity(ctx, repo, "HEAD")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,7 +389,7 @@ func TestCommitIdentityLabel(t *testing.T) {
 				t.Fatal(err)
 			}
 			rewritten := strings.Repeat("b", 40)
-			if err := c.RecordRewrites(t.Context(), "", repo, identity.Repository, map[string]string{identity.Revision: rewritten}, day); err != nil {
+			if err := c.RecordRewrites(ctx, "", repo, identity.Repository, map[string]string{identity.Revision: rewritten}, day); err != nil {
 				t.Fatal(err)
 			}
 			events, err := p.Events()

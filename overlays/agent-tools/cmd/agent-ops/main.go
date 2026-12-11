@@ -76,9 +76,9 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "mcp":
 		return mcpMain(ctx, args, stdin, stdout, stderr)
 	case "guard":
-		return guard.Main(args, stdin, stdout, stderr)
+		return guard.Main(ctx, args, stdin, stdout, stderr)
 	case "git-stage-child":
-		return gitStageChild(args, stdout, stderr)
+		return gitStageChild(ctx, args, stdout, stderr)
 	case "git-stage-probe":
 		return gitStageProbe(args, stdout, stderr)
 	case "mcp-status":

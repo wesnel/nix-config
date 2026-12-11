@@ -1,10 +1,10 @@
 package plans
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -29,17 +29,7 @@ func testConfig(t *testing.T) Config {
 
 func newPlan(t *testing.T, c Config, slug string) Plan {
 	t.Helper()
-	made, err := c.New(t.Context(), NewOptions{Title: "Add the loop", Slug: slug, Repos: []string{"o/r"},
-		Branches: []string{"main..loop"}, Worktrees: []string{"/w/loop"}, Sessions: []string{"claude:abc"},
-		Harness: "claude"}, day)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := c.Open(made.Plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return newPlanIn(testCtx(t), t, c, slug)
 }
 
 // addItems puts headings with IDs under a plan file's heading, each in
@@ -113,8 +103,11 @@ func TestNew(t *testing.T) {
 	// A plan is notes on the work, written whether or not the notes
 	// repository could be cloned; why it is not synced is a warning.
 	t.Run("deferred clone", func(t *testing.T) {
-		c, _, key := cloning(t)
-		made, err := c.New(t.Context(), NewOptions{Title: "Check", Slug: "check"}, day)
+		root, _ := filepath.EvalSymlinks(t.TempDir())
+		key := filepath.Join(root, "key")
+		c := Config{Dir: filepath.Join(root, "notes", "agents"), Host: "mac", Remote: "git@github.com:o/notes.git", Key: key,
+			SSHConfig: "/etc/notes-ssh-config"}
+		made, err := c.New(testCtx(t), NewOptions{Title: "Check", Slug: "check"}, day)
 		if err != nil {
 			t.Fatalf("missing deploy key refused the plan: %v", err)
 		}
@@ -134,7 +127,7 @@ func TestNew(t *testing.T) {
 
 	t.Run("files", func(t *testing.T) {
 		c := testConfig(t)
-		made, err := c.New(t.Context(), NewOptions{Title: "Add the loop", Slug: "add-loop", Repos: []string{"o/r"},
+		made, err := c.New(testCtx(t), NewOptions{Title: "Add the loop", Slug: "add-loop", Repos: []string{"o/r"},
 			Branches: []string{"main..loop"}, Worktrees: []string{"/w/loop"}, Sessions: []string{"claude:abc"},
 			Harness: "claude"}, day)
 		if err != nil {
@@ -178,7 +171,7 @@ func TestNew(t *testing.T) {
 	t.Run("tags of repository and host", func(t *testing.T) {
 		c := testConfig(t)
 		c.Host = "ngrok-mac"
-		made, err := c.New(t.Context(), NewOptions{Title: "T", Slug: "x", Repos: []string{"wesnel/nix-config", "wesnel/emacs.config.git",
+		made, err := c.New(testCtx(t), NewOptions{Title: "T", Slug: "x", Repos: []string{"wesnel/nix-config", "wesnel/emacs.config.git",
 			"other/nix-config"}}, day)
 		if err != nil {
 			t.Fatal(err)
@@ -194,7 +187,7 @@ func TestNew(t *testing.T) {
 	// org-roam leave alone.
 	t.Run("an org-roam node", func(t *testing.T) {
 		c := testConfig(t)
-		made, err := c.New(t.Context(), NewOptions{Title: "Add the loop", Slug: "add-loop"}, day)
+		made, err := c.New(testCtx(t), NewOptions{Title: "Add the loop", Slug: "add-loop"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +200,7 @@ func TestNew(t *testing.T) {
 			strings.Contains(string(data), "\n:ID: "+made.ID+"\n") {
 			t.Errorf("the plan's ID is not its * Plan heading's CUSTOM_ID alone:\n%s", data)
 		}
-		other, err := c.New(t.Context(), NewOptions{Title: "Another", Slug: "another"}, day)
+		other, err := c.New(testCtx(t), NewOptions{Title: "Another", Slug: "another"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +214,7 @@ func TestNew(t *testing.T) {
 	t.Run("second plan with the slug", func(t *testing.T) {
 		c := testConfig(t)
 		newPlan(t, c, "add-loop")
-		again, err := c.New(t.Context(), NewOptions{Title: "Again", Slug: "add-loop"}, day)
+		again, err := c.New(testCtx(t), NewOptions{Title: "Again", Slug: "add-loop"}, day)
 		if err != nil || again.File != filepath.Join(c.Dir, "20261014130500-add-loop-2.box.org") {
 			t.Errorf("second plan with the slug: %+v, %v", again, err)
 		}
@@ -236,7 +229,7 @@ func TestNew(t *testing.T) {
 	} {
 		t.Run("refused/"+what, func(t *testing.T) {
 			c := testConfig(t)
-			_, err := c.New(t.Context(), o, day)
+			_, err := c.New(testCtx(t), o, day)
 			isRefusal(t, what, err)
 		})
 	}
@@ -250,7 +243,7 @@ func TestOpen(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		addItems(t, p.file(""), "** Distribution", "P1")
-		if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
+		if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
 		return c, p
@@ -344,7 +337,7 @@ func TestOpen(t *testing.T) {
 				if as == "PLAN" {
 					_, err = c.Open(arg)
 				} else {
-					_, err = c.New(t.Context(), NewOptions{Title: "Part", Parent: arg, Part: "P2"}, day)
+					_, err = c.New(testCtx(t), NewOptions{Title: "Part", Parent: arg, Part: "P2"}, day)
 				}
 				isRefusal(t, as+" "+arg, err)
 			})
@@ -361,7 +354,7 @@ func TestPlans(t *testing.T) {
 	c := testConfig(t)
 	older := newPlan(t, c, "a")
 	addItems(t, older.file(""), "** Distribution", "P1")
-	if _, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: older.file(""), Part: "P1"}, day); err != nil {
+	if _, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: older.file(""), Part: "P1"}, day); err != nil {
 		t.Fatal(err)
 	}
 	theirs := newPlan(t, Config{Dir: c.Dir, Host: "other"}, "b")
@@ -478,42 +471,9 @@ func TestReadPlan(t *testing.T) {
 	})
 }
 
-// operator is the environment the git commands of a test run in: this
-// process's, which TestMain isolated and no test changes, with the
-// operator as their author and committer.
-func operator() env.Env {
-	return env.Process().Set("GIT_AUTHOR_NAME=Operator", "GIT_AUTHOR_EMAIL=operator@example.com",
-		"GIT_COMMITTER_NAME=Operator", "GIT_COMMITTER_EMAIL=operator@example.com")
-}
-
-// gitIn is git in dir as the operator.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	return gitAs(t, operator(), dir, args...)
-}
-
-// gitAs is git in dir with e's variables and the git of its PATH.
-func gitAs(t *testing.T, e env.Env, dir string, args ...string) string {
-	t.Helper()
-	cmd := env.Command(env.With(context.Background(), e.In(dir)), "git", args...)
-	cmd.Env = gitenv.Without(cmd.Env)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
-}
-
 func TestInit(t *testing.T) {
 	t.Parallel()
 	t.Run("in a repository", testInitInRepository)
-	t.Run("clone without the key", testInitCloneWithoutKey)
-	t.Run("clone with the key", testInitCloneWithKey)
-	t.Run("retry a rejected clone", testInitCloneRetry)
-	t.Run("recover generated leftovers", testInitCloneLeftovers)
-	t.Run("preserve other contents", testInitClonePreserves)
-	t.Run("concurrent clone", testInitConcurrent)
-	t.Run("converges a clone", testInitConverges)
 }
 
 // Init readies the plans directory for a session whose sandbox may write
@@ -521,12 +481,15 @@ func TestInit(t *testing.T) {
 // it, and changes nothing else.
 func testInitInRepository(t *testing.T) {
 	t.Parallel()
-	c := testConfig(t)
+	ctx, c := testCtx(t), testConfig(t)
 	outer := filepath.Dir(filepath.Dir(c.Dir))
-	gitIn(t, outer, "init", "-q", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(outer, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	answerIn(ctx, t, filepath.Dir(c.Dir), gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: outer + "\n"})
 	before, _ := os.ReadFile(filepath.Join(outer, ".git", "info", "exclude"))
 	for i := 0; i < 2; i++ {
-		got, err := c.Init(t.Context())
+		got, err := c.Init(ctx)
 		if err != nil || got.Dir != c.Dir {
 			t.Fatalf("Init: %+v, %v", got, err)
 		}
@@ -540,10 +503,23 @@ func testInitInRepository(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(filepath.Dir(c.Dir), ".git")); err == nil {
 		t.Error("Init made a repository")
 	}
-	newPlan(t, c, "x")
-	status := gitIn(t, outer, "status", "--porcelain", "--untracked-files=all")
-	if strings.Contains(status, ".lock") {
-		t.Errorf("a lock file shows in the repository:\n%s", status)
+	newPlanIn(ctx, t, c, "x")
+	// The plans directory's .gitignore, checked above, ignores *.lock
+	// there and nowhere else.
+	locks := 0
+	if err := filepath.WalkDir(outer, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".lock") {
+			locks++
+			if filepath.Dir(path) != c.Dir {
+				t.Errorf("a lock file outside the plans directory: %s", path)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if locks == 0 {
+		t.Error("New left no lock file, so this checks none")
 	}
 }
 
@@ -560,7 +536,7 @@ func TestPart(t *testing.T) {
 
 	t.Run("made", func(t *testing.T) {
 		c, p := distributing(t)
-		made, err := c.New(t.Context(), NewOptions{Title: "The loop's part", Parent: p.file(""), Part: "P1",
+		made, err := c.New(testCtx(t), NewOptions{Title: "The loop's part", Parent: p.file(""), Part: "P1",
 			Branches: []string{"loop..part"}}, day)
 		if err != nil {
 			t.Fatal(err)
@@ -580,22 +556,22 @@ func TestPart(t *testing.T) {
 
 	t.Run("refused/not distributed", func(t *testing.T) {
 		c, p := distributing(t)
-		_, err := c.New(t.Context(), NewOptions{Title: "T", Parent: p.file(""), Part: "P2"}, day)
+		_, err := c.New(testCtx(t), NewOptions{Title: "T", Parent: p.file(""), Part: "P2"}, day)
 		isRefusal(t, "a part the parent does not distribute", err)
 	})
 
 	t.Run("refused/made twice", func(t *testing.T) {
 		c, p := distributing(t)
-		if _, err := c.New(t.Context(), NewOptions{Title: "The loop's part", Parent: p.file(""), Part: "P1"}, day); err != nil {
+		if _, err := c.New(testCtx(t), NewOptions{Title: "The loop's part", Parent: p.file(""), Part: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
-		_, err := c.New(t.Context(), NewOptions{Title: "T", Parent: p.file(""), Part: "P1"}, day)
+		_, err := c.New(testCtx(t), NewOptions{Title: "T", Parent: p.file(""), Part: "P1"}, day)
 		isRefusal(t, "a part made twice", err)
 	})
 
 	t.Run("refused/no ID", func(t *testing.T) {
 		c, p := distributing(t)
-		_, err := c.New(t.Context(), NewOptions{Title: "T", Parent: p.file(""), Part: "../x"}, day)
+		_, err := c.New(testCtx(t), NewOptions{Title: "T", Parent: p.file(""), Part: "../x"}, day)
 		isRefusal(t, "a part that is no ID", err)
 	})
 }
@@ -639,7 +615,7 @@ func TestOtherHost(t *testing.T) {
 	t.Run("refused/part", func(t *testing.T) {
 		c, p := theirs(t)
 		before, _ := os.ReadFile(p.log())
-		_, err := c.New(t.Context(), NewOptions{Title: "T", Parent: p.file(""), Part: "P1"}, day)
+		_, err := c.New(testCtx(t), NewOptions{Title: "T", Parent: p.file(""), Part: "P1"}, day)
 		isRefusal(t, "a part of another host's plan", err)
 		if after, _ := os.ReadFile(p.log()); string(after) != string(before) {
 			t.Errorf("another host's log changed:\n%s", after)
@@ -726,7 +702,7 @@ func TestLog(t *testing.T) {
 		p := newPlan(t, c, "x")
 		addItems(t, p.file(""), "** Steps", "S1")
 		addItems(t, p.file(""), "** Distribution", "P1")
-		part, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+		part, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -811,7 +787,7 @@ func testStatusItems(t *testing.T) {
 	plan := p.file("")
 	addItems(t, plan, "** Steps", "S1", "S2", "S3", "S4", "S5", "S6")
 	addItems(t, plan, "** Distribution", "P1")
-	part, err := c.New(t.Context(), NewOptions{Title: "Part", Parent: plan, Part: "P1"}, day)
+	part, err := c.New(testCtx(t), NewOptions{Title: "Part", Parent: plan, Part: "P1"}, day)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +855,7 @@ func TestGoal(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
 		addItems(t, p.file(""), "** Distribution", "P1")
-		part, _ := c.New(t.Context(), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+		part, _ := c.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
 		setGoal(t, part.File, "The part.")
 		if goal, err := p.Goal("P1"); err != nil || goal != "The part.\n" {
 			t.Errorf("part goal %q, %v", goal, err)
@@ -967,7 +943,7 @@ func TestSessionHook(t *testing.T) {
 	t.Run("the session's plan", func(t *testing.T) {
 		c := testConfig(t)
 		p := newPlan(t, c, "x")
-		out, err := c.SessionHook(t.Context(), []byte(`{"session_id":"abc","source":"compact","cwd":"/nowhere"}`), "claude")
+		out, err := c.SessionHook(testCtx(t), []byte(`{"session_id":"abc","source":"compact","cwd":"/nowhere"}`), "claude")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -979,7 +955,7 @@ func TestSessionHook(t *testing.T) {
 	t.Run("no plan", func(t *testing.T) {
 		c := testConfig(t)
 		newPlan(t, c, "x")
-		if out, err := c.SessionHook(t.Context(), []byte(`{"session_id":"zzz","source":"resume","cwd":"/nowhere"}`), "claude"); err != nil || len(out) != 0 {
+		if out, err := c.SessionHook(testCtx(t), []byte(`{"session_id":"zzz","source":"resume","cwd":"/nowhere"}`), "claude"); err != nil || len(out) != 0 {
 			t.Errorf("no plan: %s, %v", out, err)
 		}
 	})

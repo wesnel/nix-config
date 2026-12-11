@@ -3,27 +3,50 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
-// TestMain runs the test binary as the fake trash where a test starts it
-// through a link named trash.
+// TestMain runs the test binary as the fake trash, the stand-in realpath,
+// or the probe, where a test starts it through a link of that name.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "trash" {
+	switch filepath.Base(os.Args[0]) {
+	case "trash":
 		os.Exit(fakeTrash(os.Args[1:]))
+	case "realpath":
+		os.Exit(fakeRealpath(os.Args[1:]))
+	case "probe":
+		os.Exit(probe(os.Args[1:]))
 	}
 	gitenv.Isolate()
 	os.Exit(m.Run())
+}
+
+// probe stands in for the program execGit runs, which is git outside a
+// test: it prints on stdout where it ran, its PROBE_VAR, whether it has an
+// HTTP_PROXY, and its arguments, and a line on stderr.
+func probe(args []string) int {
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "probe:", err)
+		return 1
+	}
+	_, proxy := os.LookupEnv("HTTP_PROXY")
+	fmt.Printf("dir=%s\nPROBE_VAR=%s\nHTTP_PROXY set=%t\nargs=%q\n", wd, os.Getenv("PROBE_VAR"), proxy, args)
+	fmt.Fprintln(os.Stderr, "probe: a line on stderr")
+	return 0
 }
 
 // fakeTrash stands in for trash, since the real one moves to the
@@ -40,184 +63,358 @@ func fakeTrash(args []string) int {
 	return status
 }
 
-// fixture is a repository with task worktrees, a scratch base, and the
-// plans that name the worktrees, which trash-scratch runs against with the
-// fake trash.
-type fixture struct {
-	root, session, dest string
-	s                   settings
+// fakeRealpath stands in for GNU realpath -m -z, whose resolution of links
+// is coreutils' own: it prints each path as the JSON object in the file
+// $REALPATH_TEST_TABLE maps it, a relative one joined to the directory it
+// runs in without cleaning, and fails for any other path or options.
+func fakeRealpath(args []string) int {
+	var table map[string]string
+	data, err := os.ReadFile(os.Getenv("REALPATH_TEST_TABLE"))
+	if err == nil {
+		err = json.Unmarshal(data, &table)
+	}
+	wd, wdErr := os.Getwd()
+	if err = errors.Join(err, wdErr); err != nil {
+		fmt.Fprintln(os.Stderr, "realpath:", err)
+		return 1
+	}
+	if len(args) < 3 || !slices.Equal(args[:3], []string{"-m", "-z", "--"}) {
+		fmt.Fprintf(os.Stderr, "realpath: %q is not -m -z -- PATH...\n", args)
+		return 1
+	}
+	var out strings.Builder
+	for _, arg := range args[3:] {
+		key := arg
+		if !filepath.IsAbs(arg) {
+			key = wd + "/" + arg
+		}
+		resolved, ok := table[key]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "realpath: %s: not in the test's table\n", key)
+			return 1
+		}
+		out.WriteString(resolved + "\x00")
+	}
+	os.Stdout.WriteString(out.String())
+	return 0
+}
+
+// pinnedGit is the git a build compiles in, which a test never runs.
+const pinnedGit = "/nix/store/4k2qf8n1v0zs6c7hbx9mjd3wylp5ar0i-git-2.56.0/bin/git"
+
+// worktree is one that the world's git knows: its root, its git directory
+// and common directory as rev-parse --path-format=absolute prints them,
+// and the paths its index lists.
+type worktree struct {
+	root, gitDir, common string
+	tracked              []string
+}
+
+// world is a repository's files, with task worktrees, a scratch base and
+// the plans that name the worktrees, which trash-scratch checks paths
+// against, answering its git from trees.
+type world struct {
+	root, session string
+	trees         []worktree
 	// ctx's Env runs in the repository, as session this-session, with the
 	// plans' config.
 	ctx context.Context
 }
 
-func setup(t *testing.T) *fixture {
+func newWorld(t *testing.T) *world {
 	t.Helper()
-	root := t.TempDir()
-	root, err := filepath.EvalSymlinks(root)
+	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := &world{root: root, session: filepath.Join(root, "scratch", "project", "this-session")}
+	p, repo := w.p, w.p("repo")
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	trash := filepath.Join(root, "bin", "trash")
-	f := &fixture{
-		root: root,
-		// The session's scratch is its own directory under the scratch base,
-		// named by its ID; another session's sits beside it.
-		session: filepath.Join(root, "scratch", "project", "this-session"),
-		dest:    filepath.Join(root, "trashed"),
-		s: settings{
-			Trash: trash, Git: git, Realpath: gnuRealpath(t),
-			// The next three are links to paths that do not exist: one
-			// outside the worktree to a path in it, one in an untracked
-			// directory to a path outside, and one to alias/../missing, alias
-			// a link. The rest, written out since filepath.Join would clean
-			// a .. after a link away, reach their paths past links as
-			// realpath -m does: a link's .., a chain of 45 links, a path
-			// relative to the working directory, and a cycle of links.
-			Protected: []string{
-				filepath.Join(root, "repo", "protected"),
-				filepath.Join(root, "links", "protected"),
-				filepath.Join(root, "repo", "link-holder", "protected"),
-				filepath.Join(root, "repo", "dot-dot-link"),
-				root + "/repo/parent-link/../dot-dot-holder/protected",
-				filepath.Join(root, "chain", "45", "protected"),
-				"relative-link/../relative-protected",
-				filepath.Join(root, "repo", "cycle", "a", "protected"),
-			},
-			ScratchBase:     filepath.Join(root, "scratch"),
-			CaseInsensitive: runtime.GOOS == "darwin",
-		},
+	for _, link := range [][2]string{
+		{executable, p("bin/trash")},
+		{executable, p("bin/realpath")},
+	} {
+		symlink(t, link[0], link[1])
 	}
-	for _, dir := range []string{"home", "trashed", "repo", "outside", "bin", "plans", "links", "chain", "scratch/project/other-session"} {
-		mkdir(t, filepath.Join(root, dir))
+
+	// The repository, a worktree nested in it, a directory holding one, and
+	// one in a directory a test locks.
+	w.trees = append(w.trees,
+		worktree{root: repo, gitDir: p("repo/.git"), common: p("repo/.git"), tracked: []string{"tracked-dir/keep"}},
+		worktree{root: p("repo/inner"), gitDir: p("repo/inner/.git"), common: p("repo/inner/.git"), tracked: []string{"kept"}},
+		worktree{root: p("repo/holder/inner"), gitDir: p("repo/holder/inner/.git"), common: p("repo/holder/inner/.git"), tracked: []string{"kept"}},
+		worktree{root: p("repo/locked-holder/locked/inner"), gitDir: p("repo/locked-holder/locked/inner/.git"), common: p("repo/locked-holder/locked/inner/.git")},
+	)
+	for _, dir := range []string{"repo/.git/worktrees", "repo/holder/inner/.git", "repo/locked-holder/locked/inner/.git", "repo/link-holder", "repo/dot-dot-parent/subdir", "repo/relative-parent/subdir", "links", "fresh-repo/.git/worktrees", "trashed", "home"} {
+		mkdir(t, p(dir))
 	}
-	for _, dir := range []string{"link-holder", "notes/subdir", "dot-dot-parent/subdir", "dot-dot-parent/dot-dot-holder", "chained", "relative-parent/subdir", "cycle"} {
-		mkdir(t, filepath.Join(root, "repo", dir))
+	for path, text := range map[string]string{
+		"repo/tracked-dir/keep":                       "keep",
+		"repo/untracked":                              "scratch",
+		"repo/inner/.git/config":                      "[core]\n",
+		"repo/inner/kept":                             "kept",
+		"repo/inner/loose":                            "loose",
+		"repo/holder/inner/kept":                      "kept",
+		"repo/.claude/settings.local.json":            "{}",
+		"repo/protected/log.lock":                     "lock",
+		"repo/link-target/file":                       "untracked",
+		"repo/loose-dir/file":                         "loose",
+		"repo/lone":                                   "lone",
+		"repo/main-work":                              "main",
+		"repo/broken-config":                          "broken",
+		"outside/file":                                "outside",
+		"scratch/project/other-session/file":          "other",
+		"scratch/.hidden/hidden-session/file":         "hidden",
+		"scratch/project/this-session/temporary":      "temporary",
+		"scratch/project/this-session/tasks/output":   "task",
+		"scratch/project/this-session/broken-scratch": "broken",
+		"config/agent-tools/config.json":              fmt.Sprintf(`{"plans":{"dir":%q,"host":"testhost"}}`, p("plans")),
+		"broken-config/agent-tools/config.json":       "{",
+		"broken.json":                                 "{",
+	} {
+		write(t, p(path), text)
 	}
-	links := [][2]string{
-		{filepath.Join(root, "repo", "link-target", "missing"), filepath.Join(root, "links", "protected")},
-		{filepath.Join(root, "outside", "missing"), filepath.Join(root, "repo", "link-holder", "protected")},
-		{filepath.Join("notes", "subdir"), filepath.Join(root, "repo", "alias")},
-		// Written out: filepath.Join would clean alias/.. away.
-		{"alias/../missing", filepath.Join(root, "repo", "dot-dot-link")},
-		// parent-link/.. is dot-dot-parent, which holds the protected link.
-		{filepath.Join(root, "repo", "dot-dot-parent", "subdir"), filepath.Join(root, "repo", "parent-link")},
-		{filepath.Join(root, "outside", "dot-dot-missing"), filepath.Join(root, "repo", "dot-dot-parent", "dot-dot-holder", "protected")},
-		{filepath.Join(root, "repo", "chained"), filepath.Join(root, "chain", "1")},
-		{filepath.Join(root, "repo", "relative-parent", "subdir"), filepath.Join(root, "repo", "relative-link")},
-		{"b", filepath.Join(root, "repo", "cycle", "a")},
-		{"a", filepath.Join(root, "repo", "cycle", "b")},
+	for _, link := range [][2]string{
+		{".git", p("repo/metadata-alias")},
+		{p("outside/file"), p("repo/escape")},
+		// Links the protected paths are reached through or name.
+		{p("repo/link-target/missing"), p("links/protected")},
+		{p("outside/missing"), p("repo/link-holder/protected")},
+		{p("repo/dot-dot-parent/subdir"), p("repo/parent-link")},
+		{p("outside/dot-dot-missing"), p("repo/dot-dot-parent/dot-dot-holder/protected")},
+		{p("repo/relative-parent/subdir"), p("repo/relative-link")},
+	} {
+		symlink(t, link[0], link[1])
 	}
-	// More links than the 40 that some resolvers stop at; GNU realpath
-	// follows them all.
-	for i := 2; i <= 45; i++ {
-		links = append(links, [2]string{fmt.Sprint(i - 1), filepath.Join(root, "chain", fmt.Sprint(i))})
+
+	// Task worktrees of the repository outside the working directory, as
+	// Claude Code's are: one this session's plan names, one only another
+	// session's plan names, one only another host's plan names, and two
+	// this session's plan gives owners: another agent, and main, the
+	// session's own. And a worktree of another repository with nothing
+	// tracked, whose root only the root's own check refuses.
+	for _, tree := range []string{"task", "other-task", "host-task", "agent-task", "main-task"} {
+		w.linked(t, tree, "repo", "tracked-dir/keep")
 	}
-	for _, link := range links {
-		if err := os.Symlink(link[0], link[1]); err != nil {
-			t.Fatal(err)
-		}
+	w.linked(t, "fresh", "fresh-repo")
+	for path, text := range map[string]string{
+		"task/review": "review", "task/overridden": "overridden", "fresh/file": "fresh",
+		"other-task/review": "other", "host-task/review": "host", "agent-task/review": "agent",
+		"main-task/owned": "main-task",
+	} {
+		write(t, p(path), text)
 	}
-	mkdir(t, filepath.Join(f.session, "tasks"))
-	if err := os.Symlink(executable, trash); err != nil {
-		t.Fatal(err)
-	}
-	repo := filepath.Join(root, "repo")
-	runIn(t, repo, "git", "init", "-q")
-	write(t, filepath.Join(repo, "tracked-dir", "keep"), "keep")
-	runIn(t, repo, "git", "add", "tracked-dir/keep")
-	commit(t, repo, "fixture")
-	// Task worktrees of the same repository outside the working directory,
-	// as Claude Code's are: one this session's plan names, one only another
-	// session's plan names, one only another host's plan names, two this
-	// session's plan gives owners: another agent, and main, the session's
-	// own; and those this session's plan names whose owner or session other
-	// plans decide.
-	for _, tree := range []string{"task", "other-task", "host-task", "agent-task", "main-task", "cross-task", "masked-task", "unmasked-task", "later-task", "nolog-task", "taken-task"} {
-		runIn(t, repo, "git", "worktree", "add", "-q", "--detach", filepath.Join(root, tree))
-	}
-	// And a worktree with nothing tracked, whose root only the root's own
-	// check refuses.
-	fresh := filepath.Join(root, "fresh-repo")
-	runIn(t, root, "git", "init", "-q", fresh)
-	commit(t, fresh, "empty", "--allow-empty")
-	runIn(t, fresh, "git", "worktree", "add", "-q", "--detach", filepath.Join(root, "fresh"))
 
 	// This session's plan names the main checkout too, as plans of
-	// unplanned work do; its part names the worktree OWNERS gives another
-	// agent, as a sub-agent's part does.
-	p := func(name string) string { return filepath.Join(root, name) }
-	f.plan(t, "20261106000000-this.testhost.org",
-		strings.Join([]string{p("missing"), p("repo"), p("task"), p("fresh"), p("agent-task"), p("main-task"), p("cross-task"), p("masked-task"), p("unmasked-task"), p("later-task"), p("taken-task")}, " "),
+	// unplanned work do, and a worktree that is gone.
+	w.plan(t, "20261106000000-this.testhost.org",
+		strings.Join([]string{p("missing"), repo, p("task"), p("fresh"), p("agent-task"), p("main-task")}, " "),
 		"codex:other claude:this-session",
-		p("agent-task")+"=agent-1 "+p("main-task")+"=main "+p("masked-task")+"=main "+p("unmasked-task")+"=agent-1 "+p("later-task")+"=main")
-	f.plan(t, "20261106000000-this.testhost.P1.org", p("agent-task"), "claude:this-session", "")
-	f.plan(t, "20261106000001-other.testhost.org", p("other-task"), "claude:other-session", "")
-	f.plan(t, "20261106000002-this.otherhost.org", p("host-task"), "claude:this-session", "")
-	// Owners other plans give: the newest plan's owner of a worktree wins,
-	// an old-form YYYY-MM-DD name read as YYYYMMDD; a plan without its log
-	// names nothing. A newer plan naming a worktree, in OWNERS too, names
-	// this session, or the worktree is its other session's.
-	f.plan(t, "2026-11-05-cross.testhost.org", "", "claude:other-session", p("cross-task")+"=agent-1")
-	f.plan(t, "20261106000003-newer.testhost.org", "", "claude:this-session", p("masked-task")+"=agent-1 "+p("unmasked-task")+"=main")
-	f.plan(t, "2026-11-07-later.testhost.org", "", "claude:this-session", p("later-task")+"=agent-1")
-	f.plan(t, "20261106000004-nolog.testhost.org", p("nolog-task"), "claude:this-session", "")
-	f.plan(t, "20261106000005-taken.testhost.org", p("taken-task"), "claude:other-session", "")
-	if err := os.Rename(p("plans/20261106000004-nolog.testhost.log.org"), p("nolog.log.org")); err != nil {
-		t.Fatal(err)
+		p("agent-task")+"=agent-1 "+p("main-task")+"=main")
+	w.plan(t, "20261106000001-other.testhost.org", p("other-task"), "claude:other-session", "")
+	w.plan(t, "20261106000002-this.otherhost.org", p("host-task"), "claude:this-session", "")
+
+	// What GNU realpath -m prints for each protected path and the
+	// directory of each, the relative one run in each working directory a
+	// test gives: past the link in the repository, and elsewhere, where
+	// relative-link is missing, the directory itself.
+	resolved := map[string]string{
+		p("repo/protected"):             p("repo/protected"),
+		repo:                            repo,
+		p("links/protected"):            p("repo/link-target/missing"),
+		p("links"):                      p("links"),
+		p("repo/link-holder/protected"): p("outside/missing"),
+		p("repo/link-holder"):           p("repo/link-holder"),
+		root + "/repo/parent-link/../dot-dot-holder/protected": p("outside/dot-dot-missing"),
+		root + "/repo/parent-link/../dot-dot-holder":           p("repo/dot-dot-parent/dot-dot-holder"),
+		repo + "/relative-link/../relative-protected":          p("repo/relative-parent/relative-protected"),
+		repo + "/relative-link/..":                             p("repo/relative-parent"),
 	}
-	// The config baked in reads these plans as this host's; one it cannot
-	// read, baked in instead, fails, as does broken.json, which only
-	// AGENT_TOOLS_CONFIG names.
-	write(t, p("config/agent-tools/config.json"), fmt.Sprintf(`{"plans":{"dir":%q,"host":"testhost"}}`, p("plans")))
-	write(t, p("broken-config/agent-tools/config.json"), "{")
-	write(t, p("broken.json"), "{")
-
-	f.ctx = env.With(t.Context(), env.New(repo, append(hostpaths.TestBaked(p("config"), p("state")),
-		"HOME="+p("home"),
-		"PATH="+os.Getenv("PATH"),
-		"TRASH_TEST_DEST="+f.dest,
-		"CLAUDE_CODE_SESSION_ID=this-session",
-	)...))
-	return f
-}
-
-// gnuRealpath is the realpath on PATH, which must be GNU coreutils', as the
-// build compiles in: macOS's own has no -m.
-func gnuRealpath(t *testing.T) string {
-	t.Helper()
-	path, err := exec.LookPath("realpath")
+	for _, dir := range []string{p("repo/loose-dir"), p("outside"), p("task")} {
+		resolved[dir+"/relative-link/../relative-protected"] = dir + "/relative-protected"
+		resolved[dir+"/relative-link/.."] = dir
+	}
+	table, err := json.Marshal(resolved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.CommandContext(t.Context(), path, "--version").Output()
-	if err != nil || !strings.Contains(string(out), "GNU coreutils") {
-		t.Fatalf("%s is not GNU coreutils' realpath: %v %s", path, err, out)
-	}
-	return path
+	write(t, p("realpath.json"), string(table))
+
+	w.ctx = env.With(t.Context(), env.New(repo, append(hostpaths.TestBaked(p("config"), p("state")),
+		"HOME="+p("home"),
+		"PATH="+os.Getenv("PATH"),
+		"TRASH_TEST_DEST="+p("trashed"),
+		"REALPATH_TEST_TABLE="+p("realpath.json"),
+		"CLAUDE_CODE_SESSION_ID=this-session",
+	)...))
+	return w
 }
 
-// brokenConfig is ctx with a config baked in that agent-plan cannot read.
-func (f *fixture) brokenConfig(ctx context.Context) context.Context {
-	return with(ctx, hostpaths.TestBaked(filepath.Join(f.root, "broken-config"), filepath.Join(f.root, "state"))...)
-}
+func (w *world) p(name string) string { return filepath.Join(w.root, name) }
 
-// plan writes a plan's file and, for a plan's own file, not a part's, its
-// log, without which agent-plan does not open the plan.
-func (f *fixture) plan(t *testing.T, name, worktrees, sessions, owners string) {
+// linked adds a linked worktree named name of the repository in dir, whose
+// index lists tracked, with its .git file.
+func (w *world) linked(t *testing.T, name, dir string, tracked ...string) {
 	t.Helper()
-	write(t, filepath.Join(f.root, "plans", name), fmt.Sprintf("#+title: A plan\n\n* Plan\n:PROPERTIES:\n:CUSTOM_ID: %s\n:WORKTREES: %s\n:SESSIONS: %s\n:OWNERS: %s\n:END:\n** Goal\n",
+	gitDir := w.p(dir + "/.git/worktrees/" + name)
+	write(t, w.p(name+"/.git"), "gitdir: "+gitDir+"\n")
+	for _, path := range tracked {
+		write(t, w.p(name+"/"+path), "keep")
+	}
+	w.trees = append(w.trees, worktree{root: w.p(name), gitDir: gitDir, common: w.p(dir + "/.git"), tracked: tracked})
+}
+
+// settings are a build's, with the fake trash, the stand-in realpath and
+// git answered for t, and the protected paths: three past links, one
+// relative to the working directory, written out since filepath.Join
+// would clean a .. after a link away.
+func (w *world) settings(t *testing.T) settings {
+	return settings{
+		Trash: w.p("bin/trash"), Git: pinnedGit, Realpath: w.p("bin/realpath"),
+		RunGit: func(program string, e env.Env, args ...string) ([]byte, error) {
+			if program != pinnedGit {
+				t.Errorf("trash-scratch runs %s, not the compiled-in git", program)
+			}
+			return git.Command(git.Fake(env.With(t.Context(), e), w.answer(t)), args...).Output()
+		},
+		Protected: []string{
+			w.p("repo/protected"),
+			w.p("links/protected"),
+			w.p("repo/link-holder/protected"),
+			w.root + "/repo/parent-link/../dot-dot-holder/protected",
+			"relative-link/../relative-protected",
+		},
+		ScratchBase:     w.p("scratch"),
+		CaseInsensitive: runtime.GOOS == "darwin",
+	}
+}
+
+// holding is the worktree git finds dir in: the innermost holding it.
+func (w *world) holding(dir string) (worktree, bool) {
+	var found worktree
+	for _, tree := range w.trees {
+		if (dir == tree.root || strings.HasPrefix(dir, tree.root+"/")) && len(tree.root) > len(found.root) {
+			found = tree
+		}
+	}
+	return found, found.root != ""
+}
+
+// answer answers the git commands trash-scratch runs, as git 2.56.0 does in
+// w's worktrees. It fails t for any other command, and for one run with a
+// caller's GIT_ variable, which git would honour, or without
+// gitenv.NoConfig.
+func (w *world) answer(t *testing.T) git.Answer {
+	return func(_ string, environ []string, _ []byte, args []string) ([]byte, string, int) {
+		command := strings.Join(args, " ")
+		for _, kv := range environ {
+			if strings.HasPrefix(kv, "GIT_") && !slices.Contains(gitenv.NoConfig, kv) {
+				t.Errorf("git %s runs with the caller's %s", command, kv)
+			}
+		}
+		for _, kv := range gitenv.NoConfig {
+			if !slices.Contains(environ, kv) {
+				t.Errorf("git %s runs without %s", command, kv)
+			}
+		}
+		if len(args) < 6 || args[0] != "-C" || !slices.Equal(args[2:6], []string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}) {
+			t.Errorf("git %s: not run in a directory without a filesystem monitor or untracked cache", command)
+			return nil, "", 129
+		}
+		dir, rest := args[1], args[6:]
+		tree, found := w.holding(dir)
+		notRepository := "fatal: not a git repository (or any of the parent directories): .git\n"
+		switch {
+		case slices.Equal(rest, []string{"rev-parse", "--show-toplevel"}):
+			if !found {
+				return nil, notRepository, 128
+			}
+			return []byte(tree.root + "\n"), "", 0
+		case slices.Equal(rest, []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"}):
+			if !found {
+				return nil, notRepository, 128
+			}
+			return []byte(tree.gitDir + "\n" + tree.common + "\n"), "", 0
+		case len(rest) == 3 && rest[0] == "ls-files" && rest[1] == "--" && found && dir == tree.root:
+			return tree.lsFiles(t, rest[2]), "", 0
+		}
+		t.Errorf("git %s: a command this test does not answer", command)
+		return nil, "", 129
+	}
+}
+
+// lsFiles is what git ls-files prints for a literal pathspec: each tracked
+// path that is it or under it, compared folded with icase.
+func (tree worktree) lsFiles(t *testing.T, pathspec string) []byte {
+	var path string
+	var icase bool
+	switch {
+	case strings.HasPrefix(pathspec, ":(literal)"):
+		path = strings.TrimPrefix(pathspec, ":(literal)")
+	case strings.HasPrefix(pathspec, ":(literal,icase)"):
+		path, icase = strings.TrimPrefix(pathspec, ":(literal,icase)"), true
+	default:
+		t.Errorf("git ls-files -- %s: not a literal pathspec", pathspec)
+		return nil
+	}
+	fold := func(s string) string {
+		if icase {
+			return strings.ToLower(s)
+		}
+		return s
+	}
+	var out bytes.Buffer
+	for _, tracked := range tree.tracked {
+		if fold(tracked) == fold(path) || strings.HasPrefix(fold(tracked), fold(path)+"/") {
+			out.WriteString(tracked + "\n")
+		}
+	}
+	return out.Bytes()
+}
+
+// plan writes a plan's file and its log, without which agent-plan does not
+// open the plan.
+func (w *world) plan(t *testing.T, name, worktrees, sessions, owners string) {
+	t.Helper()
+	write(t, w.p("plans/"+name), fmt.Sprintf("#+title: A plan\n\n* Plan\n:PROPERTIES:\n:CUSTOM_ID: %s\n:WORKTREES: %s\n:SESSIONS: %s\n:OWNERS: %s\n:END:\n** Goal\n",
 		strings.TrimSuffix(name, ".org"), worktrees, sessions, owners))
-	if !strings.Contains(name, ".P1.") {
-		write(t, filepath.Join(f.root, "plans", strings.TrimSuffix(name, ".org")+".log.org"), "")
+	write(t, w.p("plans/"+strings.TrimSuffix(name, ".org")+".log.org"), "")
+}
+
+// check is what trash-scratch decides for args, called with ctx.
+func (w *world) check(t *testing.T, ctx context.Context, s settings, args ...string) ([]string, error) {
+	t.Helper()
+	r, err := newRun(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	return r.check(args)
+}
+
+// refuses checks that trash-scratch refuses args, with message in the
+// refusal where it is not "", which shows which check refused it.
+func (w *world) refuses(t *testing.T, ctx context.Context, s settings, message string, args ...string) {
+	t.Helper()
+	paths, err := w.check(t, ctx, s, args...)
+	var refusal refused
+	switch {
+	case err == nil:
+		t.Errorf("accepted %q as %q", args, paths)
+	case !errors.As(err, &refusal):
+		t.Errorf("failed on %q without a refusal: %v", args, err)
+	case !strings.Contains(err.Error(), message):
+		t.Errorf("refused %q for another reason: %v", args, err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	mkdir(t, filepath.Dir(link))
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -245,21 +442,6 @@ func read(t *testing.T, path string) string {
 	return string(data)
 }
 
-// runIn runs name with args in dir.
-func runIn(t *testing.T, dir, name string, args ...string) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), name, args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
-	}
-}
-
-func commit(t *testing.T, dir, message string, args ...string) {
-	t.Helper()
-	runIn(t, dir, "git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", message}, args...)...)
-}
-
 // in is ctx with the working directory dir.
 func in(ctx context.Context, dir string) context.Context {
 	return env.With(ctx, env.From(ctx).In(dir))
@@ -270,101 +452,42 @@ func with(ctx context.Context, vars ...string) context.Context {
 	return env.With(ctx, env.From(ctx).Set(vars...))
 }
 
-// call runs trash-scratch with args, returning its exit status and stderr.
-func (f *fixture) call(ctx context.Context, args ...string) (int, string) {
-	var stdout, stderr bytes.Buffer
-	code := Main(ctx, f.s, args, strings.NewReader(""), &stdout, &stderr)
-	return code, stderr.String()
-}
-
-// refuses checks that trash-scratch refuses args, with message in the
-// refusal where it is not "", which shows which check refused it, and
-// moves nothing.
-func (f *fixture) refuses(t *testing.T, ctx context.Context, message string, args ...string) {
-	t.Helper()
-	code, stderr := f.call(ctx, args...)
-	switch {
-	case code == 0:
-		t.Errorf("accepted forbidden candidate: %s", strings.Join(args, " "))
-	case code != 2:
-		t.Errorf("refused %s with exit %d, not 2: %s", strings.Join(args, " "), code, stderr)
-	case !strings.HasPrefix(stderr, "trash-scratch: refused: "):
-		t.Errorf("refused %s without a refusal: %q", strings.Join(args, " "), stderr)
-	case !strings.Contains(stderr, message):
-		t.Errorf("refused %s for another reason: %s", strings.Join(args, " "), stderr)
-	}
-	if entries, err := os.ReadDir(f.dest); err != nil || len(entries) != 0 {
-		t.Errorf("refusing %s moved %d paths (%v)", strings.Join(args, " "), len(entries), err)
-	}
-}
-
-// moves checks that trash-scratch moves path, args[0] resolved, holding
-// text, to the Trash.
-func (f *fixture) moves(t *testing.T, ctx context.Context, path, text string, arg string) {
-	t.Helper()
-	if code, stderr := f.call(ctx, arg); code != 0 {
-		t.Fatalf("refused %s: exit %d: %s", arg, code, stderr)
-	}
-	if _, err := os.Lstat(path); err == nil {
-		t.Errorf("%s is still there", path)
-	}
-	if got := read(t, filepath.Join(f.dest, filepath.Base(path))); got != text {
-		t.Errorf("the Trash holds %q, not %q", got, text)
-	}
+func TestExecGit(t *testing.T) {
+	t.Parallel()
+	t.Run("runs the program in the env's directory with its variables alone and returns its stdout", func(t *testing.T) {
+		t.Parallel()
+		// gitenv.Isolate set HTTP_PROXY in this process, so the probe has
+		// one only if execGit passed this process's variables on.
+		if _, ok := os.LookupEnv("HTTP_PROXY"); !ok {
+			t.Fatal("this process has no HTTP_PROXY to keep from the probe")
+		}
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		program, dir := filepath.Join(root, "bin", "probe"), filepath.Join(root, "work")
+		symlink(t, executable, program)
+		mkdir(t, dir)
+		out, err := execGit(program, env.New(dir, "PROBE_VAR=from the env"), "rev-parse", "--git-dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "dir=" + dir + "\nPROBE_VAR=from the env\nHTTP_PROXY set=false\nargs=[\"rev-parse\" \"--git-dir\"]\n"
+		if string(out) != want {
+			t.Errorf("execGit's output\n%s\nwant\n%s", out, want)
+		}
+	})
 }
 
 func TestTrashScratch(t *testing.T) {
 	t.Parallel()
-	f := setup(t)
-	ctx, root, repo := f.ctx, f.root, filepath.Join(f.root, "repo")
-	p := func(name string) string { return filepath.Join(root, name) }
-
-	write(t, p("outside/file"), "outside")
-	write(t, filepath.Join(repo, "untracked"), "scratch")
-	for _, link := range [][2]string{{".git", "metadata-alias"}, {p("outside/file"), "escape"}} {
-		if err := os.Symlink(link[0], filepath.Join(repo, link[1])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A worktree nested in the working directory's tracks files its index
-	// does not list: neither they, its untracked files, its Git metadata,
-	// nor a directory holding one is scratch.
-	for _, inner := range []string{"inner", "holder/inner"} {
-		dir := filepath.Join(repo, inner)
-		mkdir(t, dir)
-		runIn(t, dir, "git", "init", "-q")
-		write(t, filepath.Join(dir, "kept"), "kept")
-		runIn(t, dir, "git", "add", "kept")
-		commit(t, dir, "nested")
-	}
-	write(t, filepath.Join(repo, "inner", "loose"), "loose")
-	mkdir(t, filepath.Join(repo, "locked-holder", "locked", "inner"))
-	runIn(t, repo, "git", "init", "-q", "locked-holder/locked/inner")
-	// What the sandbox keeps from a sandboxed command's writes: Claude
-	// Code's settings in the project, and the paths compiled in (here one in
-	// the worktree, as the plans directory is in the notes repository).
-	write(t, filepath.Join(repo, ".claude", "settings.local.json"), "{}")
-	write(t, filepath.Join(repo, "protected", "log.lock"), "lock")
-	write(t, filepath.Join(repo, "link-target", "file"), "untracked")
-	write(t, p("scratch/project/other-session/file"), "other")
-	write(t, p("scratch/.hidden/hidden-session/file"), "hidden")
-	write(t, filepath.Join(f.session, "tasks", "output"), "task")
-	write(t, filepath.Join(f.session, "temporary"), "temporary")
-	write(t, p("task/review"), "review")
-	write(t, p("task/overridden"), "overridden")
-	write(t, p("other-task/review"), "other")
-	write(t, p("host-task/review"), "host")
-	write(t, p("fresh/file"), "fresh")
-	write(t, filepath.Join(repo, "main-work"), "main")
-	write(t, p("agent-task/review"), "agent")
-	write(t, p("main-task/owned"), "main-task")
-	for _, tree := range []string{"cross-task", "masked-task", "unmasked-task", "later-task", "nolog-task", "taken-task"} {
-		write(t, p(tree+"/"+tree), tree)
-	}
-	write(t, filepath.Join(repo, "broken-config"), "broken")
-	write(t, filepath.Join(f.session, "broken-scratch"), "broken")
-	write(t, filepath.Join(repo, "lone"), "lone")
-	write(t, filepath.Join(repo, "loose-dir", "file"), "loose")
+	w := newWorld(t)
+	ctx, p, repo := w.ctx, w.p, w.p("repo")
+	brokenConfig := with(ctx, hostpaths.TestBaked(p("broken-config"), p("state"))...)
 
 	outside := "is outside the working directory worktree"
 	for _, test := range []struct {
@@ -376,13 +499,16 @@ func TestTrashScratch(t *testing.T) {
 		// An empty path names no file, never the working directory, though
 		// that is scratch.
 		{"empty path", "cannot resolve an empty path", in(ctx, filepath.Join(repo, "loose-dir")), []string{""}},
+		{"missing", "cannot resolve missing", ctx, []string{"missing"}},
+		{"not a directory", "cannot resolve untracked/", ctx, []string{"untracked/"}},
 		{"tracked file", "contains a tracked path", ctx, []string{"tracked-dir/keep"}},
-		// The caller's alternate index or worktree hides no tracked path.
+		// The caller's alternate index or worktree reaches no git: the answer
+		// fails the test where one does.
 		{"alternate index", "contains a tracked path", with(ctx, "GIT_INDEX_FILE="+p("empty-index")), []string{"tracked-dir/keep"}},
-		{"alternate worktree", "contains a tracked path", with(ctx, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+root), []string{"tracked-dir/keep"}},
+		{"alternate worktree", "contains a tracked path", with(ctx, "GIT_DIR="+filepath.Join(repo, ".git"), "GIT_WORK_TREE="+w.root), []string{"tracked-dir/keep"}},
 		{"tracked directory", "contains a tracked path", ctx, []string{"tracked-dir"}},
-		// The working directory's root holds the protected path too, which
-		// refuses it first.
+		// The working directory's root holds the protected paths too, which
+		// refuse it first.
 		{"worktree root", "", ctx, []string{"."}},
 		{"git directory", "Git metadata is not scratch", ctx, []string{".git"}},
 		// On a case-insensitive file system, as macOS's is by default, these
@@ -405,31 +531,30 @@ func TestTrashScratch(t *testing.T) {
 		{"project configuration", "is Claude Code's project configuration", ctx, []string{".claude"}},
 		{"protected", "is a path the sandbox protects", ctx, []string{"protected/log.lock"}},
 		{"holds protected", "is a path the sandbox protects", ctx, []string{"protected"}},
-		// A protected link to a missing path protects both itself and the
-		// path it names, resolved as realpath -m does: alias/../missing,
-		// alias a link to notes/subdir, names notes/missing.
+		// A protected link protects both itself, in its directory resolved,
+		// and the path it names.
 		{"holds a protected link's missing target", "is a path the sandbox protects", ctx, []string{"link-target"}},
 		{"holds a protected link to a missing path", "is a path the sandbox protects", ctx, []string{"link-holder"}},
-		{"holds a protected link's target past a link", "is a path the sandbox protects", ctx, []string{"notes"}},
-		// The protected paths past links: parent-link/.. is dot-dot-parent,
-		// 45 links lead to chained, relative-link/.. is relative-parent from
-		// the working directory, and cycle's a and b name each other.
+		// A protected path is given to realpath as written: parent-link/.. is
+		// dot-dot-parent only past the link, and relative-link/.. is
+		// relative-parent from the working directory.
 		{"holds a protected link past a link's dot dot", "is a path the sandbox protects", ctx, []string{"dot-dot-parent/dot-dot-holder"}},
-		{"holds a protected path past 45 links", "is a path the sandbox protects", ctx, []string{"chained"}},
 		{"holds a relative protected path", "is a path the sandbox protects", ctx, []string{"relative-parent"}},
-		{"holds a protected path past a cycle", "is a path the sandbox protects", ctx, []string{"cycle"}},
 		// Another session's scratch, the scratch base, this session's
 		// directory itself and its task output.
 		{"other session's file", outside, ctx, []string{p("scratch/project/other-session/file")}},
 		{"other session", outside, ctx, []string{p("scratch/project/other-session")}},
 		{"scratch base", outside, ctx, []string{p("scratch/project")}},
-		{"session", "the session's scratch directory itself is not scratch", ctx, []string{f.session}},
-		{"task output", "the session's task output is not scratch", ctx, []string{filepath.Join(f.session, "tasks", "output")}},
-		{"tasks", "the session's task output is not scratch", ctx, []string{filepath.Join(f.session, "tasks")}},
-		{"no session", outside, with(ctx, "CLAUDE_CODE_SESSION_ID="), []string{filepath.Join(f.session, "temporary")}},
+		{"session", "the session's scratch directory itself is not scratch", ctx, []string{w.session}},
+		{"task output", "the session's task output is not scratch", ctx, []string{filepath.Join(w.session, "tasks", "output")}},
+		{"tasks", "the session's task output is not scratch", ctx, []string{filepath.Join(w.session, "tasks")}},
+		{"no session", outside, with(ctx, "CLAUDE_CODE_SESSION_ID="), []string{filepath.Join(w.session, "temporary")}},
+		{"session ID not a name", outside, with(ctx, "CLAUDE_CODE_SESSION_ID=../project/this-session"), []string{filepath.Join(w.session, "temporary")}},
 		// A project directory whose name starts with a dot holds no session's
 		// scratch.
 		{"hidden project", outside, with(ctx, "CLAUDE_CODE_SESSION_ID=hidden-session"), []string{p("scratch/.hidden/hidden-session/file")}},
+		// Outside every worktree, only the session's scratch is.
+		{"working directory outside a worktree", outside, in(ctx, p("outside")), []string{filepath.Join(repo, "untracked")}},
 		// A worktree this session's plan names, with the working directory
 		// in another, has the working directory worktree's checks; a
 		// worktree only another session's plan, or another host's, names is
@@ -446,27 +571,19 @@ func TestTrashScratch(t *testing.T) {
 		// plan.
 		{"plan's main checkout", outside, in(ctx, p("task")), []string{filepath.Join(repo, "main-work")}},
 		{"another agent's", outside, ctx, []string{p("agent-task/review")}},
-		// Whichever plan gives a worktree its owner: the newest plan's owner
-		// wins, and a plan without its log names nothing. A newer plan of
-		// another session naming a worktree makes it that session's.
-		{"older plan's owner", outside, ctx, []string{p("cross-task/cross-task")}},
-		{"newer plan's owner", outside, ctx, []string{p("masked-task/masked-task")}},
-		{"dated plan's owner", outside, ctx, []string{p("later-task/later-task")}},
-		{"plan without log", outside, ctx, []string{p("nolog-task/nolog-task")}},
-		{"newer plan's session", outside, ctx, []string{p("taken-task/taken-task")}},
 		// With no plan naming the session, only the working directory
 		// worktree and the session's scratch directory hold scratch.
 		{"no plan", outside, with(ctx, "CLAUDE_CODE_SESSION_ID=lone-session"), []string{p("task/review")}},
 		// Where agent-plan fails, no plan's worktree holds scratch.
-		{"plans unread", "agent-plan could not list", f.brokenConfig(ctx), []string{p("task/review")}},
+		{"plans unread", "agent-plan could not list", brokenConfig, []string{p("task/review")}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			f.refuses(t, test.ctx, test.message, test.args...)
+		t.Run("refuses "+test.name, func(t *testing.T) {
+			w.refuses(t, test.ctx, w.settings(t), test.message, test.args...)
 		})
 	}
 
 	// A directory the check cannot read may hide a nested worktree.
-	t.Run("unreadable", func(t *testing.T) {
+	t.Run("refuses unreadable", func(t *testing.T) {
 		locked := filepath.Join(repo, "locked-holder", "locked")
 		if err := os.Chmod(locked, 0); err != nil {
 			t.Fatal(err)
@@ -475,54 +592,91 @@ func TestTrashScratch(t *testing.T) {
 		if _, err := os.ReadDir(locked); err == nil {
 			t.Fatal("chmod 000 left a directory readable, as for root, so the unreadable-directory case cannot run")
 		}
-		f.refuses(t, ctx, "cannot inspect locked-holder for nested worktrees", "locked-holder")
+		w.refuses(t, ctx, w.settings(t), "cannot inspect locked-holder for nested worktrees", "locked-holder")
 	})
 
 	// Where realpath cannot resolve the protected paths, no path is scratch.
-	t.Run("realpath fails", func(t *testing.T) {
-		broken := *f
-		broken.s.Realpath = p("missing-realpath")
-		broken.refuses(t, ctx, "cannot resolve the protected paths", "untracked")
-	})
-
-	t.Run("refused stay", func(t *testing.T) {
-		for _, path := range []string{filepath.Join(repo, "untracked"), filepath.Join(repo, "tracked-dir", "keep"), p("outside/file"), p("task/tracked-dir/keep")} {
-			if _, err := os.Stat(path); err != nil {
-				t.Error(err)
-			}
-		}
+	t.Run("refuses where realpath fails", func(t *testing.T) {
+		broken := w.settings(t)
+		broken.Realpath = p("missing-realpath")
+		w.refuses(t, ctx, broken, "cannot resolve the protected paths", "untracked")
 	})
 
 	for _, test := range []struct {
-		name, path, text string
-		ctx              context.Context
-		arg              string
+		name string
+		ctx  context.Context
+		args []string
+		want []string
 	}{
-		{"untracked", filepath.Join(repo, "untracked"), "scratch", ctx, "untracked"},
-		{"session's scratch", filepath.Join(f.session, "temporary"), "temporary", ctx, filepath.Join(f.session, "temporary")},
-		{"plan's worktree", p("task/review"), "review", ctx, p("task/review")},
+		{"untracked", ctx, []string{"untracked"}, []string{filepath.Join(repo, "untracked")}},
+		{"session's scratch", ctx, []string{filepath.Join(w.session, "temporary")}, []string{filepath.Join(w.session, "temporary")}},
+		{"several", ctx, []string{"loose-dir/file", filepath.Join(w.session, "temporary")}, []string{filepath.Join(repo, "loose-dir", "file"), filepath.Join(w.session, "temporary")}},
+		{"directory", ctx, []string{"loose-dir/"}, []string{filepath.Join(repo, "loose-dir")}},
+		{"plan's worktree", ctx, []string{p("task/review")}, []string{p("task/review")}},
 		// The config baked in is read, never one AGENT_TOOLS_CONFIG names.
-		{"config override ignored", p("task/overridden"), "overridden", with(ctx, "AGENT_TOOLS_CONFIG="+p("broken.json")), p("task/overridden")},
-		{"plan's untracked worktree", p("fresh/file"), "fresh", ctx, p("fresh/file")},
-		{"main's worktree", p("main-task/owned"), "main-task", in(ctx, p("task")), p("main-task/owned")},
-		{"newer plan gives main", p("unmasked-task/unmasked-task"), "unmasked-task", ctx, p("unmasked-task/unmasked-task")},
-		{"no plan", filepath.Join(repo, "lone"), "lone", with(ctx, "CLAUDE_CODE_SESSION_ID=lone-session"), "lone"},
+		{"config override ignored", with(ctx, "AGENT_TOOLS_CONFIG="+p("broken.json")), []string{p("task/overridden")}, []string{p("task/overridden")}},
+		{"plan's untracked worktree", ctx, []string{p("fresh/file")}, []string{p("fresh/file")}},
+		{"main's worktree", in(ctx, p("task")), []string{p("main-task/owned")}, []string{p("main-task/owned")}},
+		{"no plan", with(ctx, "CLAUDE_CODE_SESSION_ID=lone-session"), []string{"lone"}, []string{filepath.Join(repo, "lone")}},
 		// Where agent-plan fails, the working directory worktree and the
 		// session's scratch directory still hold scratch.
-		{"plans unread", filepath.Join(repo, "broken-config"), "broken", f.brokenConfig(ctx), "broken-config"},
-		{"plans unread scratch", filepath.Join(f.session, "broken-scratch"), "broken", f.brokenConfig(ctx), filepath.Join(f.session, "broken-scratch")},
+		{"plans unread", brokenConfig, []string{"broken-config"}, []string{filepath.Join(repo, "broken-config")}},
+		{"plans unread scratch", brokenConfig, []string{filepath.Join(w.session, "broken-scratch")}, []string{filepath.Join(w.session, "broken-scratch")}},
 	} {
-		t.Run("moves "+test.name, func(t *testing.T) {
-			f.moves(t, test.ctx, test.path, test.text, test.arg)
+		t.Run("accepts "+test.name, func(t *testing.T) {
+			got, err := w.check(t, test.ctx, w.settings(t), test.args...)
+			if err != nil || !slices.Equal(got, test.want) {
+				t.Errorf("check(%q) = %q, %v; want %q", test.args, got, err, test.want)
+			}
 		})
 	}
 
+	// Main runs the trash command with the paths resolved, from the
+	// working directory, and exits with its status.
+	t.Run("moves", func(t *testing.T) {
+		write(t, filepath.Join(repo, "moved"), "moved")
+		dest := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		if code := Main(with(ctx, "TRASH_TEST_DEST="+dest), w.settings(t), []string{"moved"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if _, err := os.Lstat(filepath.Join(repo, "moved")); err == nil {
+			t.Error("moved is still in the repository")
+		}
+		if got := read(t, filepath.Join(dest, "moved")); got != "moved" {
+			t.Errorf("the Trash holds %q, not %q", got, "moved")
+		}
+	})
+	t.Run("trash's status", func(t *testing.T) {
+		write(t, filepath.Join(repo, "kept-by-trash"), "kept")
+		var stdout, stderr bytes.Buffer
+		code := Main(with(ctx, "TRASH_TEST_DEST="+p("no-such-directory")), w.settings(t), []string{"kept-by-trash"}, strings.NewReader(""), &stdout, &stderr)
+		if code != 1 || strings.Contains(stderr.String(), "refused") {
+			t.Errorf("exit %d, not the fake trash's 1: %s", code, stderr.String())
+		}
+	})
+	t.Run("refusal moves nothing", func(t *testing.T) {
+		dest := t.TempDir()
+		var stdout, stderr bytes.Buffer
+		code := Main(with(ctx, "TRASH_TEST_DEST="+dest), w.settings(t), []string{"untracked", "tracked-dir/keep"}, strings.NewReader(""), &stdout, &stderr)
+		if code != 2 || !strings.HasPrefix(stderr.String(), "trash-scratch: refused: ") || !strings.Contains(stderr.String(), "tracked-dir/keep contains a tracked path") {
+			t.Errorf("exit %d, not a refusal of the tracked file: %s", code, stderr.String())
+		}
+		if entries, err := os.ReadDir(dest); err != nil || len(entries) != 0 {
+			t.Errorf("the refusal moved %d paths (%v)", len(entries), err)
+		}
+		if got := read(t, filepath.Join(repo, "untracked")); got != "scratch" {
+			t.Errorf("untracked holds %q after the refusal", got)
+		}
+	})
 	// A build without its compiled-in settings refuses every call.
 	t.Run("unbuilt", func(t *testing.T) {
-		write(t, filepath.Join(repo, "unbuilt"), "unbuilt")
-		var stdout, stderr bytes.Buffer
-		if code := Main(ctx, settings{}, []string{"unbuilt"}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.HasPrefix(stderr.String(), "trash-scratch: refused: ") {
-			t.Errorf("exit %d: %s", code, stderr.String())
+		s := w.settings(t)
+		for _, unbuilt := range []settings{{}, {Trash: s.Trash, Realpath: s.Realpath, RunGit: s.RunGit}} {
+			var stdout, stderr bytes.Buffer
+			if code := Main(ctx, unbuilt, []string{"untracked"}, strings.NewReader(""), &stdout, &stderr); code != 2 || !strings.HasPrefix(stderr.String(), "trash-scratch: refused: built without") {
+				t.Errorf("exit %d: %s", code, stderr.String())
+			}
 		}
 	})
 }

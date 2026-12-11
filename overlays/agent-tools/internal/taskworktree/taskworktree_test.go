@@ -3,65 +3,150 @@ package taskworktree
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitenv.Without(os.Environ())
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
-	}
-	return strings.TrimSpace(string(out))
+// The fixture's commits, as git 2.56.0 makes them: empty commits "First"
+// and "Second" by T <t@e> at 2026-12-10T12:00:00Z.
+const (
+	firstID  = "4720fbbbf96e074ced04a6161ea07e42e5515691"
+	secondID = "189e4880bc5415306cfa778571e0b9bb3a2a2a77"
+)
+
+// localConfig is git 2.56.0's `config --list --show-scope -z` in a new
+// repository on macOS, its global and system config left out.
+const localConfig = "local\x00core.repositoryformatversion\n0\x00local\x00core.filemode\ntrue\x00" +
+	"local\x00core.bare\nfalse\x00local\x00core.logallrefupdates\ntrue\x00" +
+	"local\x00core.ignorecase\ntrue\x00local\x00core.precomposeunicode\ntrue\x00"
+
+// branchNames is git's `check-ref-format --branch` of each name the tests
+// give: the name back where git takes it, and its error otherwise.
+var branchNames = map[string]bool{
+	"topic/one": true, "topic": true, "x/y": true,
+	"-f": false, "a..b": false, "@{-1}": false, "../out": false, "": false,
 }
 
 // fixture is a repository whose origin/main is one commit behind its main,
 // checked out in the main checkout, so a worktree made from origin/main
-// shows it was made from BASE and not from HEAD.
+// shows it was made from BASE and not from HEAD. git answers in-process
+// from refs: it makes no worktree, and records each `worktree add` it was
+// asked for in added.
 type fixture struct {
-	main, root, base string
+	main, root string
+	refs       map[string]string
+
+	mu    sync.Mutex
+	added []worktreeAdd
+}
+
+// worktreeAdd is a `git worktree add`: its arguments and environment.
+type worktreeAdd struct {
+	args, env []string
 }
 
 // newFixture makes the repository's main checkout at main, under a fresh
 // directory; root is that directory's worktrees, where the task worktrees
 // go.
-func newFixture(t *testing.T, main string) fixture {
+func newFixture(t *testing.T, main string) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := fixture{main: filepath.Join(dir, main), root: filepath.Join(dir, "worktrees")}
+	f := &fixture{main: filepath.Join(dir, main), root: filepath.Join(dir, "worktrees"), refs: map[string]string{
+		"refs/heads/main":          secondID,
+		"refs/remotes/origin/main": firstID,
+	}}
 	if err := os.MkdirAll(f.main, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gitIn(t, f.main, "init", "-q", "-b", "main")
-	gitIn(t, f.main, "commit", "-q", "--allow-empty", "-m", "First")
-	f.base = gitIn(t, f.main, "rev-parse", "HEAD")
-	gitIn(t, f.main, "update-ref", "refs/remotes/origin/main", f.base)
-	gitIn(t, f.main, "commit", "-q", "--allow-empty", "-m", "Second")
 	return f
 }
 
-// create runs Create from the main checkout.
-func (f fixture) create(t *testing.T, branch, base string) (Result, error) {
-	return Create(t.Context(), f.main, f.root, branch, base)
+// answer is git in f's repository, as git 2.56.0 answers there.
+func (f *fixture) answer(t *testing.T) git.Answer {
+	return func(_ string, env []string, _ []byte, args []string) ([]byte, string, int) {
+		if len(args) < 2 || args[0] != "-C" || args[1] != f.main {
+			t.Errorf("git %q runs outside the main checkout %s", args, f.main)
+			return nil, "fatal: unexpected\n", 128
+		}
+		args = args[2:]
+		line := func(s string) ([]byte, string, int) { return []byte(s + "\n"), "", 0 }
+		switch {
+		case slices.Equal(args, []string{"config", "--list", "--show-scope", "-z"}):
+			return []byte(localConfig), "", 0
+		case len(args) == 3 && args[0] == "check-ref-format" && args[1] == "--branch":
+			ok, known := branchNames[args[2]]
+			if !known {
+				break
+			}
+			if !ok {
+				return nil, "fatal: '" + args[2] + "' is not a valid branch name\n", 128
+			}
+			return line(args[2])
+		case len(args) == 6 && strings.Join(args[:5], " ") == "rev-parse --verify --quiet --symbolic-full-name --end-of-options":
+			switch name := args[5]; {
+			case name == "main" || name == "origin/main":
+				return line(map[string]string{"main": "refs/heads/main", "origin/main": "refs/remotes/origin/main"}[name])
+			case name == firstID:
+				// A commit ID names no ref: git prints an empty line.
+				return line("")
+			default:
+				return nil, "", 1
+			}
+		case len(args) == 5 && strings.Join(args[:4], " ") == "rev-parse --verify --quiet --end-of-options":
+			if id, ok := f.refs[strings.TrimSuffix(args[4], "^{commit}")]; ok {
+				return line(id)
+			}
+			return nil, "", 1
+		case len(args) == 4 && strings.Join(args[:3], " ") == "rev-parse --verify --quiet":
+			if id, ok := f.refs[args[3]]; ok {
+				return line(id)
+			}
+			return nil, "", 1
+		case slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"}):
+			// git prints the main checkout's path with its links resolved.
+			top, err := filepath.EvalSymlinks(f.main)
+			if err != nil {
+				t.Error(err)
+			}
+			return []byte("worktree " + top + "\x00HEAD " + secondID + "\x00branch refs/heads/main\x00\x00"), "", 0
+		case len(args) > 2 && args[0] == "worktree" && args[1] == "add":
+			f.mu.Lock()
+			f.added = append(f.added, worktreeAdd{args: args[2:], env: env})
+			f.mu.Unlock()
+			return nil, "", 0
+		}
+		t.Errorf("git %q has no answer", args)
+		return nil, "fatal: unscripted\n", 128
+	}
 }
 
-// branchAt is the commit refs/heads/branch names, or "" without one.
-func (f fixture) branchAt(t *testing.T, branch string) string {
+// create runs Create from the main checkout.
+func (f *fixture) create(t *testing.T, branch, base string) (Result, error) {
+	return Create(git.Fake(t.Context(), f.answer(t)), f.main, f.root, branch, base)
+}
+
+// wantNoWorktree fails if git was asked to add a worktree, and so a
+// branch: Create makes a branch only with its worktree.
+func (f *fixture) wantNoWorktree(t *testing.T) {
 	t.Helper()
-	out, err := exec.Command("git", "-C", f.main, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Output()
-	if err != nil {
-		return ""
+	if len(f.added) != 0 {
+		t.Errorf("refused, but asked git to add worktrees %q", f.added)
 	}
-	return strings.TrimSpace(string(out))
+}
+
+// wantAdded fails unless git was asked for one worktree, with args.
+func (f *fixture) wantAdded(t *testing.T, args ...string) worktreeAdd {
+	t.Helper()
+	if len(f.added) != 1 || !slices.Equal(f.added[0].args, args) {
+		t.Fatalf("asked git to add worktrees %q, want one with %q", f.added, args)
+	}
+	return f.added[0]
 }
 
 // wantRefusal fails unless err is a refusal whose message holds each of
@@ -119,23 +204,12 @@ func TestCreate(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := filepath.Join(f.root, "repo", "topic", "one")
-		if got.Worktree != want || got.Branch != "topic/one" || got.Base != "refs/remotes/origin/main" || got.Commit != f.base || got.Recovered {
-			t.Errorf("got %+v, want worktree %s on topic/one from refs/remotes/origin/main at %s", got, want, f.base)
-		}
-		if b := gitIn(t, want, "branch", "--show-current"); b != "topic/one" {
-			t.Errorf("worktree is on %q, want topic/one", b)
-		}
-		if head := gitIn(t, want, "rev-parse", "HEAD"); head != f.base {
-			t.Errorf("worktree is at %s, want BASE %s", head, f.base)
+		if got.Worktree != want || got.Branch != "topic/one" || got.Base != "refs/remotes/origin/main" || got.Commit != firstID || got.Recovered {
+			t.Errorf("got %+v, want worktree %s on topic/one from refs/remotes/origin/main at %s", got, want, firstID)
 		}
 		// --no-track: the signing pass refuses a branch that tracks the
 		// default branch.
-		if out, err := exec.Command("git", "-C", f.main, "config", "branch.topic/one.merge").Output(); err == nil {
-			t.Errorf("topic/one tracks %s", out)
-		}
-		if b := gitIn(t, f.main, "branch", "--show-current"); b != "main" {
-			t.Errorf("main checkout moved to %q", b)
-		}
+		f.wantAdded(t, "--no-track", "-b", "topic/one", want, firstID)
 	})
 
 	t.Run("refuses a worktree in the main checkout", func(t *testing.T) {
@@ -144,9 +218,7 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t, "worktrees/repo")
 		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "main checkout", f.main)
-		if at := f.branchAt(t, "topic"); at != "" {
-			t.Errorf("refused, but made topic at %s", at)
-		}
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("refuses a worktree in the main checkout reached through a link", func(t *testing.T) {
@@ -161,9 +233,7 @@ func TestCreate(t *testing.T) {
 		}
 		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "main checkout")
-		if at := f.branchAt(t, "topic"); at != "" {
-			t.Errorf("refused, but made topic at %s", at)
-		}
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("refuses a worktree whose path leads out of the root through a link", func(t *testing.T) {
@@ -179,35 +249,20 @@ func TestCreate(t *testing.T) {
 		}
 		_, err := f.create(t, "x/y", "origin/main")
 		wantRefusal(t, err, "link")
-		if _, err := os.Stat(filepath.Join(outside, "y")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("refused, but made the worktree through the link: %v", err)
-		}
-		if at := f.branchAt(t, "x/y"); at != "" {
-			t.Errorf("refused, but made x/y at %s", at)
-		}
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("checks out with git-lfs told to leave pointers alone", func(t *testing.T) {
-		// The lfs filter is TestMain's stand-in for git-lfs, which would
-		// download outside the sandbox.
+		// git-lfs, run as a filter by the operator's global config, reads
+		// GIT_LFS_SKIP_SMUDGE; without it, it would download outside the
+		// sandbox.
 		f := newFixture(t, "src/repo")
-		for name, content := range map[string]string{".gitattributes": "*.bin filter=lfs\n", "a.bin": "pointer\n"} {
-			if err := os.WriteFile(filepath.Join(f.main, name), []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		gitIn(t, f.main, "add", ".gitattributes", "a.bin")
-		gitIn(t, f.main, "commit", "-q", "-m", "Track a.bin in LFS")
-		got, err := f.create(t, "topic", "main")
-		if err != nil {
+		if _, err := f.create(t, "topic", "main"); err != nil {
 			t.Fatal(err)
 		}
-		data, err := os.ReadFile(filepath.Join(got.Worktree, "a.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(data) != "skip=1\n" {
-			t.Errorf("the lfs smudge wrote %q, want skip=1", data)
+		add := f.wantAdded(t, "--no-track", "-b", "topic", filepath.Join(f.root, "repo", "topic"), secondID)
+		if !slices.Contains(add.env, "GIT_LFS_SKIP_SMUDGE=1") {
+			t.Errorf("worktree add ran without GIT_LFS_SKIP_SMUDGE=1: %q", add.env)
 		}
 	})
 
@@ -215,43 +270,33 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t, "src/repo")
 		// What a sandboxed `git worktree add -b` leaves: the branch, and
 		// no worktree.
-		gitIn(t, f.main, "branch", "--no-track", "topic", "origin/main")
+		f.refs["refs/heads/topic"] = firstID
 		got, err := f.create(t, "topic", "origin/main")
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := filepath.Join(f.root, "repo", "topic")
-		if got.Worktree != want || !got.Recovered || got.Commit != f.base {
-			t.Errorf("got %+v, want worktree %s recovered at %s", got, want, f.base)
+		if got.Worktree != want || !got.Recovered || got.Commit != firstID {
+			t.Errorf("got %+v, want worktree %s recovered at %s", got, want, firstID)
 		}
-		if b := gitIn(t, want, "branch", "--show-current"); b != "topic" {
-			t.Errorf("worktree is on %q, want topic", b)
-		}
+		f.wantAdded(t, want, "topic")
 	})
 
 	t.Run("refuses a branch that exists elsewhere than BASE", func(t *testing.T) {
 		f := newFixture(t, "src/repo")
-		gitIn(t, f.main, "branch", "--no-track", "topic", "main")
-		moved := f.branchAt(t, "topic")
+		f.refs["refs/heads/topic"] = secondID
 		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "topic", "already exists")
-		if at := f.branchAt(t, "topic"); at != moved {
-			t.Errorf("topic moved from %s to %s", moved, at)
-		}
-		if _, err := os.Stat(filepath.Join(f.root, "repo", "topic")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("refused, but made the worktree: %v", err)
-		}
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("refuses a BASE that is no ref", func(t *testing.T) {
 		f := newFixture(t, "src/repo")
-		for _, base := range []string{f.base, "origin/main~1", "nonesuch", "--orphan"} {
+		for _, base := range []string{firstID, "origin/main~1", "nonesuch", "--orphan"} {
 			_, err := f.create(t, "topic", base)
 			wantRefusal(t, err, "not a ref")
-			if at := f.branchAt(t, "topic"); at != "" {
-				t.Errorf("BASE %q: refused, but made topic at %s", base, at)
-			}
 		}
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("refuses a BRANCH git takes for no branch name", func(t *testing.T) {
@@ -260,8 +305,6 @@ func TestCreate(t *testing.T) {
 			_, err := f.create(t, branch, "origin/main")
 			wantRefusal(t, err, "branch name")
 		}
-		if out := gitIn(t, f.main, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
-			t.Errorf("refused, but made a worktree:\n%s", out)
-		}
+		f.wantNoWorktree(t)
 	})
 }

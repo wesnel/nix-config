@@ -19,22 +19,24 @@ import (
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-// Where is where git runs: an Env, in whose directory each command runs, and
-// whether the caller aimed git there (At).
+// Where is where git runs: an Env, in whose directory each command runs,
+// whether the caller aimed git there (At), and the Fake that answers in
+// git's place, if any.
 type Where struct {
-	env env.Env
-	at  bool
+	env    env.Env
+	at     bool
+	answer Answer
 }
 
 type atKey struct{}
 
 // In is where a command run under ctx runs: in ctx's Env (env.From). It
-// reads the Env and nothing else of ctx: the commands of the Where end at
-// their own timeout (Timeout, LongTimeout), not when ctx does. BytesContext,
-// Attached, AttachedStderr and AttachedQuiet take a ctx of their own to be
-// ended by.
+// reads the Env, At and Fake and nothing else of ctx: the commands of the
+// Where end at their own timeout (Timeout, LongTimeout), not when ctx
+// does. BytesContext, Attached, AttachedStderr and AttachedQuiet take a ctx
+// of their own to be ended by.
 func In(ctx context.Context) Where {
-	return Where{env: env.From(ctx), at: ctx.Value(atKey{}) != nil}
+	return Where{env: env.From(ctx), at: ctx.Value(atKey{}) != nil, answer: fakeOf(ctx)}
 }
 
 // At is ctx with git aimed at dir: its Env in dir, without gitenv.Location,
@@ -66,7 +68,7 @@ var (
 
 // commandContext is w.command, with the environment WithEnv gave ctx added
 // after extra.
-func commandContext(ctx context.Context, extra []string, args ...string) *exec.Cmd {
+func commandContext(ctx context.Context, extra []string, args ...string) *Cmd {
 	more, _ := ctx.Value(envKey{}).([]string)
 	return In(ctx).command(ctx, append(append([]string{}, extra...), more...), args...)
 }
@@ -75,15 +77,16 @@ func commandContext(ctx context.Context, extra []string, args ...string) *exec.C
 // done, with extra added to w's environment. A command aimed at a
 // directory by a leading `-C DIR` runs without gitenv.Location, as one
 // under At does. Other commands find the repository as git does, honouring
-// the environment; Toplevel checks that the two agree.
-func (w Where) command(ctx context.Context, extra []string, args ...string) *exec.Cmd {
+// the environment; Toplevel checks that the two agree. w's Fake, if any,
+// answers it.
+func (w Where) command(ctx context.Context, extra []string, args ...string) *Cmd {
 	cmd := env.Command(env.With(ctx, w.env), "git", append(append([]string{}, hardened...), args...)...)
 	base := w.env.Environ()
 	if len(args) > 1 && args[0] == "-C" && args[1] != "" {
 		base = gitenv.Without(base)
 	}
 	cmd.Env = append(base, extra...)
-	return cmd
+	return &Cmd{Cmd: cmd, ctx: ctx, answer: w.answer, prefix: len(hardened)}
 }
 
 type envKey struct{}
@@ -118,7 +121,7 @@ func (w Where) within(d time.Duration, extra []string, stdin []byte, args ...str
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 	cmd := w.command(ctx, extra, args...)
-	bound(ctx, cmd)
+	bound(ctx, cmd.Cmd)
 	out, err := output(cmd, stdin, args)
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("%w: %w after %s", err, ctx.Err(), d)
@@ -137,12 +140,12 @@ func BytesContext(ctx context.Context, stdin []byte, args ...string) ([]byte, er
 // bytesContext is BytesContext where w runs, with extra added.
 func (w Where) bytesContext(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := w.command(ctx, extra, args...)
-	bound(ctx, cmd)
+	bound(ctx, cmd.Cmd)
 	cmd.WaitDelay = time.Second
 	return output(cmd, stdin, args)
 }
 
-func output(cmd *exec.Cmd, stdin []byte, args []string) ([]byte, error) {
+func output(cmd *Cmd, stdin []byte, args []string) ([]byte, error) {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -225,8 +228,8 @@ func Attached(ctx context.Context, extra []string, args ...string) int {
 	cmd := commandContext(ctx, extra, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
-			return exit.ExitCode()
+		if code, ok := ExitCode(err); ok {
+			return code
 		}
 		return 1
 	}
@@ -273,8 +276,12 @@ func Watching(ctx context.Context, started, ended func(pid int)) context.Context
 // run runs cmd, readied by bound. A command in a process group of its own
 // gets a watchdog in that group, which kills the group once this process's
 // end of a pipe closes: when cmd ends, and when this process dies, however
-// it dies, SIGKILL included, which no handler here sees.
-func run(ctx context.Context, cmd *exec.Cmd) error {
+// it dies, SIGKILL included, which no handler here sees. Under a Fake there
+// is no process to watch or group.
+func run(ctx context.Context, cmd *Cmd) error {
+	if cmd.answer != nil {
+		return cmd.Run()
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -312,12 +319,12 @@ func run(ctx context.Context, cmd *exec.Cmd) error {
 // waits for. See bound for how the end of ctx ends it.
 func AttachedStderr(ctx context.Context, extra []string, stdin io.Reader, errs io.Writer, args ...string) (int, string) {
 	cmd := commandContext(ctx, extra, args...)
-	bound(ctx, cmd)
+	bound(ctx, cmd.Cmd)
 	var stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, os.Stdout, io.MultiWriter(errs, &stderr)
 	if err := run(ctx, cmd); err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
-			return exit.ExitCode(), stderr.String()
+		if code, ok := ExitCode(err); ok {
+			return code, stderr.String()
 		}
 		return 1, stderr.String() + err.Error()
 	}
@@ -330,11 +337,11 @@ func AttachedStderr(ctx context.Context, extra []string, stdin io.Reader, errs i
 // written to stderr too. See bound for how the end of ctx ends it.
 func AttachedQuiet(ctx context.Context, extra []string, stdin io.Reader, stderr io.Writer, args ...string) int {
 	cmd := commandContext(ctx, extra, args...)
-	bound(ctx, cmd)
+	bound(ctx, cmd.Cmd)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, io.Discard, stderr
 	if err := run(ctx, cmd); err != nil {
-		if exit, ok := err.(*exec.ExitError); ok {
-			return exit.ExitCode()
+		if code, ok := ExitCode(err); ok {
+			return code
 		}
 		io.WriteString(stderr, err.Error())
 		return 1
