@@ -32,7 +32,9 @@ git task-worktree topic topic.
 
 It refuses a worktree path inside the main checkout, one that exists, one
 reached through a symbolic link under WORKTREES, and a BRANCH checked out
-elsewhere or at another commit. Git runs without the repository's hooks or
+elsewhere or at another commit. Refusing a BRANCH checked out in another
+worktree, it names each live Claude Code session working there, from the
+records in ~/.claude/sessions, to hand the work to. Git runs without the repository's hooks or
 fsmonitor, and not at all where the repository's own config names a
 program. LFS files stay pointers (GIT_LFS_SKIP_SMUDGE=1).
 
@@ -60,7 +62,7 @@ func main() {
 		root, err = taskworktree.Root(repos.Path(e))
 	}
 	if err == nil {
-		result, err = taskworktree.Create(ctx, dir, root, args[0], args[1])
+		result, err = taskworktree.Create(ctx, dir, root, taskworktree.ClaudeSessions(e), args[0], args[1])
 	}
 	os.Exit(cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr))
 }

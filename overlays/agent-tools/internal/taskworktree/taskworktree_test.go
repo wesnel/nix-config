@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,12 @@ var branchNames = map[string]bool{
 type fixture struct {
 	main, root string
 	refs       map[string]string
+	// linked maps each linked worktree git lists after the main checkout
+	// to the branch it has checked out.
+	linked map[string]string
+	// sessions is where Create looks for the Claude Code sessions working
+	// in a worktree.
+	sessions Sessions
 
 	mu    sync.Mutex
 	added []worktreeAdd
@@ -114,7 +121,11 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 			if err != nil {
 				t.Error(err)
 			}
-			return []byte("worktree " + top + "\x00HEAD " + secondID + "\x00branch refs/heads/main\x00\x00"), "", 0
+			out := "worktree " + top + "\x00HEAD " + secondID + "\x00branch refs/heads/main\x00\x00"
+			for path, branch := range f.linked {
+				out += "worktree " + path + "\x00HEAD " + firstID + "\x00branch refs/heads/" + branch + "\x00\x00"
+			}
+			return []byte(out), "", 0
 		case len(args) > 2 && args[0] == "worktree" && args[1] == "add":
 			f.mu.Lock()
 			f.added = append(f.added, worktreeAdd{args: args[2:], env: env})
@@ -128,7 +139,38 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 
 // create runs Create from the main checkout.
 func (f *fixture) create(t *testing.T, branch, base string) (Result, error) {
-	return Create(git.Fake(t.Context(), f.answer(t)), f.main, f.root, branch, base)
+	return Create(git.Fake(t.Context(), f.answer(t)), f.main, f.root, f.sessions, branch, base)
+}
+
+// checkedOut gives f a linked worktree at path, or under a fresh directory
+// where path is "", with branch checked out there, and sessions in a
+// directory of their own where only the processes in alive run. It
+// returns the worktree's path with its links resolved, as git prints it.
+func (f *fixture) checkedOut(t *testing.T, path, branch string, alive ...int) string {
+	t.Helper()
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "linked")
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.linked = map[string]string{path: branch}
+	f.refs["refs/heads/"+branch] = firstID
+	f.sessions = Sessions{Dir: t.TempDir(), Alive: func(pid int) bool { return slices.Contains(alive, pid) }}
+	return path
+}
+
+// session writes a Claude Code session record, as Claude Code 2.x writes
+// it to ~/.claude/sessions/<PID>.json, for the process pid.
+func (f *fixture) session(t *testing.T, pid int, record string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.sessions.Dir, strconv.Itoa(pid)+".json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // wantNoWorktree fails if git was asked to add a worktree, and so a
@@ -287,6 +329,57 @@ func TestCreate(t *testing.T) {
 		f.refs["refs/heads/topic"] = secondID
 		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "topic", "already exists")
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("refuses a branch checked out in another worktree", func(t *testing.T) {
+		// No session works there, so the refusal says to enter it.
+		f := newFixture(t, "src/repo")
+		linked := f.checkedOut(t, "", "topic")
+		_, err := f.create(t, "topic", "origin/main")
+		wantRefusal(t, err, "already checked out in "+linked, "EnterWorktree")
+		if strings.Contains(err.Error(), "SendMessage") {
+			t.Errorf("refusal %q names a session where none works", err)
+		}
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("names the live session working in the worktree that has the branch", func(t *testing.T) {
+		f := newFixture(t, "src/repo")
+		linked := f.checkedOut(t, "", "topic", 101, 103)
+		// 101 works in the worktree, 102 did and has exited, and 103 works
+		// in a directory whose name only begins with the worktree's.
+		f.session(t, 101, `{"pid":101,"sessionId":"aaaa","cwd":"`+filepath.Join(linked, "sub")+`","name":"builder-one","status":"busy"}`)
+		f.session(t, 102, `{"pid":102,"sessionId":"bbbb","cwd":"`+linked+`","name":"exited-one"}`)
+		f.session(t, 103, `{"pid":103,"sessionId":"cccc","cwd":"`+linked+`-other","name":"elsewhere"}`)
+		f.session(t, 104, `not json`)
+		_, err := f.create(t, "topic", "origin/main")
+		wantRefusal(t, err, linked, "`builder-one`", "SendMessage", "second session")
+		for _, other := range []string{"exited-one", "elsewhere"} {
+			if strings.Contains(err.Error(), other) {
+				t.Errorf("refusal %q names session %s, which does not work in %s", err, other, linked)
+			}
+		}
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("names a live session without a name by its process", func(t *testing.T) {
+		f := newFixture(t, "src/repo")
+		linked := f.checkedOut(t, "", "topic", 105)
+		f.session(t, 105, `{"pid":105,"sessionId":"dddd","cwd":"`+linked+`"}`)
+		_, err := f.create(t, "topic", "origin/main")
+		wantRefusal(t, err, "process 105", "ListAgents", "SendMessage")
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("names the live session in the branch's own task worktree", func(t *testing.T) {
+		// The branch's worktree is where this command would put it, as
+		// when the command made it, so that path exists too.
+		f := newFixture(t, "src/repo")
+		linked := f.checkedOut(t, filepath.Join(f.root, "repo", "topic"), "topic", 106)
+		f.session(t, 106, `{"pid":106,"sessionId":"eeee","cwd":"`+linked+`","name":"builder-two"}`)
+		_, err := f.create(t, "topic", "origin/main")
+		wantRefusal(t, err, "already checked out in "+linked, "`builder-two`", "SendMessage")
 		f.wantNoWorktree(t)
 	})
 

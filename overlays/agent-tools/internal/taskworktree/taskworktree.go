@@ -14,8 +14,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -32,6 +35,95 @@ type Result struct {
 	// with no worktree, as a `git worktree add -b` the sandbox stopped
 	// halfway leaves it.
 	Recovered bool `json:"recovered"`
+}
+
+// Sessions are the Claude Code sessions running on this host, which Create
+// names when the branch it is asked for is checked out where one works.
+type Sessions struct {
+	// Dir holds the record Claude Code keeps of each session it runs, as
+	// <PID>.json; "" names none.
+	Dir string
+	// Alive reports whether process pid runs. A record outlives a session
+	// that crashed, so one whose process does not run is left out.
+	Alive func(pid int) bool
+}
+
+// ClaudeSessions are the sessions Claude Code records under $HOME in e,
+// checked for life with signal 0.
+func ClaudeSessions(e env.Env) Sessions {
+	s := Sessions{Alive: running}
+	if home := e.Get("HOME"); home != "" {
+		s.Dir = filepath.Join(home, ".claude", "sessions")
+	}
+	return s
+}
+
+// running reports whether process pid exists. EPERM says it does, though
+// it is not this user's to signal.
+func running(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// session is one live Claude Code session.
+type session struct {
+	pid  int
+	id   string
+	name string
+}
+
+// in is each live session whose working directory is worktree or inside
+// it, by process ID. Claude Code's record format is its own and
+// undocumented, so a record that does not parse is skipped, as is a
+// missing Dir.
+func (s Sessions) in(worktree string) []session {
+	if s.Dir == "" || s.Alive == nil {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(s.Dir, "*.json"))
+	worktree = resolved(worktree)
+	var found []session
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		var r struct {
+			PID       int    `json:"pid"`
+			SessionID string `json:"sessionId"`
+			Cwd       string `json:"cwd"`
+			Name      string `json:"name"`
+		}
+		if json.Unmarshal(data, &r) != nil || r.PID <= 0 || !filepath.IsAbs(r.Cwd) {
+			continue
+		}
+		if within(resolved(r.Cwd), worktree) && s.Alive(r.PID) {
+			found = append(found, session{pid: r.PID, id: r.SessionID, name: r.Name})
+		}
+	}
+	slices.SortFunc(found, func(a, b session) int { return a.pid - b.pid })
+	return found
+}
+
+// checkedOut is the refusal of branch b, checked out in the worktree at
+// path, which names each live session in sessions working there.
+func checkedOut(b branch, path string, sessions []session) error {
+	if len(sessions) == 0 {
+		return refusal.New("branch %s is already checked out in %s. Work there, entering it "+
+			"with EnterWorktree's `path`, or name another branch", b, path)
+	}
+	var named []string
+	for _, s := range sessions {
+		if s.name != "" {
+			named = append(named, fmt.Sprintf("Claude Code session `%s` (process %d)", s.name, s.pid))
+		} else {
+			named = append(named, fmt.Sprintf("an unnamed Claude Code session (process %d, session ID %s), "+
+				"which `ListAgents` lists by its name", s.pid, s.id))
+		}
+	}
+	return refusal.New("branch %s is already checked out in %s, where %s works. Hand the work to that "+
+		"session with `SendMessage`, its `to` the name `ListAgents` gives it, rather than open a second "+
+		"session in the same worktree; or name another branch", b, path, strings.Join(named, " and "))
 }
 
 // repo is a directory in the repository git acts on, and where git runs.
@@ -91,8 +183,9 @@ func Root(config string) (string, error) {
 // Create makes branch from base and its worktree under root, in the
 // repository containing dir, or recovers branch where it already points
 // at base with no worktree, with git run where ctx says (git.In). root is
-// absolute.
-func Create(ctx context.Context, dir, root, branchName, baseName string) (Result, error) {
+// absolute. Refusing a branch checked out in another worktree, it names
+// the sessions working there.
+func Create(ctx context.Context, dir, root string, sessions Sessions, branchName, baseName string) (Result, error) {
 	r := repo{g: git.In(ctx), dir: dir}
 	if err := r.g.CheckConfig(dir); err != nil {
 		return Result{}, err
@@ -114,6 +207,17 @@ func Create(ctx context.Context, dir, root, branchName, baseName string) (Result
 		return Result{}, refusal.New("the repository at %s is bare, so it has no main checkout to name its "+
 			"task worktrees by; run `git task-worktree` from a repository with a working tree", main.path)
 	}
+	// A branch checked out elsewhere is refused before its path is looked
+	// at: its worktree is most often the path this command would make.
+	at, err := r.run("rev-parse", "--verify", "--quiet", "refs/heads/"+string(b))
+	exists := err == nil
+	if exists {
+		for _, w := range trees {
+			if w.branch == "refs/heads/"+string(b) {
+				return Result{}, checkedOut(b, w.path, sessions.in(w.path))
+			}
+		}
+	}
 	target := filepath.Join(root, filepath.Base(main.path), filepath.FromSlash(string(b)))
 	if within(resolved(target), resolved(main.path)) {
 		return Result{}, refusal.New("the worktree %s would be in the repository's main checkout, %s, which "+
@@ -130,13 +234,7 @@ func Create(ctx context.Context, dir, root, branchName, baseName string) (Result
 			"EnterWorktree's `path`; otherwise name another branch", target, b)
 	}
 	result := Result{Branch: string(b), Base: from.ref, Commit: from.commit, Worktree: target}
-	if at, err := r.run("rev-parse", "--verify", "--quiet", "refs/heads/"+string(b)); err == nil {
-		for _, w := range trees {
-			if w.branch == "refs/heads/"+string(b) {
-				return Result{}, refusal.New("branch %s is already checked out in %s. Work there, entering it "+
-					"with EnterWorktree's `path`, or name another branch", b, w.path)
-			}
-		}
+	if exists {
 		if at != from.commit {
 			return Result{}, refusal.New("branch %s already exists, at %s, not at %s (%s). Name another "+
 				"branch, or pass the branch as its own base, `git task-worktree %s %s`, to make a worktree "+
