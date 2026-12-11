@@ -183,7 +183,8 @@ feedback list, runs in phases.
    decisions written into its task. It ports any experiment from its
    investigation worktree, committing none of the scratch tests as they are.
 4. **Publish**, once the operator's signing pass has pushed. Re-read each
-   thread, drop one already resolved or answered from its reply file,
+   thread, drop one already answered from its reply file (one its bot
+   resolved still gets its reply),
    re-check each drafted reply against the pushed code, then answer each
    thread as the `review-change` skill's Answering says. Update each
    description to the change as it stands.

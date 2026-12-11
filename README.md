@@ -260,7 +260,8 @@ guard's `sandboxedSyntax` lists, even inside quotes; the guard's refusal
 names what it found:
 
 - `gh-read`, a `gh` that runs only pull request, workflow run and
-  repository reads, and refuses `--web`, which opens a browser.
+  repository reads, and the `pull-requests` skill's GraphQL query for one
+  person's name and pronouns, and refuses `--web`, which opens a browser.
 - `agent-review`, whose Codex sandbox cannot start inside this one, which
   fetches pull requests with your login and writes the review records the
   sandbox denies. Every one of its subcommands is one an agent may run.

@@ -156,6 +156,35 @@ func (t tests) subcommands(plain string) {
 	}
 	t.refused(plain, "run", "view", "1", "-w")
 	t.refused(plain, "repo", "view", "o/r", "--web")
+	t.pronouns(plain)
+}
+
+// pronouns: of gh api, gh-read runs only the pull-requests skill's query
+// for one user's name and pronouns, with a valid GitHub login, and passes
+// it on without naming a repository.
+func (t tests) pronouns(plain string) {
+	query := func(login string) string { return `query=query{user(login:"` + login + `"){name pronouns}}` }
+	for _, login := range []string{"octo-cat", "a", strings.Repeat("a", 39)} {
+		t.passed(plain, " [api] [graphql] [-f] ["+query(login)+"]", "api", "graphql", "-f", query(login))
+	}
+	for _, args := range [][]string{
+		{"api", "graphql", "-f", "query=query{viewer{login}}"},
+		{"api", "graphql", "-f", "query=mutation{user(login:\"octo\"){name pronouns}}"},
+		{"api", "graphql", "-f", query("-octo")},
+		{"api", "graphql", "-f", query("octo-")},
+		{"api", "graphql", "-f", query("oc--to")},
+		{"api", "graphql", "-f", query(strings.Repeat("a", 40))},
+		{"api", "graphql", "-f", query(`octo"){name} viewer{login`)},
+		{"api", "graphql", "-f", query("")},
+		{"api", "graphql", "--raw-field", query("octo")},
+		{"api", "graphql", "-F", query("octo")},
+		{"api", "graphql", "-f", query("octo"), "--hostname", "evil.example"},
+		{"api", "graphql", "-f", query("octo"), "-f", "login=x"},
+		{"api", "graphql", "-f"},
+		{"api", "graphql"},
+	} {
+		t.refused(plain, args...)
+	}
 }
 
 // namedRepository: arguments that name a repository pass unchanged.

@@ -166,14 +166,41 @@ func TestMerge(t *testing.T) {
 		})
 	}
 
-	t.Run("refused/no terminal", func(t *testing.T) {
-		t.Parallel()
-		f, _ := mergeRepo(t, "")
-		noTTY(&f.ctx)
-		if _, err := Merge(f.ctx, "3", ""); !refusedWell(err) || len(f.writes) != 0 {
-			t.Errorf("no terminal: %v, writes %v", err, f.writes)
-		}
-	})
+	// Without a terminal, the line handed over keeps the method and runs
+	// alike pasted in fish, zsh and bash: a number without its #, and a
+	// branch single-quoted, or refused where a quote inside it would end
+	// that quoting (fish also reads \' there).
+	for _, c := range []struct{ name, target, method, line string }{
+		{"no terminal", "3", "", "agent-pr merge 3"},
+		{"no terminal/squash", "3", "squash", "agent-pr merge --method squash 3"},
+		{"no terminal/rebase", "3", "rebase", "agent-pr merge --method rebase 3"},
+		{"no terminal/#12", "#12", "", "agent-pr merge 12"},
+		{"no terminal/branch", "a;b$c", "", "agent-pr merge 'a;b$c'"},
+		{"no terminal/current branch", "", "", "agent-pr merge"},
+	} {
+		t.Run("refused/"+c.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := mergeRepo(t, "")
+			noTTY(&f.ctx)
+			if _, err := Merge(f.ctx, c.target, c.method); !handsToTerminal(err, c.line+"`") || len(f.writes) != 0 {
+				t.Errorf("%v, writes %v", err, f.writes)
+			}
+		})
+	}
+	// An escape character would reach the operator's terminal as input.
+	for _, target := range []string{"it's", `a\b`, "a\x1b[31mb"} {
+		t.Run("refused/no terminal/unquotable "+target, func(t *testing.T) {
+			t.Parallel()
+			f, _ := mergeRepo(t, "")
+			noTTY(&f.ctx)
+			_, err := Merge(f.ctx, target, "")
+			if !handsToTerminal(err, "agent-pr merge N`") || !strings.Contains(err.Error(), "N stands for the pull request's number") ||
+				strings.Contains(err.Error(), "`agent-pr merge "+target) || strings.Contains(err.Error(), "`agent-pr merge '"+target) ||
+				len(f.writes) != 0 {
+				t.Errorf("%v, writes %v", err, f.writes)
+			}
+		})
+	}
 
 	// GitHub's own refusal is reported as a failure, not a policy refusal.
 	t.Run("GitHub's 409", func(t *testing.T) {

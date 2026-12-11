@@ -10,13 +10,48 @@ import (
 
 // excludedNotAlone is why a command line is refused that names a command
 // Claude Code's sandbox excludes anywhere but as the whole line, with %s
-// the command.
-const excludedNotAlone = "`%s` is sure to run outside the sandbox only as a command line of its own: piped, chained, " +
+// the command and then its inPlaceOfCd.
+const excludedNotAlone = "`%[1]s` is sure to run outside the sandbox only as a command line of its own: piped, chained, " +
 	"redirected, after cd or an assignment, or inside another command, it may run sandboxed, where it fails as if " +
 	"it were missing. " +
-	"Run it bare, as a command of its own in a call of its own, with absolute paths and its own arguments " +
-	"in place of cd: `-R OWNER/NAME`, a PR number or branch, or the range, which `agent-review` resolves from " +
-	"any worktree of the repository."
+	"Run `%[1]s` bare, as a command of its own in a call of its own, with absolute paths and its own arguments " +
+	"in place of cd%[2]s."
+
+// inPlaceOfCd is, for each excluded program or subcommand with them, the
+// arguments that name what a cd before it would; excludedNotAlone gives
+// others none, since their arguments differ. gh-read's are gh 2.102's, as
+// mkGhRead in the Claude Code module lists which of its subcommands take
+// -R.
+var inPlaceOfCd = map[string]string{
+	"gh-read pr view":     ghPR,
+	"gh-read pr diff":     ghPR,
+	"gh-read pr checks":   ghPR,
+	"gh-read pr list":     ghRepo,
+	"gh-read pr status":   ghRepo,
+	"gh-read run view":    ghRun,
+	"gh-read run watch":   ghRun,
+	"gh-read run list":    ghRepo,
+	"gh-read repo view":   ": the repository as `OWNER/NAME` after `repo view`",
+	"gh-read api graphql": ": the pronoun query names no repository, so it needs none",
+	"agent-review":        ": a pull request as `OWNER/NAME#N`, or the range, which it resolves from any worktree of the repository",
+}
+
+const (
+	ghRepo = ": `-R OWNER/NAME`"
+	ghPR   = ghRepo + " and the pull request's number or branch"
+	ghRun  = ghRepo + " and the run's ID"
+)
+
+// cdAdvice is inPlaceOfCd's entry for the longest of the command words'
+// first three, the program first, that it holds, or none.
+func cdAdvice(words []string) string {
+	for n := min(3, len(words)); n > 0; n-- {
+		if advice, ok := inPlaceOfCd[strings.Join(words[:n], " ")]; ok {
+			return advice
+		}
+	}
+	return ""
+}
 
 // excludedSandboxed is why a line naming an excluded command is refused
 // for holding sandboxedSyntax, with %s the command and then the syntax
@@ -71,7 +106,14 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 	if len(patterns) == 0 {
 		return ""
 	}
-	named := firstCall(ctx, text, 0, func(c call) []string { return excludedCall(c, patterns) })
+	var words []string // the named call's, its program by base name
+	named := firstCall(ctx, text, 0, func(c call) []string {
+		pattern := excludedCall(c, patterns)
+		if pattern != nil {
+			words = append([]string{base(c.words[0])}, c.words[1:]...)
+		}
+		return pattern
+	})
 	if named == nil {
 		return ""
 	}
@@ -79,7 +121,7 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 		return fmt.Sprintf(excludedSandboxed, strings.Join(named, " "), strings.Join(found, ", "))
 	}
 	if !ExcludedAlone(text, named) {
-		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "))
+		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "), cdAdvice(words))
 	}
 	if slices.Equal(named, []string{"codex", "queue"}) && (unquoted(text, "${*?[") || dollarOutsideSingleQuotes(text)) {
 		return codexQueueExpands
@@ -165,15 +207,16 @@ func excludedPatterns(ctx context.Context) [][]string {
 // login, and fails with an error that reads as if there were no gh at all.
 const plainGh = "`gh` runs in the sandbox, which hides its login, so it cannot reach GitHub from here. " +
 	"Run `gh-read` with the same arguments, as a command of its own; it runs gh's reads of pull requests, runs " +
-	"and repositories, and says which when it refuses one. Make changes on GitHub with `agent-pr`, or put them in " +
-	"your report for the operator."
+	"and repositories and the pull-requests skill's pronoun query, and says which when it refuses one. " +
+	"Make changes on GitHub with `agent-pr`, or put them in your report for the operator."
 
 // ghReadRuns is what gh-read runs: the case at the top of mkGhRead in
 // modules/home-manager/claude/default.nix. Change the two together; a
 // read only one names is sent to a gh-read that refuses it, or left to
 // fail in the sandbox while gh-read could run it.
 var ghReadRuns = map[string]bool{"pr view": true, "pr list": true, "pr diff": true, "pr checks": true,
-	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true}
+	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true,
+	"api graphql": true}
 
 // checkPlainGh refuses a Claude Code command line that runs one of the
 // reads gh-read runs (ghReadRuns), where the sandbox excludes gh-read.

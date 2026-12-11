@@ -177,7 +177,7 @@ func TestReady(t *testing.T) {
 		f.ctx = alsoOutside(f.ctx, func(o *outside) {
 			o.openTTY = func() (io.ReadWriteCloser, error) { return nil, errors.New("no tty") }
 		})
-		if _, err := Ready(f.ctx, "3"); !refusedWell(err) || len(f.writes) != 0 {
+		if _, err := Ready(f.ctx, "3"); !handsToTerminal(err, "agent-pr ready 3") || len(f.writes) != 0 {
 			t.Fatalf("err %v, writes %v", err, f.writes)
 		}
 	})

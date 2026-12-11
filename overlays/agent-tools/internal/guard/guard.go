@@ -178,6 +178,12 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	shell, _, _ := shellCommand(in.ToolName, in.ToolInput, in.Cwd)
 	if claudeShell {
 		if reason := checkExcludedAlone(ctx, shell.text); reason != "" {
+			// Run alone, a command confirming on the operator's
+			// terminal would be refused all the same, so that refusal
+			// comes first.
+			if terminal := operatorTerminal(ctx, shell.text, who); terminal != "" {
+				return terminal, ""
+			}
 			return reason, ""
 		}
 	}
@@ -629,7 +635,7 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 	case name == "gh":
 		return checkGhCall(ctx, c, who, files, dir)
 	case name == "agent-pr":
-		return checkPrLoop(ctx, words[1:], who)
+		return checkPrLoop(ctx, words[1:], c.expands[1:], who)
 	case name == "agent-ops" && who == reviewer && (len(words) < 2 || words[1] != "setup-command"):
 		return reviewerReport
 	case name == "agent-review" && who == reviewer:
@@ -1197,32 +1203,93 @@ const reviewerGit = "A reviewer only reads. It runs git's reading commands (`log
 // nestedReview is why a reviewer may not start a review.
 const nestedReview = "A reviewer does not start a review of its own. Report your findings; whoever started you decides on another round."
 
+// ownTerminal ends the reason of each agent-pr command that confirms on
+// /dev/tty: a `!` line has none, and one joined to a push with && pushes
+// and then fails at the confirmation.
+const ownTerminal = " as a plain line for their own terminal, since a `!` line has no terminal, joined to no other command."
+
+// operatorTerminal is the refusal of the first agent-pr command in text
+// that confirms on the operator's terminal, or "". It reads text as
+// checkExcludedAlone does, and nothing more: no other rule of check, so
+// another command's refusal, such as a push's, does not hide it, and it
+// reads no file the exclusion check did not.
+func operatorTerminal(ctx context.Context, text string, who role) string {
+	reason := firstCall(ctx, text, 0, func(c call) []string {
+		if len(c.words) == 0 || c.expands[0] || base(c.words[0]) != "agent-pr" {
+			return nil
+		}
+		if r := checkPrLoop(ctx, c.words[1:], c.expands[1:], who); strings.HasSuffix(r, ownTerminal) {
+			return []string{r}
+		}
+		return nil
+	})
+	if reason == nil {
+		return ""
+	}
+	return reason[0]
+}
+
 // postByOperator is why no agent runs `agent-pr post`, which posts the
 // answers drafted to people's threads.
 const postByOperator = "Posting the answers to people's threads is the operator's, each confirmed on their terminal. " +
-	"Leave the drafts in the review record, and say in the report that they wait for `agent-pr post PR`."
+	"Leave the drafts in the review record, and hand the operator `agent-pr post PR`" + ownTerminal
 
 // mergeByOperator is why no agent runs `agent-pr merge`, which merges a
 // pull request and every open one below it in its GitHub stack.
 const mergeByOperator = "Merging is the operator's, confirmed on their terminal, and cannot be undone. " +
-	"Say in the report which pull request tops the stack to merge, for the operator to run `agent-pr merge PR`."
+	"Name the pull request that tops the stack to merge, and hand the operator `agent-pr merge PR`" + ownTerminal
 
 // replyByOperator is why no agent runs `agent-pr reply` outside a bots-mode
 // loop, where reply posts only once someone answers on a terminal, and a
 // harness can give an agent a terminal of its own.
-const replyByOperator = "Outside a bots-mode review loop, posting replies to bot threads is the operator's, each confirmed on their terminal. " +
-	"Put the reply file in the worktree, and say in the report that it waits for `agent-pr reply --from FILE --round N` there."
+const replyByOperator = "Outside a bots-mode review loop, posting replies to review threads is the operator's, each confirmed on their terminal. " +
+	"Put the reply file in the worktree, and hand the operator `agent-pr reply --from FILE --round N`, run there," + ownTerminal
 
 const readyByOperator = "Marking pull requests ready notifies reviewers and is the operator's decision. " +
-	"Hand the operator `agent-pr ready PR` after inspecting `agent-pr merge-preview PR`."
+	"After inspecting `agent-pr merge-preview PR`, hand the operator `agent-pr ready PR`" + ownTerminal
+
+// asksUsage reports whether agent-pr's arguments, which split says the
+// shell expands where expands does, only print its usage: `-h`, `--help`
+// or `help` first, or `-h` or `--help` anywhere after the subcommand,
+// among arguments none of which is another flag. prcli.Run moves flags
+// ahead of the other arguments and parses them before it acts, so with no
+// other flag nothing can take the help flag as its value or put it after
+// `--`; with one, it does not count. Nor does it with an argument the
+// guard cannot read as agent-pr will: one the shell expands, globs or
+// brace-expands, which may become a flag, or one holding < or >, which
+// may be a redirection (`x< --help` too), whose target agent-pr never sees.
+func asksUsage(args []string, expands []bool) bool {
+	for i, a := range args {
+		if expands[i] || strings.ContainsAny(a, "*?[{<>") {
+			return false
+		}
+	}
+	help := func(a string) bool { return a == "-h" || a == "--help" }
+	if len(args) > 0 && (help(args[0]) || args[0] == "help") {
+		return true
+	}
+	if len(args) < 2 {
+		return false
+	}
+	helps := 0
+	for _, a := range args[1:] {
+		switch {
+		case help(a):
+			helps++
+		case strings.HasPrefix(a, "-") && a != "-":
+			return false
+		}
+	}
+	return helps > 0
+}
 
 // checkPrLoop keeps the decisions that are the operator's: posting to
-// people's threads, posting to bot threads outside a bots-mode loop,
+// people's drafts, posting replies outside a bots-mode loop,
 // merging, and accepting a CI failure as not the PR's. The loop's mode is
 // the guard's own PR_LOOP_MODE, which review-loop sets for the session
-// and its hooks.
-func checkPrLoop(ctx context.Context, args []string, who role) string {
-	if len(args) == 0 {
+// and its hooks. A request for usage passes, in any role.
+func checkPrLoop(ctx context.Context, args []string, expands []bool, who role) string {
+	if len(args) == 0 || asksUsage(args, expands) {
 		return ""
 	}
 	// The rule allowing `Bash(agent-pr *)` in a loop session matches post and

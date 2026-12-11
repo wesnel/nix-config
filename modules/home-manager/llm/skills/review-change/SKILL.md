@@ -411,7 +411,9 @@ plan item it was found against, so the work stays in view after the
 thread.
 
 A bot whose `resolvesOwnThreads` is set resolves its own threads when it
-reviews again; leave those to it. A reviewer's finding has no thread: its
+reviews again; leave resolving those to it, and answer them all the same:
+`agent-pr reply --from` posts on a thread already resolved. A reviewer's
+finding has no thread: its
 outcome goes against its plan item ID and in the hand-back.
 
 ## Answering
@@ -437,18 +439,20 @@ outcome goes against its plan item ID and in the hand-back.
   `=== thread THREAD OUTCOME` line, or `=== thread THREAD OUTCOME resolve`
   where the outcome resolves, OUTCOME as Triage names it, then the reply.
   `agent-pr reply --from FILE --round N`, N the bot review round the
-  replies answer, posts them and logs each thread as `finding-settled`;
-  it takes only threads whose every comment is a configured bot's or the
-  operator's. In a bots-mode loop (`review-loop --bots`), run it once the
+  replies answer, posts them and logs each thread as `finding-settled`.
+  In a bots-mode loop it takes only threads whose every comment is a
+  configured bot's or the operator's; on the operator's terminal it takes
+  a person's thread too. In a bots-mode loop (`review-loop --bots`), run it once the
   fixes are pushed. Outside one, it posts only from the operator's
   terminal, confirming each reply: put the file in the worktree and hand
-  the operator that command, run in the worktree.
+  the operator a `cd WORKTREE` line, then that command on a line of its
+  own, both without `!`, since a `!` line has no terminal.
 - **After a round of bot fixes, in a loop or not:** once the fixes are
   pushed and the replies posted, ask each bot that had threads to review
   again, on every pull request whose head moved, without being asked. In a
   bots-mode loop, the `review-loop` skill's round does this. Outside one,
-  `agent-pr request` refuses, so the hand-back gives the operator one line,
-  to run once they have posted the replies: `git sign-pass --push`, naming
+  `agent-pr request` refuses, so the hand-back gives the operator one more
+  line, after the reply lines and joined to none of them: `git sign-pass --push`, naming
   the top of each stack as the `signing-pass` skill says, and a `gh pr edit
   N --add-reviewer @copilot` per pull request, all joined with `&&`. `gh pr
   edit` prints only the URL, and requested_reviewers stays empty for a bot;
@@ -471,5 +475,7 @@ outcome goes against its plan item ID and in the hand-back.
   --outcome OUTCOME`, and commit the fixups. Push nothing and post
   nothing: the operator reads the fixups and drafts, pushes with `git
   sign-pass --push`, and posts with `agent-pr post` from a terminal.
-  Outside people mode, a person's thread goes in the hand-back with its
-  proposed answer.
+  Outside people mode, write its reply in a reply file as for a bot's
+  thread, for the operator to post from their terminal. In a bots-mode
+  loop, which posts to bot threads alone, keep that reply in a file of its
+  own and name it in the hand-back.

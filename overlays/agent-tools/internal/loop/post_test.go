@@ -40,6 +40,14 @@ func noTTY(ctx *context.Context) {
 	})
 }
 
+// handsToTerminal reports whether a refusal for want of a terminal says to
+// hand command over as a plain line for the operator's own terminal, since
+// a `!` line in the session has no terminal either.
+func handsToTerminal(err error, command string) bool {
+	return refusedWell(err) && strings.Contains(err.Error(), "`"+command) &&
+		strings.Contains(err.Error(), "a `!` line has none") && strings.Contains(err.Error(), "joined to no other command")
+}
+
 // draftedRepo is fakeRepo in a people-mode loop with PR 2's record written,
 // a draft for its person's thread, human2, and the bot's, bot2.
 func draftedRepo(t *testing.T) (*fakeGitHub, *[]string) {
@@ -196,7 +204,7 @@ func TestPost(t *testing.T) {
 		t.Parallel()
 		f, _ := draftedRepo(t)
 		noTTY(&f.ctx)
-		if _, err := Post(f.ctx, 2, nil); !refusedWell(err) || len(f.replies) != 0 {
+		if _, err := Post(f.ctx, 2, nil); !handsToTerminal(err, "agent-pr post 2") || len(f.replies) != 0 {
 			t.Errorf("no terminal: %v, %v", err, f.replies)
 		}
 	})

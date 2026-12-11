@@ -123,8 +123,11 @@ joined with `&&`, paths and arguments spelled out, in the syntax fish,
 zsh and bash all read alike. Claude Code runs a `!` line in zsh, while
 the operator's terminal is fish, so a loop, `set` or `$var` written for
 either one fails in the other. Begin it with `!` in Claude Code and Codex,
-which run such a line in the session; leave it plain in agent-shell, and
-when its output shows a secret.
+which run such a line in the session; leave it plain in agent-shell,
+when its output shows a secret, and for a command that confirms on the
+terminal (`agent-pr reply --from`, `post`, `ready`, `merge`), which a `!`
+line has none of: give that one a line of its own, after a `cd` line when
+it runs in a worktree.
 
 ## Linux debugging guest
 

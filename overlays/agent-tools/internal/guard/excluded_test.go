@@ -84,6 +84,8 @@ func TestExcludedAlone(t *testing.T) {
 		// gh cannot read its login in the sandbox, in any form.
 		{"gh pr view 5 -R o/r", true, "`gh-read`"},
 		{"gh run watch 5 -R o/r", true, "`gh-read`"},
+		// gh-read runs the pull-requests skill's pronoun query.
+		{`gh api graphql -f query='query{user(login:"octocat"){name pronouns}}'`, true, "`gh-read`"},
 	} {
 		for i, form := range forms {
 			line, deny := form(c.cmd), i > 0 || c.aloneDeny
@@ -98,6 +100,28 @@ func TestExcludedAlone(t *testing.T) {
 				}
 			})
 		}
+	}
+	// After cd, the reason names the refused command's own arguments that
+	// take cd's place, and none of another command's: gh-read's differ by
+	// subcommand, as gh 2.102's do (`repo view` takes no -R).
+	for _, c := range []struct{ cmd, says, not string }{
+		{"gh-read pr view 5", "`-R OWNER/NAME` and the pull request's number or branch", "agent-review"},
+		{"gh-read pr list", "`-R OWNER/NAME`", "number or branch"},
+		{"gh-read run view 5", "`-R OWNER/NAME` and the run's ID", "number or branch"},
+		{"gh-read repo view", "`OWNER/NAME` after `repo view`", "-R"},
+		{`gh-read api graphql -f query='query{user(login:"octo"){name pronouns}}'`, "names no repository", "OWNER/NAME"},
+		{"agent-review main..topic", "OWNER/NAME#N", "`-R OWNER/NAME`"},
+		{"agent-plan log /p.org --item S1 --kind done", "absolute paths", "`-R OWNER/NAME`"},
+		{"agent-pr wait ci 5", "absolute paths", "agent-review"},
+	} {
+		line := "cd " + work + " && " + c.cmd
+		t.Run(caseName(true, line), func(t *testing.T) {
+			t.Parallel()
+			decision, reason := hook(t, line, false)
+			if decision != "deny" || !strings.Contains(reason, c.says) || strings.Contains(reason, c.not) {
+				t.Errorf("decision %q, reason %q", decision, reason)
+			}
+		})
 	}
 	// Syntax Claude Code reads as more than one command even inside quotes,
 	// each beside a line it was seen running outside the sandbox, so a
@@ -214,7 +238,7 @@ func TestExcludedAlone(t *testing.T) {
 		{"agent-pr wait ci 5 # comment > x", false},
 		{"gh --version", false},
 		// Not a read gh-read runs: it is left to fail, or not, as it would.
-		{"gh api graphql -f query=x", false},
+		{"gh api repos/o/r", false},
 		{"gh issue view 5 -R o/r", false},
 		{"gh issue list -R o/r", false},
 		{"gh auth status", false},

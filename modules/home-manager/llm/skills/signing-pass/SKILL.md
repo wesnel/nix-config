@@ -125,7 +125,10 @@ remote's default branch.
 When the fixups answer a review bot's threads outside a bots-mode loop,
 the push line you hand over also asks the bots to review again; the
 operator runs it once they have posted the replies, as the
-`review-change` skill's Answering says.
+`review-change` skill's Answering says. Keep it apart from the
+`agent-pr reply --from` line: that one confirms on the operator's
+terminal, which a `!` line has none of, so it goes plain on a line of
+its own.
 
 For more than one branch to sign, hand over one command that names the top of
 every stack, with `-C` any worktree of the repository:
