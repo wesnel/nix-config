@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -22,18 +23,16 @@ func TestPendingPlanReview(t *testing.T) {
 	// reviewing makes the plan and returns its task worktree, a linked
 	// worktree of a repository on a branch of its own, which the plan names
 	// with the session, as the owner fence lets the main thread edit; a
-	// scratch directory, the plan, and a function that runs the hook on a
-	// call of tool with input and returns its decision and reason.
-	reviewing := func(t *testing.T) (repo, scratch string, p plans.Plan, call func(session, tool string, input map[string]string, agent ...string) (string, string)) {
+	// scratch directory, the plan, a function that runs the hook on a call
+	// of tool with input and returns its decision and reason, and the
+	// context the hook runs under.
+	reviewing := func(t *testing.T) (work, scratch string, p plans.Plan, call func(session, tool string, input map[string]string, agent ...string) (string, string), ctx context.Context) {
 		t.Helper()
-		root, _ := filepath.EvalSymlinks(t.TempDir())
-		main := filepath.Join(root, "main")
-		repo, scratch = filepath.Join(root, "repo"), filepath.Join(root, "scratch")
-		os.Mkdir(main, 0o755)
+		root := madeReal(t, t.TempDir())
+		scratch = filepath.Join(root, "scratch")
 		os.Mkdir(scratch, 0o755)
-		gitIn(t, main, "init", "-q", "-b", "main")
-		gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
-		gitIn(t, main, "worktree", "add", "-q", "-b", "loop", repo)
+		r := newRepo(t, filepath.Join(root, "main"), "main")
+		work = r.add(filepath.Join(root, "repo"), "loop").top
 		old := scratchRoots
 		scratchRoots = func(env.Env) []string { return []string{scratch} }
 		t.Cleanup(func() { scratchRoots = old })
@@ -41,9 +40,9 @@ func TestPendingPlanReview(t *testing.T) {
 		config := filepath.Join(root, "config.json")
 		data, _ := json.Marshal(map[string]any{"plans": c})
 		os.WriteFile(config, data, 0o644)
-		t.Setenv("AGENT_TOOLS_CONFIG", config)
-		made, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
-			Worktrees: []string{repo}, Sessions: []string{"claude:s1"}}, time.Now())
+		ctx = withRepos(t, withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config), []*repo{r})
+		made, err := c.New(ctx, plans.NewOptions{Title: "Add the loop", Slug: "loop", Branches: []string{"main..loop"},
+			Worktrees: []string{work}, Sessions: []string{"claude:s1"}}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,13 +51,13 @@ func TestPendingPlanReview(t *testing.T) {
 		}
 		call = func(session, tool string, input map[string]string, agent ...string) (string, string) {
 			t.Helper()
-			fields := map[string]any{"session_id": session, "tool_name": tool, "cwd": repo, "tool_input": input}
+			fields := map[string]any{"session_id": session, "tool_name": tool, "cwd": work, "tool_input": input}
 			if len(agent) > 0 {
 				fields["agent_id"] = agent[0]
 			}
 			event, _ := json.Marshal(fields)
 			var out bytes.Buffer
-			Main(env.With(t.Context(), env.Process()), []string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
+			mainIn(ctx, []string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
 			var got struct {
 				Specific struct {
 					Decision string `json:"permissionDecision"`
@@ -68,7 +67,7 @@ func TestPendingPlanReview(t *testing.T) {
 			json.Unmarshal(out.Bytes(), &got)
 			return got.Specific.Decision, got.Specific.Reason
 		}
-		return repo, scratch, p, call
+		return work, scratch, p, call, ctx
 	}
 	record := func(t *testing.T, p plans.Plan, kind string) {
 		t.Helper()
@@ -81,7 +80,7 @@ func TestPendingPlanReview(t *testing.T) {
 	}
 
 	t.Run("refused while the review is pending", func(t *testing.T) {
-		repo, _, p, call := reviewing(t)
+		repo, _, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		decision, reason := call("s1", "Write", edit(filepath.Join(repo, "a.go")))
 		if decision != "deny" || !strings.Contains(reason, "plan-reviewed") || !strings.Contains(reason, p.File()) ||
@@ -91,7 +90,7 @@ func TestPendingPlanReview(t *testing.T) {
 	})
 
 	t.Run("a shell write refused while pending", func(t *testing.T) {
-		repo, _, p, call := reviewing(t)
+		repo, _, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		decision, reason := call("s1", "Bash", map[string]string{"command": "echo x > " + filepath.Join(repo, "b.txt")})
 		if decision != "deny" || !strings.Contains(reason, "plan-reviewed") {
@@ -100,7 +99,7 @@ func TestPendingPlanReview(t *testing.T) {
 	})
 
 	t.Run("scratch allowed while pending", func(t *testing.T) {
-		_, scratch, p, call := reviewing(t)
+		_, scratch, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		if decision, reason := call("s1", "Write", edit(filepath.Join(scratch, "notes.md"))); decision == "deny" {
 			t.Errorf("decision %q, reason %q", decision, reason)
@@ -111,7 +110,7 @@ func TestPendingPlanReview(t *testing.T) {
 	// pending review, which costs a read of every plan the session names;
 	// one that touches the repository does.
 	t.Run("an open-only call reads no plan", func(t *testing.T) {
-		_, scratch, p, call := reviewing(t)
+		_, scratch, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		reads := 0
 		old := pendingPlanReview
@@ -131,7 +130,7 @@ func TestPendingPlanReview(t *testing.T) {
 	})
 
 	t.Run("allowed once plan-reviewed is logged", func(t *testing.T) {
-		repo, _, p, call := reviewing(t)
+		repo, _, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		if _, err := p.Log(plans.Event{Kind: "plan-reviewed", Item: p.Name, Summary: "no findings"}, time.Now()); err != nil {
 			t.Fatal(err)
@@ -142,7 +141,7 @@ func TestPendingPlanReview(t *testing.T) {
 	})
 
 	t.Run("allowed with no review started", func(t *testing.T) {
-		repo, _, _, call := reviewing(t)
+		repo, _, _, call, _ := reviewing(t)
 		if decision, reason := call("s1", "Write", edit(filepath.Join(repo, "a.go"))); decision == "deny" {
 			t.Errorf("decision %q, reason %q", decision, reason)
 		}
@@ -321,7 +320,7 @@ func TestPendingPlanReview(t *testing.T) {
 			{"cd SCRATCH && ./probe.sh", false},
 		} {
 			t.Run(c.command, func(t *testing.T) {
-				repo, scratch, p, call := reviewing(t)
+				repo, scratch, p, call, _ := reviewing(t)
 				record(t, p, plans.DesignReviewStarted)
 				// The directories hold the test's name, which may hold && or
 				// spaces: quoted, they stay one word.
@@ -339,7 +338,7 @@ func TestPendingPlanReview(t *testing.T) {
 		}
 		// The same run is free once the review is answered: the hold, not
 		// another rule, refused it.
-		_, _, p, call := reviewing(t)
+		_, _, p, call, _ := reviewing(t)
 		record(t, p, plans.DesignReviewStarted)
 		if _, err := p.Log(plans.Event{Kind: "plan-reviewed", Item: p.Name, Summary: "no findings"}, time.Now()); err != nil {
 			t.Fatal(err)
@@ -366,7 +365,7 @@ func TestPendingPlanReview(t *testing.T) {
 			{"write_stdin", map[string]string{"chars": "ls\n"}, "a directory the guard cannot work out"},
 		} {
 			t.Run(c.tool+" "+c.input["command"]+c.input["chars"], func(t *testing.T) {
-				_, scratch, p, call := reviewing(t)
+				_, scratch, p, call, _ := reviewing(t)
 				record(t, p, plans.DesignReviewStarted)
 				input := map[string]string{}
 				for k, v := range c.input {
@@ -383,12 +382,12 @@ func TestPendingPlanReview(t *testing.T) {
 	// Both sessions are listed in the plan; only the one that started the
 	// review is held.
 	t.Run("another session of the same plan allowed", func(t *testing.T) {
-		repo, _, _, call := reviewing(t)
-		c, err := plans.Load(env.Process())
+		repo, _, _, call, ctx := reviewing(t)
+		c, err := plans.Load(env.From(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
-		made, err := c.New(t.Context(), plans.NewOptions{Title: "Share the loop", Slug: "shared", Worktrees: []string{repo},
+		made, err := c.New(ctx, plans.NewOptions{Title: "Share the loop", Slug: "shared", Worktrees: []string{repo},
 			Sessions: []string{"claude:s1", "claude:s9"}}, time.Now())
 		if err != nil {
 			t.Fatal(err)
@@ -410,12 +409,12 @@ func TestPendingPlanReview(t *testing.T) {
 	// of them: here the older plan, which a lookup of the session's newest
 	// plan alone would miss.
 	t.Run("a review pending in the session's older plan holds", func(t *testing.T) {
-		repo, _, older, call := reviewing(t)
-		c, err := plans.Load(env.Process())
+		repo, _, older, call, ctx := reviewing(t)
+		c, err := plans.Load(env.From(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.New(t.Context(), plans.NewOptions{Title: "Fix the loop", Slug: "fix-loop", Sessions: []string{"claude:s1"}},
+		if _, err := c.New(ctx, plans.NewOptions{Title: "Fix the loop", Slug: "fix-loop", Sessions: []string{"claude:s1"}},
 			time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +428,7 @@ func TestPendingPlanReview(t *testing.T) {
 	// A sub-agent is held to its own worktree already; the coordinator's
 	// pending review does not stall it there.
 	t.Run("a sub-agent's edit in its own worktree allowed", func(t *testing.T) {
-		repo, _, p, call := reviewing(t)
+		repo, _, p, call, _ := reviewing(t)
 		if _, err := p.SetOwner(repo, "a1", time.Now()); err != nil {
 			t.Fatal(err)
 		}

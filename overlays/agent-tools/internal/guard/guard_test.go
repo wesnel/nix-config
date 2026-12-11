@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -404,8 +405,11 @@ func TestPolicy(t *testing.T) {
 		Deny    []string `json:"deny"`
 		Allow   []string `json:"allow"`
 	}
-	fixtureDirs := map[string]func() string{
-		"conflict-markers-staged": func() string { return filepath.Join(fixture(t, markerRepos), "staged") },
+	fixtureDirs := map[string]func(*testing.T, context.Context) context.Context{
+		"conflict-markers-staged": func(t *testing.T, ctx context.Context) context.Context {
+			root, ctx := markerRepos(t, ctx)
+			return inDir(ctx, filepath.Join(root, "staged"))
+		},
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -423,11 +427,11 @@ func TestPolicy(t *testing.T) {
 			}
 			ctx := ctx
 			if r.Fixture != "" {
-				dir, ok := fixtureDirs[r.Fixture]
+				in, ok := fixtureDirs[r.Fixture]
 				if !ok {
 					t.Fatalf("%s: no fixture %q", r.Why, r.Fixture)
 				}
-				ctx = inDir(ctx, dir())
+				ctx = in(t, ctx)
 			}
 			scope, ok := scopes[r.Scope]
 			if !ok {
@@ -800,14 +804,12 @@ func TestReviewerGit(t *testing.T) {
 func TestReviewerScratchRepo(t *testing.T) {
 	t.Parallel()
 	// The checkout is a linked worktree of a repository outside scratch.
-	repo, checkout, scratch := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "w"), t.TempDir()
-	gitIn(t, filepath.Dir(repo), "init", "-q", "-b", "main", repo)
-	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, repo, "worktree", "add", "-q", "-b", "feat", checkout)
+	checkout, scratch := filepath.Join(t.TempDir(), "w"), t.TempDir()
+	reviewed := newRepo(t, filepath.Join(t.TempDir(), "repo"), "main")
+	feat := reviewed.add(checkout, "feat")
 	if err := os.Mkdir(filepath.Join(checkout, "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ctx := withVars(guardCtx(t), "TMPDIR="+scratch)
 	dir := func(name string) string {
 		d := filepath.Join(scratch, name)
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -817,10 +819,10 @@ func TestReviewerScratchRepo(t *testing.T) {
 	}
 	x := dir("x")
 	own := dir("own") // a repository of the reviewer's own
-	gitIn(t, own, "init", "-q")
-	gitIn(t, own, "commit", "-q", "--allow-empty", "-m", "own")
+	repos := []*repo{reviewed, newRepo(t, own, "main")}
 	// `cp -R CHECKOUT copy` copies the worktree's .git file, which leads
-	// back to the reviewed repository.
+	// back to the reviewed repository: git opens the copy as that
+	// worktree, though it does not list it.
 	copied := dir("copy")
 	gitfile, err := os.ReadFile(filepath.Join(checkout, ".git"))
 	if err != nil {
@@ -829,15 +831,20 @@ func TestReviewerScratchRepo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(copied, ".git"), gitfile, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	copy := &repo{t: t, common: reviewed.common, subjects: reviewed.subjects}
+	copy.worktrees = []*worktree{{repo: copy, top: madeReal(t, copied), gitDir: feat.gitDir, branch: "feat", head: feat.head}}
 	// A link from scratch into the checkout.
 	linked := dir("linked")
 	if err := os.Symlink(filepath.Join(checkout, "sub"), filepath.Join(linked, "link")); err != nil {
 		t.Fatal(err)
 	}
-	// A repository in scratch whose work tree is the checkout.
+	// A repository in scratch whose work tree, core.worktree, is the
+	// checkout.
 	elsewhere := dir("elsewhere")
-	gitIn(t, elsewhere, "init", "-q")
-	gitIn(t, elsewhere, "config", "core.worktree", checkout)
+	other := newRepo(t, elsewhere, "main")
+	other.main().replies = []gittest.Reply{{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: feat.top + "\n"}}
+	repos = append(repos, copy, other)
+	ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch)
 	inner := dir("repo") // a checkout inside scratch
 	// A temporary directory of this test's that is not under the guard's
 	// $TMPDIR, scratch, though it may be under this process's.
@@ -929,17 +936,21 @@ func TestReviewerScratchRepo(t *testing.T) {
 func TestGitShellAlias(t *testing.T) {
 	t.Parallel()
 	scratch := t.TempDir()
-	ctx := withVars(guardCtx(t), "TMPDIR="+scratch)
-	// Configuration files a command may name as git's global or system one.
-	for name, text := range map[string]string{
-		"alias":   "[alias]\n\tp = !git push\n",
-		"include": "[include]\n\tpath = elsewhere\n",
-		"plain":   "[user]\n\tname = x\n[alias]\n\tst = status\n\ts = !git status\n",
+	// Configuration files a command may name as git's global or system
+	// one, and what `git config --file FILE --null --list` prints of each.
+	var listed []gittest.Reply
+	for name, file := range map[string]struct{ text, list string }{
+		"alias":   {"[alias]\n\tp = !git push\n", "alias.p\n!git push\x00"},
+		"include": {"[include]\n\tpath = elsewhere\n", "include.path\nelsewhere\x00"},
+		"plain":   {"[user]\n\tname = x\n[alias]\n\tst = status\n\ts = !git status\n", "user.name\nx\x00alias.st\nstatus\x00alias.s\n!git status\x00"},
 	} {
-		if err := os.WriteFile(filepath.Join(scratch, name), []byte(text), 0o600); err != nil {
+		path := filepath.Join(scratch, name)
+		if err := os.WriteFile(path, []byte(file.text), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		listed = append(listed, gittest.Reply{Args: []string{"config", "--file", path, "--null", "--list"}, Stdout: file.list})
 	}
+	ctx := withVars(withRepos(t, guardCtx(t), nil, listed...), "TMPDIR="+scratch)
 	checkout := t.TempDir()
 	ctx = inDir(ctx, checkout)
 	for _, c := range []struct {
@@ -1020,212 +1031,157 @@ func TestGitShellAlias(t *testing.T) {
 }
 
 // TestOpenedRepo holds the scratch rule's look at a repository to git's own
-// answer, refusing when git errs or hangs there.
+// answer, refusing when git errs there.
 func TestOpenedRepo(t *testing.T) {
-	scratch := t.TempDir()
+	t.Parallel()
+	scratch, _ := filepath.EvalSymlinks(t.TempDir())
 	own := filepath.Join(scratch, "own")
-	gitIn(t, scratch, "init", "-q", own)
+	r := newRepo(t, own, "main")
 	empty := filepath.Join(scratch, "empty")
-	if err := os.Mkdir(empty, 0o700); err != nil {
-		t.Fatal(err)
+	mkdir(t, empty)
+	ctx := withRepos(t, guardCtx(t), []*repo{r})
+	want := []string{filepath.Join(own, ".git"), filepath.Join(own, ".git"), own}
+	if paths, ok := openedRepo(ctx, own); !ok || !slices.Equal(paths, want) {
+		t.Errorf("a repository of its own: %q, %v; want %q", paths, ok, want)
 	}
-	if paths, ok := openedRepo(guardCtx(t), own); !ok || len(paths) != 3 {
-		t.Errorf("a repository of its own: %q, %v", paths, ok)
+	// In its git directory, git finds no work tree.
+	if paths, ok := openedRepo(ctx, filepath.Join(own, ".git")); !ok || !slices.Equal(paths, want[:2]) {
+		t.Errorf("its git directory: %q, %v; want %q", paths, ok, want[:2])
 	}
 	for _, dir := range []string{empty, filepath.Join(scratch, "missing")} {
-		if paths, ok := openedRepo(guardCtx(t), dir); !ok || len(paths) != 0 {
+		if paths, ok := openedRepo(ctx, dir); !ok || len(paths) != 0 {
 			t.Errorf("no repository yet in %s: %q, %v", dir, paths, ok)
 		}
 	}
-	// A git that fails otherwise, or does not answer in time, is a refusal.
-	fake := t.TempDir()
-	for name, script := range map[string]string{
-		"fails": "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-		"hangs": "#!/bin/sh\nexec sleep 30\n",
+	// A git that fails otherwise is a refusal.
+	dubious := withRepos(t, guardCtx(t), nil, gittest.Reply{Args: []string{"rev-parse"}, Code: 128,
+		Stderr: "fatal: detected dubious ownership in repository at '" + own + "'\n"})
+	if paths, ok := openedRepo(dubious, own); ok {
+		t.Errorf("git failing: %q passed", paths)
+	}
+}
+
+// stallingAt is ctx with git answered by answer, but for the first git
+// whose arguments hold word, or any git where word is "": that one ends
+// ctx before it answers, so timedGit finds the git's context done when it
+// returns, as when a git outlives its deadline.
+func stallingAt(ctx context.Context, answer git.Answer, word string) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	return git.Fake(ctx, func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+		if word == "" || slices.Contains(args, word) {
+			cancel()
+			return nil, "", 0
+		}
+		return answer(dir, env, stdin, args)
+	})
+}
+
+// baselineSays runs the baseline hook under ctx on event and returns its
+// decision and reason.
+func baselineSays(ctx context.Context, event map[string]any) (decision, reason string) {
+	data, _ := json.Marshal(event)
+	var out bytes.Buffer
+	mainIn(ctx, []string{"--baseline"}, bytes.NewReader(data), &out, io.Discard)
+	var got struct {
+		Out struct {
+			Decision string `json:"permissionDecision"`
+			Reason   string `json:"permissionDecisionReason"`
+		} `json:"hookSpecificOutput"`
+	}
+	json.Unmarshal(out.Bytes(), &got)
+	return got.Out.Decision, got.Out.Reason
+}
+
+// TestGitDeadline covers a call during which a git the guard runs does not
+// answer within its deadline (gitStalled): the call is refused, saying so,
+// rather than judged on what git did not say. How long the guard waits, and
+// that it waits on no later git, the fake cannot show: a git it answers
+// returns when its answer does. That the guard ends a git that never
+// answers at its own deadline, a Stalled answer under a shorter one shows.
+func TestGitDeadline(t *testing.T) {
+	t.Parallel()
+	bash := func(dir, command string) map[string]any {
+		return map[string]any{"tool_name": "Bash", "cwd": dir, "tool_input": map[string]string{"command": command}}
+	}
+	for name, at := range map[string]func(dir string) map[string]any{
+		"a commit": func(dir string) map[string]any { return bash(dir, "git commit -m x") },
+		"a reset":  func(dir string) map[string]any { return bash(dir, "git reset --hard") },
+		// checkOwner, after check, looks up the worktree the file is in.
+		"a sub-agent's edit": func(dir string) map[string]any {
+			return map[string]any{"tool_name": "Write", "cwd": dir, "agent_id": "a1",
+				"tool_input": map[string]string{"file_path": filepath.Join(dir, "notes.txt"), "content": "x"}}
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if err := os.WriteFile(filepath.Join(fake, "git"), []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			old := repoTimeout
-			repoTimeout = 200 * time.Millisecond
-			t.Cleanup(func() { repoTimeout = old })
-			if paths, ok := openedRepo(withVars(guardCtx(t), "PATH="+fake), own); ok {
-				t.Errorf("git %s: %q passed", name, paths)
+		t.Run(caseName(true, name), func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t, filepath.Join(madeReal(t, t.TempDir()), "repo"), "main")
+			ctx := stallingAt(guardCtx(t), reposAnswer(t, []*repo{r}), "")
+			if d, reason := baselineSays(ctx, at(r.main().top)); d != "deny" || reason != stalledGit {
+				t.Errorf("%s, %q; want the stalled git's refusal", d, reason)
 			}
 		})
 	}
 
-	// A git found in a relative PATH entry is refused with exec.ErrDot, as
-	// exec.LookPath refuses it, though the same git answers from an absolute
-	// entry.
-	t.Run("relative PATH entry", func(t *testing.T) {
-		answers := t.TempDir()
-		if err := os.WriteFile(filepath.Join(answers, "git"), []byte("#!/bin/sh\necho /x\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if paths, ok := openedRepo(withVars(guardCtx(t), "PATH="+answers), own); !ok || len(paths) != 2 {
-			t.Fatalf("a git in an absolute entry: %q, %v; want its two answers", paths, ok)
-		}
-		wd, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
-		rel, err := filepath.Rel(wd, answers)
-		if err != nil {
-			t.Skipf("no relative path from %s to %s: %v", wd, answers, err)
-		}
-		if paths, ok := openedRepo(withVars(guardCtx(t), "PATH="+rel), own); ok {
-			t.Errorf("a git in a relative entry ran: %q", paths)
-		}
-	})
-}
-
-// TestGitDeadline holds the hook to a deadline in a repository whose git
-// does not answer, as one whose .git/config is a FIFO with no writer: it
-// refuses the call rather than stall the session, and once one git has
-// stalled it waits on no other, so the whole hook takes about one
-// deadline.
-func TestGitDeadline(t *testing.T) {
-	repo := filepath.Join(t.TempDir(), "repo")
-	gitIn(t, filepath.Dir(repo), "init", "-q", repo)
-	config := filepath.Join(repo, ".git", "config")
-	if err := os.Remove(config); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(config, 0o600); err != nil {
-		t.Skip(err)
-	}
-	// A git still waiting on the FIFO reads an empty config and goes on.
-	t.Cleanup(func() {
-		if f, err := os.OpenFile(config, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
-			f.Close()
-		}
-	})
-	old := repoTimeout
-	repoTimeout = 500 * time.Millisecond
-	t.Cleanup(func() { repoTimeout = old })
-	bash := func(command string) map[string]any {
-		return map[string]any{"tool_name": "Bash", "cwd": repo, "tool_input": map[string]string{"command": command}}
-	}
-	for name, event := range map[string]map[string]any{
-		"a commit": bash("git commit -m x"),
-		"a reset":  bash("git reset --hard"),
-		// checkOwner, after check, looks up the worktree the file is in.
-		"a sub-agent's edit": {"tool_name": "Write", "cwd": repo, "agent_id": "a1",
-			"tool_input": map[string]string{"file_path": filepath.Join(repo, "notes.txt"), "content": "x"}},
-	} {
-		t.Run(caseName(true, name), func(t *testing.T) { hookRefusesWithin(t, guardCtx(t), event, unstalled) })
-	}
-	// Each commit on the line has a git of its own run for it, eight
-	// deadlines in all were each to wait out its own.
-	t.Run(caseName(true, "several queries"), func(t *testing.T) {
-		hookRefusesWithin(t, guardCtx(t), bash(strings.Repeat("git commit -m x; ", 7)+"git commit -m x"), 3*repoTimeout)
-	})
-	// A git whose child keeps its output open after it exits, as an
-	// fsmonitor hook may, is waited for no longer than a git that hangs.
-	t.Run(caseName(true, "a git whose child holds its output"), func(t *testing.T) {
-		plain := filepath.Join(t.TempDir(), "plain")
-		gitIn(t, filepath.Dir(plain), "init", "-q", plain)
-		real, err := exec.LookPath("git")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fake := t.TempDir()
-		script := "#!/bin/sh\n(sleep 5) &\nexec " + real + " \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(fake, "git"), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		ctx := guardCtx(t)
-		ctx = withVars(ctx, "PATH="+fake+string(os.PathListSeparator)+env.From(ctx).Get("PATH"))
-		hookRefusesWithin(t, ctx, map[string]any{"tool_name": "Bash", "cwd": plain,
-			"tool_input": map[string]string{"command": "git commit -m x"}}, 3*repoTimeout)
-	})
 	// branchHint, which runs once every rule has passed, reads the branch
 	// of the edit's worktree for the session's plan; a git that does not
-	// answer there refuses the edit too. This git stalls on that read
-	// (--show-current) alone. The refused edit notes nothing in the plan:
-	// the branch of the last edit stays the one before it.
+	// answer there refuses the edit too, and the plan notes nothing: the
+	// branch of the last edit stays the one before it.
 	t.Run(caseName(true, "a session's edit whose branch lookup stalls"), func(t *testing.T) {
-		root := t.TempDir()
-		plain := filepath.Join(root, "plain")
-		gitIn(t, root, "init", "-q", "-b", "main", plain)
-		gitIn(t, plain, "commit", "-q", "--allow-empty", "-m", "x")
-		c := plans.Config{Dir: filepath.Join(root, "agents"), Host: "box"}
-		config := filepath.Join(root, "config.json")
-		data, _ := json.Marshal(map[string]any{"plans": c})
-		os.WriteFile(config, data, 0o644)
-		if _, err := c.New(t.Context(), plans.NewOptions{Title: "Add the loop", Slug: "loop", Sessions: []string{"claude:s1"}},
-			time.Now()); err != nil {
-			t.Fatal(err)
+		t.Parallel()
+		h := newHinting(t)
+		h.edit("s1", "Edit", filepath.Join(h.main, "a.go"))
+		ctx := stallingAt(h.ctx, reposAnswer(t, []*repo{h.feature.repo}), "--show-current")
+		edit := map[string]any{"tool_name": "Write", "cwd": h.main, "session_id": "s1",
+			"tool_input": map[string]string{"file_path": filepath.Join(h.linked, "notes.txt"), "content": "x"}}
+		if d, reason := baselineSays(ctx, edit); d != "deny" || reason != stalledGit {
+			t.Errorf("%s, %q; want the stalled git's refusal", d, reason)
 		}
-		real, err := exec.LookPath("git")
+		c, err := plans.Load(env.New("", "HOME="+h.root, "AGENT_TOOLS_CONFIG="+filepath.Join(h.root, "config.json")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		fake := t.TempDir()
-		script := "#!/bin/sh\nfor a; do [ \"$a\" = --show-current ] && exec sleep 30; done\nexec " + real + " \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(fake, "git"), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		edit := map[string]any{"tool_name": "Write", "cwd": plain, "session_id": "s1",
-			"tool_input": map[string]string{"file_path": filepath.Join(plain, "notes.txt"), "content": "x"}}
-		data, _ = json.Marshal(edit)
-		ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config)
-		mainIn(ctx, []string{"--baseline"}, bytes.NewReader(data), io.Discard, io.Discard)
-		ctx = withVars(ctx, "PATH="+fake+string(os.PathListSeparator)+env.From(ctx).Get("PATH"))
-		hookRefusesWithin(t, ctx, edit, unstalled)
-		p, _, ok := c.Locate(t.Context(), "s1", "")
-		if !ok {
-			t.Fatal("the session's plan is not found")
-		}
+		p, _, _ := c.Locate(h.ctx, "s1", "")
 		events, _ := p.Events()
 		var noted []string
 		for _, e := range events {
 			if e.Kind == "branch-changed" {
-				noted = append(noted, e.Branch+"@"+e.Tip)
+				noted = append(noted, e.Branch+" "+e.Worktree)
 			}
 		}
-		if len(noted) != 1 || noted[0] != "main@" {
-			t.Errorf("branches noted: %q, want only the first edit's, main", noted)
+		if want := []string{"main " + h.main}; !slices.Equal(noted, want) {
+			t.Errorf("branches noted: %q, want only the first edit's, %q", noted, want)
 		}
 	})
-}
 
-// unstalled is how long a hook that waits on no git without a deadline may
-// take, however loaded the machine: ten deadlines of the tests' own.
-const unstalled = 5 * time.Second
-
-// hookRefusesWithin runs the baseline hook, under the Env of ctx, on event
-// and fails unless it denies it, saying what to do instead, within limit.
-func hookRefusesWithin(t *testing.T, ctx context.Context, event map[string]any, limit time.Duration) {
-	t.Helper()
-	data, _ := json.Marshal(event)
-	var out bytes.Buffer
-	done := make(chan time.Duration, 1)
-	start := time.Now()
-	go func() {
-		mainIn(ctx, []string{"--baseline"}, bytes.NewReader(data), &out, io.Discard)
-		done <- time.Since(start)
-	}()
-	select {
-	case took := <-done:
-		var decision struct {
-			HookSpecificOutput struct {
-				PermissionDecision       string `json:"permissionDecision"`
-				PermissionDecisionReason string `json:"permissionDecisionReason"`
-			} `json:"hookSpecificOutput"`
+	// A Stalled git runs until its context is done, and nothing but the
+	// guard's deadline ends this one's before the test does.
+	t.Run(caseName(true, "a branch lookup that never answers, ended at the deadline"), func(t *testing.T) {
+		t.Parallel()
+		h := newHinting(t)
+		h.edit("s1", "Edit", filepath.Join(h.main, "a.go"))
+		answer := reposAnswer(t, []*repo{h.feature.repo})
+		ctx := withGitDeadline(git.Fake(h.ctx, func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+			if slices.Contains(args, "--show-current") {
+				return nil, "", git.Stalled
+			}
+			return answer(dir, env, stdin, args)
+		}), time.Millisecond)
+		edit := map[string]any{"tool_name": "Write", "cwd": h.main, "session_id": "s1",
+			"tool_input": map[string]string{"file_path": filepath.Join(h.linked, "notes.txt"), "content": "x"}}
+		said := make(chan [2]string, 1)
+		go func() {
+			d, reason := baselineSays(ctx, edit)
+			said <- [2]string{d, reason}
+		}()
+		select {
+		case got := <-said:
+			if got != [2]string{"deny", stalledGit} {
+				t.Errorf("%s, %q; want the stalled git's refusal", got[0], got[1])
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("the guard still waits on a git that never answers, long past its deadline")
 		}
-		json.Unmarshal(out.Bytes(), &decision)
-		if d := decision.HookSpecificOutput; d.PermissionDecision != "deny" || !saysInstead(d.PermissionDecisionReason) {
-			t.Errorf("not denied with a way on: %q", out.String())
-		}
-		if took > limit {
-			t.Errorf("the hook took %v, more than %v, with a deadline of %v", took, limit, repoTimeout)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the hook stalled on git")
-	}
+	})
 }
 
 // TestReviewerReasons holds every denial a reviewer meets to the one thing

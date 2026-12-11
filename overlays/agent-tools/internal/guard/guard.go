@@ -1557,6 +1557,24 @@ func scratchRepo(ctx context.Context, sub string, rest []string, expands []bool,
 // a refusal.
 var repoTimeout = 5 * time.Second
 
+// gitDeadlineKey is the context key of withGitDeadline's deadline.
+type gitDeadlineKey struct{}
+
+// withGitDeadline is ctx with d in place of repoTimeout for each git
+// timedGit runs under it, so a test's stalled git ends without that wait.
+func withGitDeadline(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, gitDeadlineKey{}, d)
+}
+
+// gitDeadline bounds each git timedGit runs under ctx: repoTimeout, or
+// what withGitDeadline gave ctx.
+func gitDeadline(ctx context.Context) time.Duration {
+	if d, ok := ctx.Value(gitDeadlineKey{}).(time.Duration); ok {
+		return d
+	}
+	return repoTimeout
+}
+
 // openedRepo is the git directory, common directory and work tree git
 // opens in dir, as git itself finds them: through a .git file and its
 // commondir, and core.worktree. It is none, and ok, where dir does not

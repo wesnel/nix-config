@@ -6,14 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -112,10 +109,8 @@ func TestSessionEdits(t *testing.T) {
 			main, linked, scratch := filepath.Join(root, "main"), filepath.Join(root, "linked"), filepath.Join(root, "scratch")
 			os.MkdirAll(scratch, 0o755)
 			os.Mkdir(main, 0o755)
-			ctx := withVars(guardCtx(t), "TMPDIR="+scratch)
-			gitIn(t, main, "init", "-q", "-b", "base")
-			gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
-			gitIn(t, main, "worktree", "add", "-q", "-b", "task", linked)
+			r := newRepo(t, main, "base")
+			task := r.add(linked, "task")
 			parked, fixture := filepath.Join(scratch, "parked"), filepath.Join(scratch, "fixture")
 			linkParent := strings.Contains(tc.command, "hop") || strings.Contains(tc.file, "hop")
 			other := strings.Contains(tc.command, "PARKED") || strings.Contains(tc.command, "parked") || linkParent
@@ -129,45 +124,30 @@ func TestSessionEdits(t *testing.T) {
 				}
 			}
 			if tc.target == "PARKED" || other {
-				gitIn(t, main, "worktree", "add", "-q", "-b", "parked", parked)
+				r.add(parked, "parked")
 			}
 			if tc.name == "suffix precedes local symlink" {
 				if err := os.Symlink(linked, filepath.Join(linked, "parked")); err != nil {
 					t.Fatal(err)
 				}
 			}
+			repos := []*repo{r}
 			if tc.fixture {
-				os.Mkdir(fixture, 0o755)
-				gitIn(t, fixture, "init", "-q", "-b", "main")
-			}
-			if tc.rebase != "" {
-				os.WriteFile(filepath.Join(linked, "a.go"), []byte("task\n"), 0o644)
-				gitIn(t, linked, "add", "a.go")
-				gitIn(t, linked, "commit", "-q", "-m", "task")
-				os.WriteFile(filepath.Join(main, "a.go"), []byte("base\n"), 0o644)
-				gitIn(t, main, "add", "a.go")
-				gitIn(t, main, "commit", "-q", "-m", "base change")
+				repos = append(repos, newRepo(t, fixture, "main"))
 			}
 			if tc.branch == "detached" {
-				gitIn(t, linked, "checkout", "--detach")
+				task.detach()
 			} else if tc.branch != "" {
-				gitIn(t, linked, "branch", "-m", tc.branch)
+				task.rename(tc.branch)
 				if tc.branch == "trunk" {
-					gitIn(t, main, "update-ref", "refs/remotes/upstream/trunk", "HEAD")
-					gitIn(t, main, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk")
+					r.remoteHeads = "refs/remotes/upstream/trunk\n"
 				}
 			}
 			if tc.rebase != "" {
-				cmd := exec.Command("git", "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false",
-					"rebase", "--"+tc.rebase, "base")
-				cmd.Dir, cmd.Env = linked, gitenv.Without(os.Environ())
-				if out, err := cmd.CombinedOutput(); err == nil {
-					t.Fatalf("the rebase did not stop on its conflict:\n%s", out)
-				}
-				if current := gitIn(t, linked, "branch", "--show-current"); current != "" {
-					t.Fatalf("mid-rebase HEAD is on %q, want it detached", current)
-				}
+				write(t, filepath.Join(linked, "a.go"), "<<<<<<< HEAD\nbase\n=======\ntask\n>>>>>>> 5e1c309 (task)\n")
+				task.rebase(tc.rebase)
 			}
+			ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch)
 			paths := strings.NewReplacer("MAIN", main, "LINKED", linked, "PARKED", parked, "FIXTURE", fixture, "SCRATCH", scratch)
 			target := linked
 			if tc.target != "" {
@@ -180,7 +160,7 @@ func TestSessionEdits(t *testing.T) {
 			ctx = withVars(ctx, "AGENT_TOOLS_CONFIG="+config)
 			now := time.Now()
 			if other {
-				if _, err := c.New(t.Context(), plans.NewOptions{Title: "Other", Slug: "other", Worktrees: []string{parked}, Sessions: []string{"codex:s2"}}, now.Add(-time.Second)); err != nil {
+				if _, err := c.New(ctx, plans.NewOptions{Title: "Other", Slug: "other", Worktrees: []string{parked}, Sessions: []string{"codex:s2"}}, now.Add(-time.Second)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -189,7 +169,7 @@ func TestSessionEdits(t *testing.T) {
 				if tc.association != "" {
 					association = paths.Replace(tc.association)
 				}
-				made, err := c.New(t.Context(), plans.NewOptions{Title: "Task", Slug: "task", Worktrees: []string{association}, Sessions: []string{"codex:s1"}}, now)
+				made, err := c.New(ctx, plans.NewOptions{Title: "Task", Slug: "task", Worktrees: []string{association}, Sessions: []string{"codex:s1"}}, now)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -209,7 +189,7 @@ func TestSessionEdits(t *testing.T) {
 					if tc.sessionOnly {
 						o.Worktrees, o.Sessions = []string{main}, []string{"codex:s1"}
 					}
-					if _, err := c.New(t.Context(), o, now.Add(time.Second)); err != nil {
+					if _, err := c.New(ctx, o, now.Add(time.Second)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -261,16 +241,13 @@ func TestLinkedWorktreeOf(t *testing.T) {
 	// another repository, other, with its own linked worktree, otherlinked.
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	dir := func(name string) string { return filepath.Join(root, name) }
-	for _, repo := range []string{"main", "other"} {
-		os.Mkdir(dir(repo), 0o755)
-		gitIn(t, dir(repo), "init", "-q", "-b", "base")
-		gitIn(t, dir(repo), "commit", "-q", "--allow-empty", "-m", "base")
-	}
-	gitIn(t, dir("main"), "worktree", "add", "-q", "-b", "linked", dir("linked"))
-	gitIn(t, dir("main"), "worktree", "add", "-q", "-b", "second", dir("second"))
-	gitIn(t, dir("other"), "worktree", "add", "-q", "-b", "otherlinked", dir("otherlinked"))
+	main, other := newRepo(t, dir("main"), "base"), newRepo(t, dir("other"), "base")
+	main.add(dir("linked"), "linked")
+	main.add(dir("second"), "second")
+	other.add(dir("otherlinked"), "otherlinked")
 	os.Mkdir(dir("plain"), 0o755)
-	opened, ok := openedRepo(guardCtx(t), dir("main"))
+	ctx := withRepos(t, guardCtx(t), []*repo{main, other})
+	opened, ok := openedRepo(ctx, dir("main"))
 	if !ok {
 		t.Fatal("openedRepo(main) failed")
 	}
@@ -295,7 +272,7 @@ func TestLinkedWorktreeOf(t *testing.T) {
 			if tc.want != "" {
 				want = dir(tc.want)
 			}
-			if got := linkedWorktreeOf(guardCtx(t), dirs, opened); got != want {
+			if got := linkedWorktreeOf(ctx, dirs, opened); got != want {
 				t.Fatalf("linkedWorktreeOf(%v) = %q, want %q", tc.dirs, got, want)
 			}
 		})
@@ -320,22 +297,20 @@ func TestOwners(t *testing.T) {
 		os.Mkdir(scratch, 0o755)
 
 		main, linked, sibling := filepath.Join(root, "main"), filepath.Join(root, "linked"), filepath.Join(root, "sibling")
-		os.Mkdir(main, 0o755)
 		os.Mkdir(filepath.Join(root, "loose"), 0o755)
-		gitIn(t, main, "init", "-q", "-b", "main")
-		gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
-		gitIn(t, main, "worktree", "add", "-q", "-b", "feature", linked)
-		gitIn(t, main, "worktree", "add", "-q", "-b", "other", sibling)
+		r := newRepo(t, main, "main")
+		r.add(linked, "feature")
+		r.add(sibling, "other")
 		// parked is a worktree in scratch that a plan gives to a3, and
 		// throwaway a repository in scratch that no plan names.
 		parked, throwaway := filepath.Join(scratch, "parked"), filepath.Join(scratch, "throwaway")
-		gitIn(t, main, "worktree", "add", "-q", "-b", "parked", parked)
-		os.Mkdir(throwaway, 0o755)
-		gitIn(t, throwaway, "init", "-q", "-b", "main")
+		r.add(parked, "parked")
+		repos := []*repo{r, newRepo(t, throwaway, "main")}
 		// Links in scratch into the sibling's worktree and the main checkout.
 		os.Symlink(sibling, filepath.Join(scratch, "to-sibling"))
 		os.Symlink(main, filepath.Join(scratch, "to-main"))
-		made, err := c.New(t.Context(), plans.NewOptions{Title: "X", Slug: "x"}, time.Now())
+		ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch, "AGENT_TOOLS_CONFIG="+config)
+		made, err := c.New(ctx, plans.NewOptions{Title: "X", Slug: "x"}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -345,7 +320,7 @@ func TestOwners(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return withVars(guardCtx(t), "TMPDIR="+scratch, "AGENT_TOOLS_CONFIG="+config), strings.NewReplacer("MAIN", main, "LINKED", linked, "SIBLING", sibling, "PARKED", parked,
+		return ctx, strings.NewReplacer("MAIN", main, "LINKED", linked, "SIBLING", sibling, "PARKED", parked,
 			"THROWAWAY", throwaway, "SCRATCH", scratch, "PLANS", c.Dir, "LOOSE", filepath.Join(root, "loose"))
 	}
 
@@ -700,33 +675,16 @@ func TestOwners(t *testing.T) {
 	})
 }
 
-// stashRepos is a repository with a linked worktree, under the returned
-// root. TestSubagentStash's cases share it, built once, as the guard only
-// reads it.
-var stashRepos = sync.OnceValues(func() (string, error) {
-	if err := os.MkdirAll(fixtures, 0o755); err != nil {
-		return "", err
-	}
-	root, err := os.MkdirTemp(fixtures, "stash")
-	if err != nil {
-		return "", err
-	}
-	root, _ = filepath.EvalSymlinks(root)
-	main, linked := filepath.Join(root, "main"), filepath.Join(root, "linked")
-	os.Mkdir(main, 0o755)
-	return root, fixtureGits(
-		[]string{main, "init", "-q", "-b", "main"},
-		[]string{main, "commit", "-q", "--allow-empty", "-m", "base"},
-		[]string{main, "worktree", "add", "-q", "-b", "feature", linked},
-	)
-})
-
 // TestSubagentStash covers a sub-agent's stash commands: every one that
 // writes or restores an entry is denied, where the main thread is held to
-// tagged entries alone.
+// tagged entries alone. Its cases share a repository with a linked
+// worktree, as the guard only reads it.
 func TestSubagentStash(t *testing.T) {
 	t.Parallel()
-	linked := filepath.Join(fixture(t, stashRepos), "linked")
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	linked := filepath.Join(root, "linked")
+	r := newRepo(t, filepath.Join(root, "main"), "main")
+	r.add(linked, "feature")
 
 	claude := func(command string) string {
 		data, _ := json.Marshal(map[string]any{"tool_name": "Bash", "agent_id": "a1", "cwd": linked,
@@ -771,7 +729,7 @@ func TestSubagentStash(t *testing.T) {
 		t.Run(caseName(e.deny, e.name), func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			mainIn(guardCtx(t), []string{"--baseline"}, strings.NewReader(e.json), &out, io.Discard)
+			mainIn(withRepos(t, guardCtx(t), []*repo{r}), []string{"--baseline"}, strings.NewReader(e.json), &out, io.Discard)
 			denied := strings.Contains(out.String(), `"deny"`)
 			if denied != e.deny {
 				t.Errorf("%s: deny=%v, output %s", e.json, denied, out.String())
