@@ -1,34 +1,29 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// checkouts makes a repository's main checkout and a worktree linked to it.
-func checkouts(t *testing.T) (main, linked string) {
+// checkouts are a repository's main checkout on main and a worktree linked
+// to it on loop, as `git worktree add -b loop` makes it.
+func checkouts(ctx context.Context, t *testing.T) (main, linked string) {
 	t.Helper()
-	main, _ = filepath.EvalSymlinks(t.TempDir())
-	linked, _ = filepath.EvalSymlinks(t.TempDir())
-	for _, args := range [][]string{{"-C", main, "init", "-q", "-b", "main"},
-		{"-C", main, "commit", "-q", "--allow-empty", "-m", "base"},
-		{"-C", main, "worktree", "add", "-q", "-b", "loop", linked}} {
-		cmd := exec.CommandContext(t.Context(), "git", args...)
-		cmd.Env = append(gitenv.Without(os.Environ()), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
-			"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
+	main = newCheckout(ctx, t, "main")
+	linked, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	common := filepath.Join(main, ".git")
+	answerIn(ctx, t, linked, checkoutReplies(linked, filepath.Join(common, "worktrees", filepath.Base(linked)), common, "loop")...)
 	return main, linked
 }
 
@@ -38,13 +33,8 @@ func TestLifecycle(t *testing.T) {
 		t.Run("Codex "+source, func(t *testing.T) {
 			t.Parallel()
 			ctx, c := setup(t)
-			worktree, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if out, err := exec.CommandContext(t.Context(), "git", "init", "--quiet", worktree).CombinedOutput(); err != nil {
-				t.Fatalf("git init: %v %s", err, out)
-			}
+			// A repository with no commit yet.
+			worktree := newCheckout(ctx, t, "main")
 			other, err := c.New(ctx, plans.NewOptions{Title: "Claude work", Slug: "claude-work",
 				Sessions: []string{"claude:same-id"}, Harness: "claude", Worktrees: []string{worktree}}, time.Now())
 			if err != nil {
@@ -132,7 +122,7 @@ func TestLifecycle(t *testing.T) {
 	t.Run("ambiguous Codex workspace does not choose a plan", func(t *testing.T) {
 		t.Parallel()
 		ctx, c := setup(t)
-		_, worktree := checkouts(t)
+		_, worktree := checkouts(ctx, t)
 		var files []string
 		before := map[string]string{}
 		for _, slug := range []string{"first", "second"} {
@@ -168,7 +158,7 @@ func TestLifecycle(t *testing.T) {
 	t.Run("Codex in a main checkout gets no plan", func(t *testing.T) {
 		t.Parallel()
 		ctx, c := setup(t)
-		main, _ := checkouts(t)
+		main, _ := checkouts(ctx, t)
 		if _, err := c.New(ctx, plans.NewOptions{Title: "Main work", Slug: "main-work",
 			Goal: "Not this session's.", Worktrees: []string{main}}, time.Now()); err != nil {
 			t.Fatal(err)

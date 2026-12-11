@@ -23,13 +23,7 @@ func TestSignPlan(t *testing.T) {
 func testSignSelectedPlan(t *testing.T) {
 	t.Parallel()
 	ctx, c := setup(t)
-	worktree, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("git", "-C", worktree, "init", "-q", "-b", "topic").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
+	worktree := newCheckout(ctx, t, "topic")
 	ctx = inDir(ctx, worktree)
 	selected, err := c.New(ctx, plans.NewOptions{Title: "Selected", Slug: "selected"}, time.Now())
 	if err != nil {
@@ -169,10 +163,7 @@ func TestSign(t *testing.T) {
 		t.Errorf("--check before the pass: %d %q", code, out)
 	}
 	// The branch is the given worktree's, not the one sign-id runs in.
-	wt, _ := filepath.EvalSymlinks(t.TempDir())
-	if out, err := exec.Command("git", "-C", wt, "init", "-q", "-b", "run-flag").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v %s", err, out)
-	}
+	wt := newCheckout(ctx, t, "run-flag")
 	if code, _, errs := agentPlan(ctx, t, "", "sign-id", "--worktree", wt, "--base", "diagrams"); code != 0 {
 		t.Errorf("sign-id --worktree --base: %d %s", code, errs)
 	}

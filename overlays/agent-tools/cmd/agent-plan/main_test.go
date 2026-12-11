@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -253,7 +255,7 @@ func TestAcknowledge(t *testing.T) {
 		}
 	})
 	t.Run("foreign host and noncommand", func(t *testing.T) {
-		foreign, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(t.Context(), plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
+		foreign, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +277,8 @@ func TestAcknowledge(t *testing.T) {
 func TestMain(m *testing.M) {
 	gitenv.Isolate()
 	if os.Getenv("AGENT_PLAN_TEST_MAIN") == "1" {
-		os.Exit(Main(env.With(context.Background(), env.Process()), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		ctx := git.Fake(env.With(context.Background(), env.Process()), outsideRepos)
+		os.Exit(Main(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// Run as codex by fakeCodexOnPath.
 	if os.Getenv("AGENT_PLAN_FAKE_CODEX") == "1" {
@@ -285,7 +288,8 @@ func TestMain(m *testing.M) {
 }
 
 // setup points agent-plan at a plans directory of the test's own, in the
-// Env of the context it returns, with no harness session.
+// Env of the context it returns, with no harness session, and answers git
+// there as faked does.
 func setup(t *testing.T) (context.Context, plans.Config) {
 	t.Helper()
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
@@ -295,7 +299,7 @@ func setup(t *testing.T) (context.Context, plans.Config) {
 	os.WriteFile(config, data, 0o644)
 	e := env.Process().Set("AGENT_TOOLS_CONFIG="+config, "XDG_STATE_HOME="+filepath.Join(dir, "state"),
 		"CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")
-	return env.With(t.Context(), e), c
+	return faked(t, env.With(t.Context(), e)), c
 }
 
 // withVars is ctx with each "NAME=value" of vars set in its Env.
@@ -346,20 +350,7 @@ func sessionPlan(t *testing.T) (context.Context, string) {
 // checkout, each with an open question; newer names the branch main too.
 func mainCheckoutPlans(ctx context.Context, t *testing.T) (main, linked string) {
 	t.Helper()
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Env = append(gitenv.Without(os.Environ()), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
-			"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	main, _ = filepath.EvalSymlinks(t.TempDir())
-	linked, _ = filepath.EvalSymlinks(t.TempDir())
-	git("-C", main, "init", "-q", "-b", "main")
-	git("-C", main, "commit", "-q", "--allow-empty", "-m", "base")
-	git("-C", main, "worktree", "add", "-q", "-b", "loop", linked)
+	main, linked = checkouts(ctx, t)
 	for _, args := range [][]string{{"--slug", "older"}, {"--slug", "newer", "--branch", "origin/main..main"}} {
 		code, out, errs := agentPlan(ctx, t, "", append([]string{"new", "--title", "Add it", "--session", "claude:s-9",
 			"--worktree", main}, args...)...)
@@ -409,8 +400,8 @@ func TestCommands(t *testing.T) {
 		data, _ := json.Marshal(map[string]any{"plans": c})
 		config := filepath.Join(dir, "config.json")
 		os.WriteFile(config, data, 0o644)
-		ctx := env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config,
-			"XDG_STATE_HOME="+filepath.Join(dir, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="))
+		ctx := faked(t, env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config,
+			"XDG_STATE_HOME="+filepath.Join(dir, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")))
 		code, out, errs := agentPlan(ctx, t, "", "new", "--title", "Check", "--slug", "check")
 		if code != 0 {
 			t.Fatalf("new without the key: %d %s", code, errs)
@@ -1299,60 +1290,34 @@ func TestWorktrees(t *testing.T) {
 		}
 	})
 
-	// The plans' remote holds a plan of this host naming the session,
-	// which a pull would bring into the plans directory, as find's does.
+	// The plans are in a clone with an origin. worktrees reports from the
+	// plans directory as it is and never pulls, so it runs no fetch, which
+	// git here has no reply for.
 	t.Run("never pulls", func(t *testing.T) {
+		t.Parallel()
 		dir, _ := filepath.EvalSymlinks(t.TempDir())
-		git := func(args ...string) {
-			t.Helper()
-			cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
-			cmd.Env = append(gitenv.Without(os.Environ()), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
-				"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-		}
-		origin, notes, other := filepath.Join(dir, "origin.git"), filepath.Join(dir, "notes"), filepath.Join(dir, "other")
-		git("init", "-q", "--bare", "-b", "main", origin)
-		git("init", "-q", "-b", "main", notes)
-		git("-C", notes, "commit", "-q", "--allow-empty", "-m", "base")
-		git("-C", notes, "remote", "add", "origin", origin)
-		git("-C", notes, "push", "-q", "origin", "main")
-		git("clone", "-q", origin, other)
+		notes := filepath.Join(dir, "notes")
 		c := plans.Config{Dir: filepath.Join(notes, "agents"), Repo: notes, Host: "box"}
 		data, _ := json.Marshal(map[string]any{"plans": c})
 		config := filepath.Join(dir, "config.json")
 		os.WriteFile(config, data, 0o644)
-		t.Setenv("AGENT_TOOLS_CONFIG", config)
-		t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
-		t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-		t.Setenv("CODEX_THREAD_ID", "")
-		ctx := t.Context()
-		local, remote := filepath.Join(dir, "local-tree"), filepath.Join(dir, "remote-tree")
+		ctx := faked(t, env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config,
+			"XDG_STATE_HOME="+filepath.Join(dir, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")))
+		local := filepath.Join(dir, "local-tree")
+		if err := os.MkdirAll(filepath.Join(notes, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		answerIn(ctx, t, notes, append([]gittest.Reply{
+			{Args: []string{"rev-parse", "--absolute-git-dir"}, Stdout: filepath.Join(notes, ".git") + "\n"},
+			{Args: []string{"config", "--local", "commit.gpgsign", "false"}},
+			originReply(filepath.Join(dir, "origin.git")),
+		}, checkoutReplies(notes, filepath.Join(notes, ".git"), filepath.Join(notes, ".git"), "main")...)...)
 		if code, _, errs := agentPlan(ctx, t, "", "new", "--title", "Add it", "--slug", "add-it", "--session", "claude:s-1",
 			"--worktree", local); code != 0 {
 			t.Fatalf("new: %d %s", code, errs)
 		}
-		name := "20261014000000-remote.box"
-		os.MkdirAll(filepath.Join(other, "agents"), 0o755)
-		os.WriteFile(filepath.Join(other, "agents", name+".org"), []byte("#+title: Remote\n\n* Plan\n:PROPERTIES:\n:CUSTOM_ID: "+name+
-			"\n:SESSIONS: claude:s-1\n:WORKTREES: "+remote+"\n:END:\n** Goal\n"), 0o644)
-		os.WriteFile(filepath.Join(other, "agents", name+".log.org"), nil, 0o644)
-		git("-C", other, "add", "agents")
-		git("-C", other, "commit", "-q", "-m", "remote plan")
-		git("-C", other, "push", "-q", "origin", "main")
-
 		if code, out, errs := agentPlan(ctx, t, "", "worktrees", "--session", "claude:s-1"); code != 0 || out != local+"\n" {
-			t.Errorf("worktrees before a pull: %d %q %s", code, out, errs)
-		}
-		if _, err := os.Stat(filepath.Join(c.Dir, name+".org")); err == nil {
-			t.Errorf("worktrees pulled the remote's plan")
-		}
-		if code, out, _ := agentPlan(ctx, t, "", "find", "--session", "claude:s-1"); code != 0 || !strings.Contains(out, name) {
-			t.Fatalf("find did not pull the remote's plan: %d %s", code, out)
-		}
-		if code, out, errs := agentPlan(ctx, t, "", "worktrees", "--session", "claude:s-1"); code != 0 || out != local+"\n"+remote+"\n" {
-			t.Errorf("worktrees after find's pull: %d %q %s", code, out, errs)
+			t.Errorf("worktrees: %d %q %s", code, out, errs)
 		}
 	})
 }

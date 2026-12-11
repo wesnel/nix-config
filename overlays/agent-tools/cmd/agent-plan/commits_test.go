@@ -2,16 +2,23 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
+
+// loopReplies are what git says of HEAD in a checkout whose HEAD is loop.
+func loopReplies() []gittest.Reply {
+	return []gittest.Reply{
+		{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: loopID + "\n"},
+		{Args: []string{"show", "-s", "--format=%s", loopID}, Stdout: "Add the loop\n"},
+	}
+}
 
 func TestResolveCommit(t *testing.T) {
 	t.Parallel()
@@ -95,20 +102,8 @@ func TestCommits(t *testing.T) {
 		t.Parallel()
 		ctx, _ := setup(t)
 		plan := newPlan(ctx, t)
-		repo := t.TempDir()
-		git := func(args ...string) string {
-			t.Helper()
-			cmd := exec.Command("git", append([]string{"-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@e"}, args...)...)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %s: %v", args, out, err)
-			}
-			return strings.TrimSpace(string(out))
-		}
-		git("init", "-q", "-b", "main")
-		git("remote", "add", "origin", "git@github.com:o/r.git")
-		git("commit", "-q", "--allow-empty", "-m", "Add the loop")
-		revision := git("rev-parse", "HEAD")
+		repo := newCheckout(ctx, t, "main", append(loopReplies(), originReply("git@github.com:o/r.git"))...)
+		revision := loopID
 		ctx = inDir(ctx, repo)
 		code, out, errs := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "done", "--revision", "HEAD")
 		if code != 0 {
@@ -144,8 +139,13 @@ func TestCommits(t *testing.T) {
 	for name, origin := range map[string]string{"no remote": "", "an origin off GitHub": "https://git.sr.ht/~o/r"} {
 		t.Run("exact revision with "+name, func(t *testing.T) {
 			t.Parallel()
-			repo, revision := commitIn(t, origin, "Add the loop")
-			run := isolatedAgentPlan(t)
+			ctx, _ := setup(t)
+			repo := newCheckout(ctx, t, "main", append(loopReplies(), originReply(origin))...)
+			revision := loopID
+			run := func(dir string, args ...string) (int, string, string) {
+				t.Helper()
+				return agentPlan(inDir(ctx, dir), t, "", args...)
+			}
 			code, out, errs := run(repo, "new", "--title", "Add the loop", "--slug", "add-loop")
 			var made plans.Created
 			if code != 0 || json.Unmarshal([]byte(out), &made) != nil {
@@ -167,61 +167,4 @@ func TestCommits(t *testing.T) {
 			}
 		})
 	}
-}
-
-// isolatedAgentPlan returns a runner of agent-plan as a child process in a
-// directory, with a plans directory, state and config of the test's own in
-// its environment, so a test that uses it changes no process-wide state
-// and can run in parallel.
-func isolatedAgentPlan(t *testing.T) func(dir string, args ...string) (int, string, string) {
-	t.Helper()
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := filepath.Join(home, "config.json")
-	data, _ := json.Marshal(map[string]any{"plans": plans.Config{Dir: filepath.Join(home, "agents"), Host: "box"}})
-	if err := os.WriteFile(config, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := append(os.Environ(), "AGENT_PLAN_TEST_MAIN=1", "AGENT_TOOLS_CONFIG="+config,
-		"XDG_STATE_HOME="+filepath.Join(home, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")
-	return func(dir string, args ...string) (int, string, string) {
-		t.Helper()
-		var stdout, stderr strings.Builder
-		cmd := exec.Command(os.Args[0], args...)
-		cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
-		err := cmd.Run()
-		var exit *exec.ExitError
-		switch {
-		case errors.As(err, &exit):
-			return exit.ExitCode(), stdout.String(), stderr.String()
-		case err != nil:
-			t.Fatal(err)
-		}
-		return 0, stdout.String(), stderr.String()
-	}
-}
-
-// commitIn makes a repository with origin at url, or no remote for "",
-// and commits subject in it. It returns the repository and the commit's
-// full object ID.
-func commitIn(t *testing.T, url, subject string) (string, string) {
-	t.Helper()
-	repo := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@e"}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %s: %v", args, out, err)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q", "-b", "main")
-	if url != "" {
-		git("remote", "add", "origin", url)
-	}
-	git("commit", "-q", "--allow-empty", "-m", subject)
-	return repo, git("rev-parse", "HEAD")
 }

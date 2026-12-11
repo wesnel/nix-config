@@ -2,28 +2,15 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/record"
 )
-
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "commit.gpgsign=false"}, args...)...)
-	cmd.Dir, cmd.Env = dir, append(gitenv.Without(os.Environ()), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e",
-		"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
 
 // agent-plan visual, run in the worktree of a reviewed change, copies a
 // diagram from the review record of a range it resolves there, and reads a
@@ -31,15 +18,10 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 func TestVisualCommand(t *testing.T) {
 	ctx, _ := setup(t)
 	plan := newPlan(ctx, t)
-	repo, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	gitIn(t, repo, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, repo, "commit", "-q", "--allow-empty", "-m", "tip")
-	base, head := gitIn(t, repo, "rev-parse", "HEAD~1"), gitIn(t, repo, "rev-parse", "HEAD")
+	repo := newCheckout(ctx, t, "main", originReply("https://github.com/o/r.git"),
+		gittest.Reply{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: tipID + "\n"},
+		gittest.Reply{Args: []string{"rev-parse", "--verify", "--end-of-options", "HEAD~1^{commit}"}, Stdout: baseID + "\n"})
+	base, head := baseID, tipID
 	path, err := record.RangeFile(env.From(ctx), base, head)
 	if err != nil {
 		t.Fatal(err)
