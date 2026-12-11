@@ -99,10 +99,11 @@ A review loop over a stack, which the operator starts with
   edits outside the worktrees it owns, scratch and the plans directory, all
   of them until it owns one. The guard compares the `agent_id` of the
   sub-agent's hook events with the owner, and in Codex `spawn_agent` and the
-  agent list may return only task names, which `agent-plan own` refuses. Have
-  the sub-agent try one edit in its worktree and report the ID its refusal
-  names ("Sub-agent ID owns no worktree"), then wait; pass that ID to
-  `--agent`.
+  agent list may return only task names, which `agent-plan own` records but
+  the guard never matches. Have the sub-agent try one edit in its worktree,
+  report the ID its refusal names ("Sub-agent ID owns no worktree"), and wait
+  for your word; pass that ID to `--agent`, then tell the sub-agent with
+  `followup_task` that it owns the worktree and goes on.
 
 ## Agent types
 
@@ -139,8 +140,9 @@ program the guard does not know still writes, so a reviewer's task never
 asks for either.
 
 In Codex, `builder` is a role in `~/.codex/agents`, built from the same
-definition. Start it with `spawn_agent`, its `agent_type` set to the role,
-since Codex picks a role only when told, and `fork_turns: "none"`, so the
+definition. Start it with `spawn_agent`, its `agent_type` set to the role
+where the session has it (`builder` above says what to do where it does
+not), since Codex picks a role only when told, and `fork_turns: "none"`, so the
 task is all it is given; the rules file then names the working agreements
 to read (`~/.codex/AGENTS.md`). Codex's own `explorer` role takes
 `Explore`'s lookups. A Codex agent runs in its parent's sandbox whatever
