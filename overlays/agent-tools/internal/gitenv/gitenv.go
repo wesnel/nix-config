@@ -1,6 +1,6 @@
 // Package gitenv holds the environment variables that decide which
 // repository git acts on, and the means to clear them, and isolates a test
-// binary from the user's configuration and the network.
+// binary from the user's configuration, the network and git itself.
 package gitenv
 
 import (
@@ -111,10 +111,18 @@ func Clear() {
 // to localhost, such as an httptest server's, bypass it. Go reads the
 // proxy variables once per process, so Isolate must run before the first
 // request.
+//
+// It also bans git: a git the binary or its programs start through PATH
+// fails, naming the command, so a test answers git through git.Fake
+// (internal/git) instead. With GITENV_BANNED_CALLS set to an absolute path,
+// each such git also appends its directory and command to that file, which
+// the checks that run the tests require empty, since code under test may
+// swallow the failure.
 func Isolate() {
 	Clear()
 	SetNoConfig()
 	refuseNetwork()
+	banGit()
 }
 
 // refuseNetwork points the proxy variables at a listener that closes every

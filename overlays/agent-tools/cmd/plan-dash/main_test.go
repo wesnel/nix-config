@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -95,7 +97,21 @@ func setUp(t *testing.T) (context.Context, string) {
 	e := env.Process()
 	e = e.Set("PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "FAKE_GH_FAIL=", "AGENT_TOOLS_CONFIG="+config,
 		"XDG_CACHE_HOME="+t.TempDir(), "XDG_STATE_HOME="+state)
-	return env.With(t.Context(), e), state
+	return env.With(git.Fake(t.Context(), outsideRepository(t)), e), state
+}
+
+// outsideRepository answers git as it answers in a plans directory outside
+// any repository: rev-parse --show-toplevel fails, and the plans code reads
+// that as no repository. Any other command fails t.
+func outsideRepository(t *testing.T) git.Answer {
+	t.Helper()
+	return func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		if slices.Contains(args, "rev-parse") && slices.Contains(args, "--show-toplevel") {
+			return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+		}
+		t.Errorf("git %q has no answer outside a repository", args)
+		return nil, "fatal: unscripted", 128
+	}
 }
 
 // withVars is ctx with each "NAME=value" of vars set in its Env.
