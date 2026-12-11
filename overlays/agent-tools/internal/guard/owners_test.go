@@ -27,6 +27,8 @@ func TestSessionEdits(t *testing.T) {
 
 		// A part of the reason that must not appear.
 		without string
+		// More parts of the reason that must appear.
+		reasons []string
 	}{
 		{name: "own task worktree", session: "s1"},
 		{name: "remove requires absolute worktree path", session: "s1", command: "git worktree remove linked", deny: true},
@@ -46,9 +48,18 @@ func TestSessionEdits(t *testing.T) {
 		{name: "metadata without worktree", session: "s1", file: "MAIN/.git/info/exclude", deny: true, reason: "outside a working tree"},
 		{name: "create with PWD inside another worktree", session: "s1", command: "git worktree add $PWD/../scratch/parked/nested -b nested", deny: true},
 		{name: "stage with PWD in another worktree", session: "s1", command: "git -C $PWD/../scratch/parked add a.go", deny: true},
-		{name: "another session", session: "s2", deny: true},
+		// The refusal names the command that associates the session with
+		// the worktree: the newest plan naming the worktree is another
+		// session's, so an intentional continuation adds this session to it.
+		{name: "another session", session: "s2", deny: true,
+			reasons: []string{"`agent-plan set 'PLANS/", "task.box.org' SESSIONS CURRENT... claude:s2`", "replaces"}},
 		{name: "missing session", deny: true},
-		{name: "no plan", session: "s1", noPlan: true, deny: true},
+		{name: "no plan", session: "s1", noPlan: true, deny: true,
+			reasons: []string{"`agent-plan new --title TITLE --worktree 'LINKED' --session claude:s1`"}},
+		// The session's plan names another worktree, so the worktree goes
+		// into that plan's WORKTREES.
+		{name: "worktree missing from the session's plan", session: "s1", association: "MAIN", deny: true,
+			reasons: []string{"`agent-plan set 'PLANS/", "task.box.org' WORKTREES CURRENT... 'LINKED'`", "replaces"}},
 		{name: "newest worktree association wins", session: "s1", newer: true, deny: true},
 		{name: "newer session-only association is ignored", session: "s1", newer: true, sessionOnly: true},
 		{name: "reclaimed worktree", session: "s1", reclaim: true},
@@ -148,7 +159,8 @@ func TestSessionEdits(t *testing.T) {
 				task.rebase(tc.rebase)
 			}
 			ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch)
-			paths := strings.NewReplacer("MAIN", main, "LINKED", linked, "PARKED", parked, "FIXTURE", fixture, "SCRATCH", scratch)
+			paths := strings.NewReplacer("MAIN", main, "LINKED", linked, "PARKED", parked, "FIXTURE", fixture, "SCRATCH", scratch,
+				"PLANS", filepath.Join(root, "plans"))
 			target := linked
 			if tc.target != "" {
 				target = paths.Replace(tc.target)
@@ -226,8 +238,10 @@ func TestSessionEdits(t *testing.T) {
 					t.Fatalf("authorized MCP call did not receive a grant: %s (%v)", out.String(), err)
 				}
 			}
-			if reason := paths.Replace(tc.reason); reason != "" && !strings.Contains(out.String(), reason) {
-				t.Fatalf("want reason containing %q: %s", reason, out.String())
+			for _, reason := range append([]string{tc.reason}, tc.reasons...) {
+				if reason = paths.Replace(reason); reason != "" && !strings.Contains(out.String(), reason) {
+					t.Errorf("want reason containing %q: %s", reason, out.String())
+				}
 			}
 			if without := paths.Replace(tc.without); without != "" && strings.Contains(out.String(), without) {
 				t.Fatalf("want reason without %q: %s", without, out.String())
