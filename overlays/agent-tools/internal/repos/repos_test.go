@@ -4,26 +4,132 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-func gitIn(t *testing.T, dir string, args ...string) {
+// These tests start no git: git.Fake answers it in this process. Each
+// test states what git 2.56.0 says in each directory it names, as
+// literals; in any other directory git answers as it does outside a
+// repository.
+
+// answers are a test's replies, by the directory git runs in.
+type answers struct {
+	t     *testing.T
+	mu    sync.Mutex
+	byDir map[string]git.Answer
+}
+
+func newAnswers(t *testing.T) *answers {
+	return &answers{t: t, byDir: map[string]git.Answer{}}
+}
+
+// in has git answer each command run in dir with answer.
+func (a *answers) in(dir string, answer git.Answer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.byDir[dir] = answer
+}
+
+// at is a context with git aimed at dir (git.At).
+func (a *answers) at(dir string) context.Context {
+	return git.At(git.Fake(a.t.Context(), a.answer), dir)
+}
+
+// unaimed is a context whose Env is the process's in dir, with set set,
+// and git not aimed.
+func (a *answers) unaimed(dir string, set ...string) context.Context {
+	return env.With(git.Fake(a.t.Context(), a.answer), env.Process().In(dir).Set(set...))
+}
+
+// answer reads the directory and the command out of the -C and -c options
+// a command begins with, as git does.
+func (a *answers) answer(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
+	for len(args) >= 2 && (args[0] == "-C" || args[0] == "-c") {
+		if args[0] == "-C" {
+			dir = args[1]
+		}
+		args = args[2:]
+	}
+	a.mu.Lock()
+	answer, ok := a.byDir[dir]
+	a.mu.Unlock()
+	if !ok {
+		return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+	}
+	return answer(dir, environ, stdin, args)
+}
+
+// where are git's replies, in a worktree whose top is top, of where its
+// repository is, and of the worktrees list names.
+func where(top, gitDir, common, list string) []gittest.Reply {
+	return []gittest.Reply{
+		{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: top + "\n"},
+		{Args: []string{"rev-parse", "--absolute-git-dir"}, Stdout: gitDir + "\n"},
+		{Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: common + "\n"},
+		{Args: []string{"worktree", "list", "--porcelain"}, Stdout: list},
+	}
+}
+
+// worktreeList is `git worktree list --porcelain` in a repository whose
+// main worktree, on main, is top, and whose linked worktrees are each on a
+// branch of its directory's name, every one at one commit.
+func worktreeList(top string, linked ...string) string {
+	const head = "HEAD d0576aa1b8db0b64bfbf58981f1cc1fcd818b31c\n"
+	list := "worktree " + top + "\n" + head + "branch refs/heads/main\n\n"
+	for _, wt := range linked {
+		list += "worktree " + wt + "\n" + head + "branch refs/heads/" + filepath.Base(wt) + "\n\n"
+	}
+	return list
+}
+
+// clone makes a repository with linked worktrees at linked, which git
+// answers for in its main worktree, and returns a context with git aimed
+// at it, the repository, and the path of its settings, which do not exist
+// until the test writes them. Its git directory is apart from it, as
+// `git clone --separate-git-dir` makes one, since Claude Code's sandbox
+// refuses to write .git/info/agents.json; gitDirOf names it.
+func (a *answers) clone(t *testing.T, linked ...string) (ctx context.Context, dir, settings string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+	dir = realTempDir(t)
+	gitDir := filepath.Join(realTempDir(t), "repo.git")
+	mkdir(t, gitDir)
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a.in(dir, gittest.Script(t, where(dir, gitDir, gitDir, worktreeList(dir, linked...))...))
+	return a.at(dir), dir, filepath.Join(gitDir, "info", "agents.json")
+}
+
+// gitDirOf is the git directory of the clone whose settings are settings.
+func gitDirOf(settings string) string { return filepath.Dir(filepath.Dir(settings)) }
+
+// realTempDir is a temporary directory without symbolic links on its path,
+// as git names directories.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func mkdir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -62,17 +168,11 @@ func TestNamedChecks(t *testing.T) {
 	}
 }
 
-// clone makes a repository with one commit, and returns a context with git
-// aimed at it, the repository, and the path of its settings, which do not
-// exist until the test writes them. git reads no global or system config:
-// TestMain's gitenv.Isolate sees to that.
+// clone is a repository with answers of its own, as answers.clone returns
+// it.
 func clone(t *testing.T) (ctx context.Context, dir, settings string) {
 	t.Helper()
-	dir, _ = filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, dir, "init", "-q", "-b", "main")
-	gitIn(t, dir, "remote", "add", "origin", "https://github.com/o/r.git")
-	gitIn(t, dir, "-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
-	return git.At(t.Context(), dir), dir, filepath.Join(dir, ".git", "info", "agents.json")
+	return newAnswers(t).clone(t)
 }
 
 // put writes the settings file as the operator does, mode 0644: v as it
@@ -129,18 +229,16 @@ func TestPath(t *testing.T) {
 // ambiguous, and it is refused. This test only reads.
 func TestSettingsFileUnaimed(t *testing.T) {
 	t.Parallel()
-	_, dir, settings := clone(t)
-	ctx := env.With(t.Context(), env.Process().In(dir))
+	a := newAnswers(t)
+	_, dir, settings := a.clone(t)
+	ctx := a.unaimed(dir)
 	if got, err := SettingsFile(ctx); err != nil || got != settings {
 		t.Errorf("SettingsFile of a plain clone = %q, %v; want %q", got, err, settings)
 	}
-	_, other, _ := clone(t)
-	cfg, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Fprintf(cfg, "[core]\n\tworktree = %s\n", other)
-	cfg.Close()
+	// core.worktree in dir's config names other, another clone.
+	_, other, _ := a.clone(t)
+	gitDir := gitDirOf(settings)
+	a.in(dir, gittest.Script(t, where(other, gitDir, gitDir, worktreeList(other))...))
 	got, err := SettingsFile(ctx)
 	if _, ok := err.(refusal.Refusal); !ok {
 		t.Errorf("SettingsFile with a config naming %s = %q, %v; want a refusal", other, got, err)
@@ -153,9 +251,9 @@ func TestSettingsFileUnaimed(t *testing.T) {
 // refused when the settings are looked up for it.
 func TestThreatNotes(t *testing.T) {
 	t.Parallel()
-	ctx, dir, settings := clone(t)
-	other := filepath.Join(t.TempDir(), "wt")
-	gitIn(t, dir, "worktree", "add", "-q", "-b", "side", other)
+	other := filepath.Join(realTempDir(t), "wt")
+	mkdir(t, other)
+	ctx, dir, settings := newAnswers(t).clone(t, other)
 	outside := filepath.Join(t.TempDir(), "notes.md")
 	os.WriteFile(outside, []byte("T1: the token never leaves the host\n"), 0o644)
 	link := filepath.Join(t.TempDir(), "link.md")
@@ -179,7 +277,7 @@ func TestThreatNotes(t *testing.T) {
 		})
 	}
 	for name, path := range map[string]string{"in the worktree": filepath.Join(dir, "THREATS.md"),
-		"in another worktree": filepath.Join(other, "THREATS.md"), "in the git directory": filepath.Join(dir, ".git", "notes"),
+		"in another worktree": filepath.Join(other, "THREATS.md"), "in the git directory": filepath.Join(gitDirOf(settings), "notes"),
 		"through a link": link} {
 		t.Run("refused "+name, func(t *testing.T) {
 			put(t, settings, map[string]any{"threatNotes": path})
@@ -275,13 +373,17 @@ func TestLookup(t *testing.T) {
 	// directory, from the top or from below it.
 	t.Run("from a linked worktree", func(t *testing.T) {
 		t.Parallel()
-		_, dir, settings := clone(t)
+		a := newAnswers(t)
+		wt := filepath.Join(realTempDir(t), "wt")
+		_, dir, settings := a.clone(t, wt)
 		put(t, settings, full)
-		wt := filepath.Join(t.TempDir(), "wt")
-		gitIn(t, dir, "worktree", "add", "-q", "-b", "side", wt)
-		os.MkdirAll(filepath.Join(wt, "sub"), 0o755)
+		mkdir(t, filepath.Join(wt, "sub"))
+		common := gitDirOf(settings)
 		for _, d := range []string{wt, filepath.Join(wt, "sub")} {
-			if s, err := Lookup(git.At(t.Context(), d)); err != nil || !configured(s) {
+			a.in(d, gittest.Script(t, where(wt, filepath.Join(common, "worktrees", "wt"), common, worktreeList(dir, wt))...))
+		}
+		for _, d := range []string{wt, filepath.Join(wt, "sub")} {
+			if s, err := Lookup(a.at(d)); err != nil || !configured(s) {
 				t.Errorf("from %s: %+v, %v", d, s, err)
 			}
 		}
@@ -303,13 +405,34 @@ func TestLookup(t *testing.T) {
 	// refuses.
 	t.Run("not from the environment's repository", func(t *testing.T) {
 		t.Parallel()
-		_, dir, _ := clone(t)
-		_, other, otherSettings := clone(t)
+		a := newAnswers(t)
+		_, dir, settings := a.clone(t)
+		_, _, otherSettings := a.clone(t)
 		put(t, otherSettings, full)
+		own, others := gitDirOf(settings), gitDirOf(otherSettings)
+		// What git says in dir with each variable naming other's git
+		// directory; git drops both where it is aimed with -C.
+		named := map[string]git.Answer{
+			"GIT_DIR": gittest.Script(t,
+				gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: dir + "\n"},
+				gittest.Reply{Args: []string{"rev-parse", "--absolute-git-dir"}, Stdout: others + "\n"}),
+			"GIT_COMMON_DIR": gittest.Script(t,
+				gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: dir + "\n"},
+				gittest.Reply{Args: []string{"rev-parse", "--absolute-git-dir"}, Stdout: own + "\n"}),
+		}
+		plain := gittest.Script(t, where(dir, own, own, worktreeList(dir))...)
+		a.in(dir, func(d string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
+			for name, answer := range named {
+				if slices.ContainsFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }) {
+					return answer(d, environ, stdin, args)
+				}
+			}
+			return plain(d, environ, stdin, args)
+		})
 		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR"} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				ctx := env.With(t.Context(), env.Process().In(dir).Set(name+"="+filepath.Join(other, ".git")))
+				ctx := a.unaimed(dir, name+"="+others)
 				if s, err := Lookup(ctx); err == nil && len(s.Suites) != 0 {
 					t.Errorf("with %s naming another repository, its settings: %+v", name, s)
 				}
@@ -418,10 +541,11 @@ func TestLookup(t *testing.T) {
 	// A pull request's clone is bare, and its settings are its own.
 	t.Run("a bare clone", func(t *testing.T) {
 		t.Parallel()
-		_, dir, _ := clone(t)
-		bare := filepath.Join(t.TempDir(), "clone")
-		gitIn(t, dir, "clone", "-q", "--bare", dir, bare)
-		ctx := git.At(t.Context(), bare)
+		a := newAnswers(t)
+		bare := realTempDir(t)
+		a.in(bare, gittest.Script(t,
+			gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: bare + "\n"}))
+		ctx := a.at(bare)
 		if s, err := Lookup(ctx); err != nil || len(s.Suites) != 0 {
 			t.Errorf("a bare clone without the file: %+v, %v", s, err)
 		}
