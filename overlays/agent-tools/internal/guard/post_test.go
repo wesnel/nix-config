@@ -99,22 +99,29 @@ func TestPost(t *testing.T) {
 func testPostWorktreeRefusal(t *testing.T) {
 	t.Parallel()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
+	// The hint reads only the gitdir file git keeps in MAIN/.git/worktrees/NAME,
+	// so each worktree is that file as git worktree add writes it.
+	worktree := func(main, name, gitdir string) {
+		t.Helper()
+		dir := filepath.Join(main, ".git", "worktrees", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "gitdir"), []byte(gitdir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	main, linked := filepath.Join(root, "main"), filepath.Join(root, "elsewhere", "task")
-	os.Mkdir(main, 0o755)
-	gitIn(t, main, "init", "-q", "-b", "main")
-	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, main, "worktree", "add", "-q", "-b", "task", linked)
+	worktree(main, "task", linked+"/.git")
 	gitDir := main + "/.git/worktrees/task"
 	// git quotes a lock's path, so a space in the main checkout's path is
 	// part of it.
 	spaced, spacedLinked := filepath.Join(root, "My Repo"), filepath.Join(root, "elsewhere", "spaced")
-	os.Mkdir(spaced, 0o755)
-	gitIn(t, spaced, "init", "-q", "-b", "main")
-	gitIn(t, spaced, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, spaced, "worktree", "add", "-q", "-b", "task", spacedLinked)
-	// Its gitdir file holds a path relative to its git directory.
+	worktree(spaced, "spaced", spacedLinked+"/.git")
+	// Under worktree.useRelativePaths its gitdir file holds a path relative
+	// to its git directory.
 	relative := filepath.Join(root, "elsewhere", "relative")
-	gitIn(t, main, "worktree", "add", "-q", "--relative-paths", "-b", "relative", relative)
+	worktree(main, "relative", "../../../../elsewhere/relative/.git")
 	// The session's directory is neither the main checkout nor the worktree,
 	// so the hint's paths come from the error and the gitdir file alone.
 	failed := func(command, errText string) string {
