@@ -40,12 +40,12 @@ started, 2 refused or a usage error, 1 otherwise.
 `
 
 func main() {
-	os.Exit(run(env.Process(), os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(env.With(context.Background(), env.Process()), os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run is agent-spawn with args, run as e describes: its directory is the
-// caller's.
-func run(e env.Env, args []string, stdout, stderr io.Writer) int {
+// run is agent-spawn with args, run as ctx's Env (env.From) describes: its
+// directory is the caller's.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("agent-spawn", flag.ContinueOnError)
 	harness := flags.String("harness", "", "claude or codex")
 	dir := flags.String("dir", "", "the directory the session starts in")
@@ -57,9 +57,8 @@ func run(e env.Env, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	ctx := env.With(context.Background(), e)
 	var result agentspawn.Result
-	cfg, err := agentspawn.Load(repos.Path(e))
+	cfg, err := agentspawn.Load(repos.Path(env.From(ctx)))
 	var prompt string
 	if err == nil {
 		prompt, err = agentspawn.ReadPrompt(ctx, *promptFile)
