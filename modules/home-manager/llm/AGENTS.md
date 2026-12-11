@@ -73,7 +73,9 @@ outside the working directory that Claude Code's and Codex's sandboxes both
 write, so a plan begun in one harness continues in the other. Create one
 with `git task-worktree <branch> <base>`, a command of its own, which runs
 outside the sandbox; an existing branch is its own base. In Claude Code,
-move the session into it with EnterWorktree's `path`. There, run each
+move the session into it with EnterWorktree's `path`. EnterWorktree refuses
+a worktree a Bash `cd` made the current directory, so `cd` to the main
+checkout first, as a command of its own. In the worktree, run each
 command that names git alone, with literal arguments: Claude Code refuses a
 loop, `$(...)`, heredoc or `$?` whose text holds `git` anywhere, the
 scratchpad's path included, and a plain command naming git twice. Record

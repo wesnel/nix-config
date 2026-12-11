@@ -10,12 +10,15 @@ disable-model-invocation: true
    else the `plan` of the one entry `agent-plan find --chosen` lists, the
    plan the status line counts questions of. With none, say this session
    has no plan, and stop.
-2. Run `agent-plan questions PLAN --all --json`: the questions the operator
-   can answer now, in order. Leave out those already waiting for an answer
-   in this session. With none, say so if the operator asked, and stop.
+2. Run `agent-plan questions PLAN --all --json`, and keep those whose
+   `kind` is not `retro`; when the `retro` skill sends you here for its
+   proposals, run it with `--kind retro` instead. They are the questions
+   the operator can answer now, in order. Leave out those already waiting
+   for an answer in this session. With none, say so if the operator asked,
+   and stop.
 3. Present them in that order, as the harness allows below. Each one's
    header is its `id`, then ` [#P]` when it has a `priority` P, then
-   ` brag` when its `kind` is `brag`; its text its `question`, then its
+   its `kind` (` brag`, ` retro`) when it has one; its text its `question`, then its
    `context` if any. Its options: the `recommendation` first, labelled
    " (Recommended)", then its `alternatives`, then "Drop it", dropping
    alternatives from the end to fit the tool's option limit. The tools add

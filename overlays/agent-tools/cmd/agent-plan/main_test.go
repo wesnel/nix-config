@@ -603,6 +603,39 @@ func TestCommands(t *testing.T) {
 		})
 	}
 
+	// --kind keeps one kind of question, in agent-plan open's words: the
+	// questions skill presents plain questions and brag items, the retro
+	// skill retro proposals.
+	t.Run("questions --kind", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := withQuestions(t)
+		for _, kind := range []string{"retro", "brag"} {
+			if code, out, errs := agentPlan(ctx, t, "", "ask", plan, "--question", "A "+kind+"?", "--recommendation", "yes",
+				"--kind", kind); code != 0 {
+				t.Fatalf("ask --kind %s: %d %s %s", kind, code, out, errs)
+			}
+		}
+		for kind, want := range map[string]string{
+			"question": "- Q1 :: Rename it? Recommended: no. Or: yes.\n",
+			"retro":    "- Q3 retro :: A retro? Recommended: yes.\n",
+			"brag":     "- Q4 brag :: A brag? Recommended: yes.\n",
+		} {
+			if code, out, errs := agentPlan(ctx, t, "", "questions", plan, "--kind", kind); code != 0 || out != want {
+				t.Errorf("questions --kind %s: %d %q %s", kind, code, out, errs)
+			}
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "questions", plan, "--all", "--kind", "retro", "--json"); code != 0 ||
+			strings.Count(out, `"id": `) != 1 || !strings.Contains(out, `"id": "Q3"`) {
+			t.Errorf("questions --kind retro --json: %d %s %s", code, out, errs)
+		}
+		if code, out, _ := agentPlan(ctx, t, "", "questions", plan, "--count"); code != 0 || out != "3\n" {
+			t.Errorf("questions without --kind: %d %q", code, out)
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "questions", plan, "--kind", "step"); code != 2 || !strings.Contains(errs, "one of question, retro, brag") {
+			t.Errorf("questions --kind step: %d %q %s", code, out, errs)
+		}
+	})
+
 	// Context and quota come before the questions.
 	t.Run("statusline with usage", func(t *testing.T) {
 		t.Parallel()

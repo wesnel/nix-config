@@ -171,12 +171,13 @@ have (see status) is refused and writes nothing.
                      of the plan's file, or the part's, and log the new
                      value with the reason, which names the plan it belongs
                      to; refused for a value the file does not hold
-  questions PLAN [--all] [--waiting] [--json | --count]
+  questions PLAN [--all] [--waiting] [--kind QUESTIONKIND] [--json | --count]
                      the open questions the operator can answer now, by
                      priority, with their recommendations; --all adds the
                      parts', --waiting those that wait for an AFTER item: a
                      question until settled, a part or step until logged
-                     done, verified or abandoned
+                     done, verified or abandoned; --kind keeps one kind:
+                     question (a plain one, with no KIND), retro or brag
   open [--plan PLAN]... [--workstream W]... [--repo R]... [--kind OKIND]
       [--since 'YYYY-MM-DD[ HH:MM]'] [--json]
                      the open items of every plan of this host, halted ones
@@ -759,7 +760,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "status":
 		return runStatus(*format, stdout, report, wantPlan)
 	case "questions":
-		return runQuestions(*all, *asJSON, *count, *waiting, stdout, report, wantPlan)
+		return runQuestions(*kind, *all, *asJSON, *count, *waiting, stdout, report, wantPlan)
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
@@ -1081,14 +1082,20 @@ func runStatus(format string, stdout io.Writer, report func(any, error) int, wan
 	return 0
 }
 
-func runQuestions(all bool, asJSON bool, count bool, waiting bool, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+func runQuestions(kind string, all bool, asJSON bool, count bool, waiting bool, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
 	p, ok := wantPlan()
 	if !ok {
 		return 2
 	}
 	qs, err := p.Questions(all)
+	if err != nil {
+		return report(nil, err)
+	}
 	if !waiting {
 		qs = plans.Askable(qs)
+	}
+	if qs, err = plans.OfKind(qs, kind); err != nil {
+		return report(nil, err)
 	}
 	switch {
 	case err != nil || asJSON:

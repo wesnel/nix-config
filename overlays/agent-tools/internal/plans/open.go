@@ -222,11 +222,7 @@ func (p Plan) OpenItems(now time.Time) ([]OpenItem, error) {
 		out = append(out, it)
 	}
 	for _, q := range Askable(qs) {
-		kind := "question"
-		if q.Kind != "" {
-			kind = q.Kind
-		}
-		it := open(kind, q.ID)
+		it := open(q.OpenKind(), q.ID)
 		it.Part, it.Title, it.Time = q.Part, q.Question, at(q.ID, "asked")
 		out = append(out, it)
 	}

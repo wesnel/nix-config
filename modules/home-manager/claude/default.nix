@@ -871,6 +871,21 @@ in {
           }
         ];
 
+        # A shell call that failed: when the sandbox refused git a write
+        # under .git/worktrees/NAME, names the fix, entering that worktree
+        # with EnterWorktree, and prints nothing for any other failure.
+        hooks.PostToolUseFailure = [
+          {
+            matcher = "Bash";
+            hooks = [
+              {
+                type = "command";
+                command = "${getExe' config.wgn.home.llm.agentTools "agent-ops"} guard --post";
+              }
+            ];
+          }
+        ];
+
         # A background sub-agent's task-notification reaches the coordinator
         # as a prompt; SubagentStop's output would reach only the sub-agent.
         # Any other prompt is the operator's: its URLs become plan references.
@@ -988,7 +1003,8 @@ in {
         ];
 
         # How many open questions the session's plan has, from its files
-        # alone, which the `questions` skill asks the operator.
+        # alone, which the `questions` skill asks the operator, and apart
+        # from them its retro proposals, which /retro presents.
         # Context and quota too; the rerun drops a window once it resets,
         # and shows when a checkpoint's cache has gone cold.
         statusLine = {

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
 // Question is an open question: a heading under "** Questions" with an ID
@@ -53,6 +55,34 @@ type Decision struct {
 // of open item. They are stored in plans, so renaming one means rewriting
 // every plan that holds it.
 var QuestionKinds = []string{"retro", "brag"}
+
+// OpenKind is q's kind among OpenKinds: its KIND, or "question" for a
+// plain question.
+func (q Question) OpenKind() string {
+	if q.Kind == "" {
+		return "question"
+	}
+	return q.Kind
+}
+
+// OfKind is the questions of qs whose OpenKind is kind, or all of them
+// for "". A kind no question can have is refused.
+func OfKind(qs []Question, kind string) ([]Question, error) {
+	if kind == "" {
+		return qs, nil
+	}
+	kinds := append([]string{"question"}, QuestionKinds...)
+	if !oneOf(kind, kinds) {
+		return nil, refusal.New("%q is not a kind of question. Pass `--kind` with one of %s", kind, strings.Join(kinds, ", "))
+	}
+	out := []Question{}
+	for _, q := range qs {
+		if q.OpenKind() == kind {
+			out = append(out, q)
+		}
+	}
+	return out, nil
+}
 
 var listItem = regexp.MustCompile(`^[-+] (.*)$`)
 

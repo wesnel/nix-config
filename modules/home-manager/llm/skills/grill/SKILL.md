@@ -24,10 +24,10 @@ reach them as the `plan-work` skill's "Questions for the operator" says.
    the operator, reversible ones included: invoking this skill is the
    operator asking to make them all. Decide none yourself.
 5. Tell the operator only how many questions they can answer now
-   (`agent-plan questions PLAN --all --count`); the `questions` skill asks
+   (`agent-plan questions PLAN --all --kind question --count`); the `questions` skill asks
    them, run as `/questions` in Claude Code and `$questions` in Codex.
 6. When answers come back as decisions, walk the tree again: reword the
    questions an answer changes, and add those it raises. One it makes moot
    stays the operator's to close: recommend dropping it, naming the decision.
-7. Done when `agent-plan questions PLAN --all --waiting` lists nothing and
-   every choice in the tree is a decided question.
+7. Done when `agent-plan questions PLAN --all --waiting --kind question`
+   lists nothing and every choice in the tree is a decided question.

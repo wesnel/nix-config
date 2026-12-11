@@ -180,6 +180,36 @@ func TestStatusLine(t *testing.T) {
 		}
 	})
 
+	// Retro proposals are papercuts, counted apart from the questions about
+	// the work, which brag items stay among.
+	t.Run("papercuts apart from questions", func(t *testing.T) {
+		t.Parallel()
+		c, p := openQuestions(t)
+		in := []byte(`{"session_id":"abc"}`)
+		for _, kind := range []string{"retro", "brag"} {
+			if _, err := p.Ask(AskOptions{Question: "Q?", Recommendation: "yes", Kind: kind}, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := c.StatusLine(t.Context(), in); got != "4 open questions · /questions · 1 papercut · /retro" {
+			t.Errorf("status line %q", got)
+		}
+		if _, err := p.Ask(AskOptions{Question: "Deny it?", Recommendation: "yes", Kind: "retro"}, day); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"Q1", "Q2", "Q5"} {
+			if _, err := p.Decide(id, DecideOptions{Answer: "x"}, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := p.Decide("P1.Q1", DecideOptions{Answer: "x"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.StatusLine(t.Context(), in); got != "2 papercuts · /retro" {
+			t.Errorf("status line with only papercuts %q", got)
+		}
+	})
+
 	for name, in := range map[string]string{
 		"another session": `{"session_id":"zzz","cwd":"/nowhere"}`,
 		"not JSON":        `not json`,
