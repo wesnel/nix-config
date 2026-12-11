@@ -114,6 +114,20 @@ func otherCheckouts(ctx context.Context) ([]checkout, error) {
 	}), nil
 }
 
+// WorktreeOf is the worktree a pass of branch runs in, for the `-C` of a
+// command handed to the operator: the one that has branch checked out, and
+// the repository's main worktree when none has.
+func WorktreeOf(ctx context.Context, branch string) (string, error) {
+	all, err := checkouts(ctx)
+	if err != nil {
+		return "", err
+	}
+	if i := slices.IndexFunc(all, func(c checkout) bool { return c.branch == branch }); i >= 0 {
+		return all[i].path, nil
+	}
+	return mainWorktreePath(ctx)
+}
+
 // checkouts lists the branches every worktree holds.
 func checkouts(ctx context.Context) ([]checkout, error) {
 	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")

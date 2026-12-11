@@ -25,7 +25,8 @@ import (
 // cat-file) gets the answer its test gives with reply. In a directory the
 // test put outside any repository, git refuses as it does there; in a
 // linked worktree a test's answer to `worktree add --detach` made, git
-// answers as in the checkout. Any other command, any init but operatorkey's
+// answers as in the checkout, and in one worktree made as in the checkout
+// but for its branch and top level. Any other command, any init but operatorkey's
 // view's, and any command in another directory fails the test, naming it.
 
 // baseID is the commit `git commit --allow-empty -m base` made, by T <t@e>.
@@ -57,6 +58,11 @@ type checkout struct {
 	// operatorkey's view shares its objects, and a linked worktree its
 	// refs too.
 	views map[string]bool
+	// worktrees are linked worktrees, directories with no symlinks that
+	// worktree made, by the branch checked out in each; git answers in one
+	// as in the checkout, but for its branch and its top level, and `git
+	// worktree list` names them after the checkout.
+	worktrees map[string]string
 	// elsewhere are directories, with no symlinks, that outside put
 	// outside any repository.
 	elsewhere []string
@@ -92,7 +98,18 @@ func newCheckout(t *testing.T, branch string) *checkout {
 	}
 	return &checkout{t: t, dir: dir, gitDir: filepath.Join(dir, ".git"), branch: branch,
 		refs: map[string]string{"refs/heads/" + branch: baseID}, remotes: map[string]string{},
-		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}}
+		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}, worktrees: map[string]string{}}
+}
+
+// worktree adds a linked worktree with branch checked out, as `git
+// worktree add DIR BRANCH` does, in a directory of the test's own, and
+// returns that directory.
+func (c *checkout) worktree(branch string) string {
+	dir := resolved(c.t.TempDir())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.worktrees[dir] = branch
+	return dir
 }
 
 // inRepo is the test's context with an Env of its own, this process's as
@@ -216,7 +233,7 @@ func (c *checkout) answer(dir string, environ []string, stdin []byte, args []str
 	}) {
 		stdout, stderr, code = gittest.Script(c.t, c.replies...)(dir, environ, stdin, args)
 	} else {
-		stdout, stderr, code = gittest.Script(c.t, c.usual(args)...)(dir, environ, stdin, args)
+		stdout, stderr, code = gittest.Script(c.t, c.usual(where, args)...)(dir, environ, stdin, args)
 	}
 	// A linked worktree git made answers as the checkout does, until git
 	// removes it.
@@ -236,7 +253,8 @@ var viewInit = []string{"init", "-q", "--bare", "--template=", "--object-format=
 // holds reports whether git finds c's repository in dir, a path with no
 // symlinks.
 func (c *checkout) holds(dir string) bool {
-	return within(dir, c.dir) || within(dir, c.gitDir) || c.views[dir]
+	_, linked := c.worktrees[dir]
+	return within(dir, c.dir) || within(dir, c.gitDir) || c.views[dir] || linked
 }
 
 // within reports whether dir is root or beneath it.
@@ -264,20 +282,38 @@ func resolved(path string) string {
 	return path
 }
 
-// usual are what git says in c to the commands of refs, remotes and config
-// the loop runs, args being the command, for those that echo a word of it
-// or change c.
-func (c *checkout) usual(args []string) []gittest.Reply {
-	head := c.branch
+// usual are what git says in c, in where, to the commands of refs, remotes,
+// config and worktrees the loop runs, args being the command, for those that
+// echo a word of it or change c.
+func (c *checkout) usual(where string, args []string) []gittest.Reply {
+	head, top := c.branch, c.dir
+	if branch, ok := c.worktrees[where]; ok {
+		head, top = branch, where
+	}
 	if head == "" {
 		head = "HEAD"
+	}
+	// The worktree list is git's porcelain: the checkout first, then each
+	// linked worktree, each entry ending in an empty line.
+	var worktrees strings.Builder
+	entry := func(dir, branch string) {
+		fmt.Fprintf(&worktrees, "worktree %s\nHEAD %s\n", dir, c.refs["refs/heads/"+branch])
+		if branch == "" {
+			worktrees.WriteString("detached\n\n")
+		} else {
+			fmt.Fprintf(&worktrees, "branch refs/heads/%s\n\n", branch)
+		}
+	}
+	entry(c.dir, c.branch)
+	for _, dir := range slices.Sorted(maps.Keys(c.worktrees)) {
+		entry(dir, c.worktrees[dir])
 	}
 	var remotes strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(c.remotes)) {
 		remotes.WriteString(name + "\t" + c.remotes[name] + " (fetch)\n" + name + "\t" + c.remotes[name] + " (push)\n")
 	}
 	replies := []gittest.Reply{
-		{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: c.dir + "\n"},
+		{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: top + "\n"},
 		{Args: []string{"rev-parse", "--absolute-git-dir"}, Stdout: c.gitDir + "\n"},
 		{Args: []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: c.gitDir + "\n"},
 		{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"}, Stdout: c.gitDir + "\n" + c.gitDir + "\n"},
@@ -285,6 +321,7 @@ func (c *checkout) usual(args []string) []gittest.Reply {
 		{Args: []string{"rev-parse", "--show-object-format"}, Stdout: "sha1\n"},
 		{Args: []string{"rev-parse", "--abbrev-ref", "HEAD"}, Stdout: head + "\n"},
 		{Args: []string{"remote", "-v"}, Stdout: remotes.String()},
+		{Args: []string{"worktree", "list", "--porcelain"}, Stdout: worktrees.String()},
 	}
 	answer := func(stdout, stderr string, code int) []gittest.Reply {
 		return append(replies, gittest.Reply{Args: args, Stdout: stdout, Stderr: stderr, Code: code})

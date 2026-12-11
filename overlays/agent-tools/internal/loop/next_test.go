@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
@@ -221,6 +222,42 @@ func TestNext(t *testing.T) {
 			t.Errorf("JSON: %s, %v", out, err)
 		}
 	})
+
+	// The pass names the worktree that has the branch checked out, or the
+	// main checkout when none has, wherever publication-status runs.
+	for _, c := range []struct {
+		name string
+		// held is whether a linked worktree has feat checked out, and
+		// fromLinked whether Next runs in another linked worktree rather
+		// than the main checkout.
+		held, fromLinked bool
+	}{
+		{"a linked worktree has the branch: the pass names it, run from the main checkout", true, false},
+		{"a linked worktree has the branch: the pass names it, run from another linked worktree", true, true},
+		{"no worktree has the branch: the pass names the main checkout, run from a linked worktree", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			f.prs["feat"] = 7
+			f.repo.switchTo("main", "")
+			want := f.repo.dir
+			if c.held {
+				want = f.repo.worktree("feat")
+			}
+			ctx := f.ctx(t)
+			if c.fromLinked {
+				ctx = git.At(ctx, f.repo.worktree("other"))
+			}
+			steps, err := Next(ctx, []string{"feat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step, ok := steps[0].(ToSign); !ok || step.Command != "git sign-pass -C "+shellQuote(want)+" --push --notify ID feat" {
+				t.Errorf("want the pass in %s: %#v", want, steps[0])
+			}
+		})
+	}
 
 	t.Run("a pull request at the signed tip: nothing", func(t *testing.T) {
 		t.Parallel()

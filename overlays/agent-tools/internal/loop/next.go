@@ -107,7 +107,7 @@ func FormatNext(steps []NextStep) string {
 // the guard runs it as a read: where the branch starts and what is left to
 // sign come from the signing pass (signpass.DefaultBase,
 // signpass.RangeStart), where a pass pushes it from signpass.DestinationOf,
-// GitHub's branch and pull request from viewRemote, and whether open would
+// the worktree the pass runs in from signpass.WorktreeOf, GitHub's branch and pull request from viewRemote, and whether open would
 // take it from planOpen, Open's dry run. It runs no signature verifier,
 // which writes in its home: a push it proposes is checked by the pass
 // (signpass.OperatorSigned), and a branch already on GitHub it opens only
@@ -206,11 +206,11 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	if empty {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
-	top, err := git.In(ctx).Toplevel()
+	where, err := signpass.WorktreeOf(ctx, branch)
 	if err != nil {
 		return nil, err
 	}
-	pass := fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(top), dest.Flag, shellQuote(branch))
+	pass := fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {
 	case unsigned:
