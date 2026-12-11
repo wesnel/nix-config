@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
@@ -455,13 +456,17 @@ func short(commit string) string {
 
 func checkCommit(ctx context.Context, top, common, commit string, opts Options) (*Check, error) {
 	w := git.In(ctx)
-	info, err := w.Run("-C", top, "log", "-1", "--format=%P%n%s", commit)
+	// Bytes, not Run: Run trims, and a root commit's parents line is empty,
+	// so trimming would make its subject the parents.
+	info, err := w.Bytes(nil, "-C", top, "log", "-1", "--format=%P%n%s", commit)
 	if err != nil {
 		return nil, err
 	}
-	parents, subject, _ := strings.Cut(info, "\n")
+	line, subject, _ := strings.Cut(string(info), "\n")
+	parents := strings.Fields(line)
+	subject = strings.TrimRightFunc(subject, unicode.IsSpace)
 	check := &Check{Commit: commit, Subject: subject, Suites: []*SuiteCheck{}}
-	switch n := len(strings.Fields(parents)); {
+	switch n := len(parents); {
 	case n == 0:
 		return nil, refusal.New("%s is a root commit, with no parent to test without it; "+
 			"say in the report that its tests cannot be red-checked", short(commit))
@@ -469,7 +474,7 @@ func checkCommit(ctx context.Context, top, common, commit string, opts Options) 
 		return nil, refusal.New("%s is a merge, which has no single change to test; "+
 			"run `git red-check` on the commits it brings in instead", short(commit))
 	}
-	parent := strings.Fields(parents)[0]
+	parent := parents[0]
 
 	changed, err := changedFiles(w, top, parent, commit, nil)
 	if err != nil {
