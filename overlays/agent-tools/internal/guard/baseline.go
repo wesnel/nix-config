@@ -2640,10 +2640,16 @@ func masterHost(host string) bool {
 	return host == "devbox" || strings.HasPrefix(host, "devbox-")
 }
 
-// remoteValueFlags are the options of each git command that contacts a
-// remote whose value is the next word, which is therefore not the
-// repository.
-var remoteValueFlags = map[string]map[string]bool{
+// subValueFlags are the options of each git command the guard reads the
+// positional words of, one that contacts a remote or rewrites the working
+// tree, whose value is the next word, which is therefore not a repository
+// or a revision.
+var subValueFlags = map[string]map[string]bool{
+	"rebase":   set("--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"),
+	"checkout": set("-b", "-B", "--orphan"),
+	"switch":   set("-c", "-C", "--create", "--force-create", "--orphan"),
+	"merge":    set("-m", "-s", "--strategy", "-X", "--strategy-option", "-F", "--file", "--into-name"),
+	"reset":    set(),
 	"fetch": set("--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
 		"-o", "--server-option", "--negotiation-tip", "--refmap", "--recurse-submodules-default", "--filter"),
 	"pull": set("--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
@@ -2656,7 +2662,7 @@ var remoteValueFlags = map[string]map[string]bool{
 	"submodule": set("-b", "--branch", "--name", "--reference", "--depth", "-j", "--jobs", "--filter"),
 }
 
-// positionals are args without their options and the values remoteValueFlags
+// positionals are args without their options and the values subValueFlags
 // gives sub.
 func positionals(sub string, args []string) []string {
 	var out []string
@@ -2666,7 +2672,7 @@ func positionals(sub string, args []string) []string {
 			return append(out, args[i+1:]...)
 		case !strings.HasPrefix(a, "-") || a == "-":
 			out = append(out, a)
-		case remoteValueFlags[sub][a]:
+		case subValueFlags[sub][a]:
 			i++
 		}
 	}
