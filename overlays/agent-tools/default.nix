@@ -170,8 +170,6 @@
           }
           EOF
         '';
-        # The tests run GNU realpath from PATH.
-        nativeCheckInputs = [coreutils git];
         # The tests set their own settings, so the installed program is
         # checked for those compiled in: it refuses a tracked file, which
         # only its git finds tracked, after its realpath resolves the
