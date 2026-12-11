@@ -206,12 +206,6 @@ func (c *Cmd) Start() error {
 	if code != 0 {
 		exit = &exitError{code}
 	}
-	// stall keeps a Stalled command running until its ctx is done.
-	stall := func() {
-		if code == Stalled {
-			<-c.ctx.Done()
-		}
-	}
 	c.done = make(chan error, 1)
 	// Stdout first, so CombinedOutput has stderr after it.
 	var failed error
@@ -226,21 +220,28 @@ func (c *Cmd) Start() error {
 	if exit == nil {
 		exit = failed
 	}
-	go func() {
-		var err error
-		if c.pipe != nil {
-			_, err = c.pipe.Write(stdout)
-			stall()
-			c.pipe.Close()
-			if errors.Is(err, io.ErrClosedPipe) {
-				err = nil
-			}
-		} else {
-			stall()
-		}
-		c.done <- errors.Join(exit, err)
-	}()
+	go c.finish(stdout, code, exit)
 	return nil
+}
+
+// finish ends a started command under a Fake: it writes stdout to a
+// StdoutPipe reader, keeps a Stalled command running until its ctx is
+// done, closes the pipe and hands the command's error to Wait.
+func (c *Cmd) finish(stdout []byte, code int, exit error) {
+	var err error
+	if c.pipe != nil {
+		// A reader that closed early, as Wait does, drops the rest.
+		if _, err = c.pipe.Write(stdout); errors.Is(err, io.ErrClosedPipe) {
+			err = nil
+		}
+	}
+	if code == Stalled {
+		<-c.ctx.Done()
+	}
+	if c.pipe != nil {
+		c.pipe.Close()
+	}
+	c.done <- errors.Join(exit, err)
 }
 
 // Wait is exec.Cmd's Wait, or under a Fake the answer's error, once a
