@@ -100,12 +100,15 @@ A review loop over a stack, which the operator starts with
   of them until it owns one. The guard compares the `agent_id` of the
   sub-agent's hook events with the owner, and in Codex `spawn_agent` and the
   agent list may return only task names, which `agent-plan own` records but
-  the guard never matches. Have the sub-agent try one edit in its worktree,
-  report the ID its refusal names ("Sub-agent ID owns no worktree"), and wait
-  for your word; pass that ID to `--agent`, then tell the sub-agent with
-  `followup_task` that it owns the worktree and goes on. An edit that goes
+  the guard never matches. Have the sub-agent add a file in its worktree with
+  `apply_patch`, which the guard reads (a shell write it may not), report the
+  ID its refusal names ("Sub-agent ID owns no worktree"), and wait for your
+  word; pass that ID to `--agent`, then tell the sub-agent with
+  `followup_task` that it owns the worktree and goes on. A patch that goes
   through means the guard hook is not running (Codex skips hooks until they
-  are trusted): there is no owner to set, so say so in the hand-back.
+  are trusted with `/hooks`): the sub-agent is held to no worktree and cannot
+  stage through `agent-ops`, so stop it and ask the operator to trust the
+  hooks before starting it again.
 
 ## Agent types
 
