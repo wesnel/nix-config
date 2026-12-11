@@ -1,9 +1,9 @@
 package operatorkey
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -40,38 +41,28 @@ const operator = "0123456789ABCDEF0123456789ABCDEF01234567"
 // Verify counts a commit as the operator's only for a good signature, which
 // git marks G or U, by the profile's key: one by another key, a bad one, one
 // git cannot check, and one by the operator's key revoked or expired, or
-// whose signature expired, are refused. gpg signs only through its agent,
-// whose Unix socket the sandbox the tests may run in refuses, so a stand-in
-// for gpg in the profile prints the status gpg prints for each.
+// whose signature expired, are refused. Each mark is the one git 2.56.0
+// printed for the status gpg prints in that case.
 func TestVerifyMarks(t *testing.T) {
 	t.Parallel()
-	valid := func(fpr string) string {
-		return "VALIDSIG " + fpr + " 2023-11-14 1700000000 0 4 0 22 8 00 " + fpr
-	}
 	for _, c := range []struct {
-		name   string
-		status []string
-		ok     bool
+		name string
+		mark string
+		ok   bool
 	}{
-		{"good", []string{"GOODSIG 89ABCDEF01234567 T <t@e>", valid(operator), "TRUST_ULTIMATE 0 pgp"}, true},
-		{"mixed keyrings", []string{"GOODSIG 89ABCDEF01234567 T <t@e>", valid(operator), "TRUST_ULTIMATE 0 pgp"}, false},
-		{"good, another key", []string{"GOODSIG 1111111111111111 O <o@e>", valid(strings.Repeat("1", 40)), "TRUST_ULTIMATE 0 pgp"}, false},
-		{"bad", []string{"BADSIG 89ABCDEF01234567 T <t@e>"}, false},
-		{"cannot be checked", []string{"ERRSIG 89ABCDEF01234567 22 8 00 1700000000 9 -", "NO_PUBKEY 89ABCDEF01234567"}, false},
-		{"revoked key", []string{"REVKEYSIG 89ABCDEF01234567 T <t@e>", valid(operator)}, false},
-		{"expired signature", []string{"EXPSIG 89ABCDEF01234567 T <t@e>", valid(operator)}, false},
-		{"expired key", []string{"EXPKEYSIG 89ABCDEF01234567 T <t@e>", valid(operator)}, false},
+		{"good", "G\x00" + operator + "\x00" + operator, true},
+		{"good, unknown trust", "U\x00" + operator + "\x00" + operator, true},
+		{"mixed keyrings", "G\x00" + operator + "\x00" + operator, false},
+		{"good, another key", "G\x00" + strings.Repeat("1", 40) + "\x00" + strings.Repeat("1", 40), false},
+		{"bad", "B\x00\x00", false},
+		{"cannot be checked", "E\x00\x00", false},
+		{"revoked key", "R\x00" + operator + "\x00" + operator, false},
+		{"expired signature", "X\x00" + operator + "\x00" + operator, false},
+		{"expired key", "Y\x00" + operator + "\x00" + operator, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			stub, ctx := pgpProfile(t)
-			script := "#!/bin/sh\necho '[GNUPG:] NEWSIG'\n"
-			for _, s := range c.status {
-				script += "echo '[GNUPG:] " + s + "'\n"
-			}
-			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
 			if c.name == "mixed keyrings" {
 				dir := filepath.Join(filepath.Dir(filepath.Dir(stub)), ".gnupg", "public-keys.d")
 				if err := os.Mkdir(dir, 0700); err != nil {
@@ -81,7 +72,7 @@ func TestVerifyMarks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ctx, base, tip := pgpRepo(t, ctx)
+			ctx = signed(t, ctx, stub, func([]string, []string) string { return c.mark })
 			n, err := Verify(ctx, tip, []string{base})
 			if c.ok {
 				if err != nil || n != 1 {
@@ -139,7 +130,7 @@ func TestVerifyEnvironmentProgram(t *testing.T) {
 				}
 			}
 			ctx = env.With(ctx, env.From(ctx).Set("OPERATOR_ENV_CANARY=inherited"))
-			ctx, base, tip := pgpRepo(t, ctx)
+			ctx = signed(t, ctx, stub, func(args, environ []string) string { return runVerifier(t, args, environ) })
 			n, err := Verify(ctx, tip, []string{base})
 			if name == "missing" {
 				var r refusal.Refusal
@@ -158,9 +149,31 @@ func TestVerifyEnvironmentProgram(t *testing.T) {
 	}
 }
 
+// runVerifier runs the gpg.program the git command line args name, with
+// the arguments git 2.56.0 gives it to verify a commit and the command's
+// environment, and is the mark git prints for what it reports: G by the
+// operator's key for its good signature, else E.
+func runVerifier(t *testing.T, args, environ []string) string {
+	t.Helper()
+	var program string
+	for _, a := range args {
+		if p, ok := strings.CutPrefix(a, "gpg.program="); ok {
+			program = p
+		}
+	}
+	cmd := exec.Command(program, "--keyid-format=long", "--status-fd=1", "--verify", filepath.Join(t.TempDir(), "sig"), "-")
+	cmd.Env = environ
+	out, err := cmd.Output()
+	if err != nil || !bytes.Contains(out, []byte("[GNUPG:] VALIDSIG "+operator)) {
+		return "E\x00\x00"
+	}
+	return "G\x00" + operator + "\x00" + operator
+}
+
 // pgpProfile bakes in an OpenPGP operator profile for operator, verified by
 // the stand-in program it returns the path of, in the protected config home,
-// which the context it returns bakes in.
+// which the context it returns bakes in. Load reads the profile's settings
+// only through git, which signed answers.
 func pgpProfile(t *testing.T) (string, context.Context) {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -176,9 +189,11 @@ func pgpProfile(t *testing.T) (string, context.Context) {
 	if err := os.WriteFile(filepath.Join(home, ".gnupg", "pubring.kbx"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(configHome, "git", "config"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	stub := filepath.Join(configHome, "gpg")
-	config := fmt.Sprintf("[user]\n\tsigningkey = %s\n[gpg]\n\tformat = openpgp\n[gpg \"openpgp\"]\n\tprogram = %s\n", operator, stub)
-	if err := os.WriteFile(filepath.Join(configHome, "git", "config"), []byte(config), 0o600); err != nil {
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	state, err := filepath.EvalSymlinks(t.TempDir())
@@ -188,30 +203,72 @@ func pgpProfile(t *testing.T) (string, context.Context) {
 	return stub, env.With(t.Context(), env.Process().Set(hostpaths.TestBaked(configHome, state)...))
 }
 
-// pgpRepo is a repository with an unsigned base commit and, on it, tip, a
-// commit with an OpenPGP signature header; the package's git runs there
-// under the context it returns, ctx in that repository.
-func pgpRepo(t *testing.T, ctx context.Context) (_ context.Context, base, tip string) {
+// base and tip are an unsigned commit and, on it, a commit with an OpenPGP
+// signature header, whose object is tipObject, as git 2.56.0 wrote them.
+const (
+	base      = "027711ea992ab85e333f7782729421615198d9ba"
+	tip       = "c829128f8b7fad2a072fa44b42d73db6aaf3d596"
+	tipObject = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent " + base + "\n" +
+		"author T <t@e> 1700000000 +0000\ncommitter T <t@e> 1700000000 +0000\n" +
+		"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iHUEABYKAB0WIQQAAAAAAAAAAAAAAAAAAAAAAAAAAAUCZQAAAAAACgkQAAAAAAAAAAAA\n" +
+		" =AAAA\n -----END PGP SIGNATURE-----\n\nSigned\n"
+)
+
+// signed is ctx in a repository holding base and tip, with git answering as
+// git 2.56.0 did there and in Verify's object-only view of it: settings from
+// the profile pgpProfile wrote, whose gpg.openpgp.program is stub, and, for
+// tip's signature, the mark marks returns for the command's arguments and
+// environment. The view, a bare repository of its own, holds base and tip
+// only when GIT_OBJECT_DIRECTORY names the repository's objects.
+func signed(t *testing.T, ctx context.Context, stub string, marks func(args, environ []string) string) context.Context {
 	t.Helper()
 	repo := t.TempDir()
-	run := func(stdin string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"}, args...)...)
-		cmd.Dir = repo
-		cmd.Env = append(gitenv.Without(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		cmd.Stdin = strings.NewReader(stdin)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
+	config := filepath.Join(filepath.Dir(stub), "git", "config")
+	settings := map[string]string{"user.signingkey": operator, "gpg.format": "openpgp", "gpg.openpgp.program": stub}
+	ctx = git.Fake(ctx, func(_ string, environ []string, _ []byte, args []string) ([]byte, string, int) {
+		cmd := args
+		if len(cmd) > 2 && cmd[0] == "-C" {
+			cmd = cmd[2:]
 		}
-		return strings.TrimSpace(string(out))
-	}
-	run("", "init", "-q", "-b", "main")
-	run("", "commit", "-q", "--allow-empty", "-m", "base")
-	base = run("", "rev-parse", "HEAD")
-	object := "tree " + run("", "rev-parse", "HEAD^{tree}") + "\nparent " + base + "\nauthor T <t@e> 1700000000 +0000\n" +
-		"committer T <t@e> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n " +
-		"iHUEABYKAB0WIQQAAAAAAAAAAAAAAAAAAAAAAAAAAAUCZQAAAAAACgkQAAAAAAAAAAAA\n =AAAA\n -----END PGP SIGNATURE-----\n\nSigned\n"
-	tip = run(object, "hash-object", "-t", "commit", "-w", "--stdin")
-	return env.With(ctx, env.From(ctx).In(repo)), base, tip
+		for len(cmd) > 1 && cmd[0] == "-c" {
+			cmd = cmd[2:]
+		}
+		objects := ""
+		for _, kv := range environ {
+			if value, ok := strings.CutPrefix(kv, "GIT_OBJECT_DIRECTORY="); ok {
+				objects = value
+			}
+		}
+		if cmd[0] == "rev-list" || cmd[0] == "cat-file" || cmd[0] == "log" {
+			switch {
+			case objects != repo+"/.git/objects" && cmd[0] == "cat-file":
+				return nil, "fatal: git cat-file " + tip + ": bad file\n", 128
+			case objects != repo+"/.git/objects":
+				return nil, "fatal: bad object " + tip + "\n", 128
+			}
+		}
+		switch line := strings.Join(cmd, " "); {
+		case strings.HasPrefix(line, "config --file "+config+" --includes --null --show-origin --get-all "):
+			value, ok := settings[cmd[len(cmd)-1]]
+			if !ok {
+				return nil, "", 1
+			}
+			return []byte("file:" + config + "\x00" + value + "\x00"), "", 0
+		case line == "rev-parse --path-format=absolute --git-path objects":
+			return []byte(repo + "/.git/objects\n"), "", 0
+		case line == "rev-parse --show-object-format":
+			return []byte("sha1\n"), "", 0
+		case line == "init -q --bare --template= --object-format=sha1":
+			return nil, "", 0
+		case line == "rev-list "+tip+" --not "+base:
+			return []byte(tip + "\n"), "", 0
+		case line == "cat-file commit "+tip:
+			return []byte(tipObject), "", 0
+		case line == "log -1 --format=%G?%x00%GF%x00%GP "+tip:
+			return []byte(marks(args, environ) + "\n"), "", 0
+		}
+		t.Errorf("unexpected git %q", args)
+		return nil, "", 128
+	})
+	return env.With(ctx, env.From(ctx).In(repo))
 }
