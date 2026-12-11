@@ -39,8 +39,9 @@ fsmonitor, and not at all where the repository's own config names a
 program. LFS files stay pointers (GIT_LFS_SKIP_SMUDGE=1).
 
 Writes JSON on stdout: branch, base (the full ref), commit, worktree and
-recovered. Move a Claude Code session into the worktree with EnterWorktree's
-path. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
+recovered, and on stderr the next steps of a Claude Code coordinator: enter
+the worktree with EnterWorktree's path from the main checkout and leave it
+keeping it, then record it in the plan with agent-plan set. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
 `
 
 func main() {
@@ -64,5 +65,9 @@ func main() {
 	if err == nil {
 		result, err = taskworktree.Create(ctx, dir, root, taskworktree.ClaudeSessions(e), args[0], args[1])
 	}
-	os.Exit(cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr))
+	code := cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr)
+	if code == 0 {
+		fmt.Fprint(os.Stderr, result.NextSteps())
+	}
+	os.Exit(code)
 }

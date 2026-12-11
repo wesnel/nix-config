@@ -35,6 +35,23 @@ type Result struct {
 	// with no worktree, as a `git worktree add -b` the sandbox stopped
 	// halfway leaves it.
 	Recovered bool `json:"recovered"`
+
+	// main is the repository's main checkout, as git lists it.
+	main string
+}
+
+// NextSteps are what a Claude Code coordinator does with the worktree, for
+// stderr: stdout holds the JSON scripts parse. Claude Code's sandbox lets a
+// session write a linked worktree's git data only once it has entered the
+// worktree, and a sub-agent cannot enter it itself.
+func (r Result) NextSteps() string {
+	return fmt.Sprintf("Next, in Claude Code:\n"+
+		"1. From the repository's main checkout, %s, run EnterWorktree with `path` %s, then ExitWorktree "+
+		"with `action` `keep`, before spawning a sub-agent there: that lets this session's sandbox write the "+
+		"worktree's git data.\n"+
+		"2. Record the worktree in the plan with `agent-plan set PLAN WORKTREES CURRENT... %s` (add `--part ID` "+
+		"for a part's file), CURRENT being the worktrees its WORKTREES names now: set replaces the whole list.\n",
+		r.main, r.Worktree, r.Worktree)
 }
 
 // Sessions are the Claude Code sessions running on this host, which Create
@@ -233,7 +250,7 @@ func Create(ctx context.Context, dir, root string, sessions Sessions, branchName
 		return Result{}, refusal.New("%s already exists. If it is the worktree of %s, enter it with "+
 			"EnterWorktree's `path`; otherwise name another branch", target, b)
 	}
-	result := Result{Branch: string(b), Base: from.ref, Commit: from.commit, Worktree: target}
+	result := Result{Branch: string(b), Base: from.ref, Commit: from.commit, Worktree: target, main: main.path}
 	if exists {
 		if at != from.commit {
 			return Result{}, refusal.New("branch %s already exists, at %s, not at %s (%s). Name another "+

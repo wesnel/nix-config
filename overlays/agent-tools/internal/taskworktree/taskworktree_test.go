@@ -1,7 +1,9 @@
 package taskworktree
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -252,6 +254,52 @@ func TestCreate(t *testing.T) {
 		// --no-track: the signing pass refuses a branch that tracks the
 		// default branch.
 		f.wantAdded(t, "--no-track", "-b", "topic/one", want, firstID)
+	})
+
+	t.Run("says what a coordinator does next", func(t *testing.T) {
+		f := newFixture(t, "src/repo")
+		got, err := f.create(t, "topic/one", "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		top, err := filepath.EvalSymlinks(f.main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps := got.NextSteps()
+		// EnterWorktree from the main checkout, then ExitWorktree keep, is
+		// what lets a sandboxed Claude Code session write the worktree's
+		// git data; set replaces WORKTREES, so the command keeps the list.
+		for _, want := range []string{
+			"main checkout, " + top, "EnterWorktree", "`path` " + got.Worktree,
+			"ExitWorktree", "`action` `keep`", "before spawning a sub-agent",
+			"`agent-plan set PLAN WORKTREES CURRENT... " + got.Worktree + "`", "replaces",
+		} {
+			if !strings.Contains(steps, want) {
+				t.Errorf("next steps %q do not name %q", steps, want)
+			}
+		}
+	})
+
+	t.Run("writes the JSON it wrote before", func(t *testing.T) {
+		// Scripts parse the JSON on stdout, so the next steps, which go
+		// to stderr, add no key to it.
+		f := newFixture(t, "src/repo")
+		got, err := f.create(t, "topic/one", "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys map[string]any
+		if err := json.Unmarshal(data, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if names := slices.Sorted(maps.Keys(keys)); !slices.Equal(names, []string{"base", "branch", "commit", "recovered", "worktree"}) {
+			t.Errorf("JSON %s has keys %q, want base, branch, commit, recovered and worktree", data, names)
+		}
 	})
 
 	t.Run("refuses a worktree in the main checkout", func(t *testing.T) {
