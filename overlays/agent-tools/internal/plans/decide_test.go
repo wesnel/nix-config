@@ -170,6 +170,75 @@ func TestDecide(t *testing.T) {
 	})
 }
 
+func TestDropQuestions(t *testing.T) {
+	t.Parallel()
+	// Each line "PLAN QID REASON" drops QID of PLAN, a name or a file, with
+	// the rest of the line as why; blank lines are skipped.
+	t.Run("drops each", func(t *testing.T) {
+		t.Parallel()
+		c, p := openQuestions(t)
+		q := newPlan(t, c, "y")
+		insertUnder(t, q.file(""), "** Questions", "*** ASK Keep it?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: yes\n:END:\n")
+		got, err := c.DropQuestions(p.Name+" Q2 moot after Q1\n\n"+q.file("")+" Q1  stale since the merge \n"+p.Name+" P1.Q1 split already", "subagent", day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 3 || got[0].File != p.file("") || got[0].Answer != "moot after Q1" || got[1].File != q.file("") ||
+			got[1].Answer != "stale since the merge" || got[2].File != p.file("P1") {
+			t.Errorf("dropped %+v", got)
+		}
+		for _, d := range got {
+			if d.State != "DROPPED" || d.Event.Role != "subagent" {
+				t.Errorf("dropped %+v", d)
+			}
+		}
+		if qs, _ := p.Questions(true); ids(qs) != "Q1" {
+			t.Errorf("left open in %s: %s", p.Name, ids(qs))
+		}
+		if qs, _ := q.Questions(true); len(qs) != 0 {
+			t.Errorf("left open in %s: %s", q.Name, ids(qs))
+		}
+	})
+
+	// One bad line refuses them all, before any plan changes.
+	for what, line := range map[string]string{
+		"an unknown plan":      "2026-10-14-nothing.box Q1 why",
+		"a settled question":   "{p} Q3 why",
+		"a step":               "{p} P1 why",
+		"no reason":            "{p} Q1",
+		"another host's plan":  "{theirs} Q1 why",
+		"the same line twice":  "{p} Q2 again",
+		"a question twice":     "{file} Q2 by its file",
+		"an unknown question":  "{p} Q9 why",
+		"a reason too short":   "{p}",
+		"a line of whitespace": "{p} Q1 \t",
+		// A nonbreaking space and an em space: Go's regexp \S takes them,
+		// and TrimSpace drops them.
+		"a reason of Unicode whitespace": "{p} Q1 \xc2\xa0\xe2\x80\x83",
+	} {
+		t.Run("refused/"+what, func(t *testing.T) {
+			t.Parallel()
+			c, p := openQuestions(t)
+			theirs := newPlan(t, Config{Dir: c.Dir, Host: "other"}, "z")
+			insertUnder(t, theirs.file(""), "** Questions", "*** ASK Keep it?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: yes\n:END:\n")
+			line = strings.NewReplacer("{p}", p.Name, "{file}", p.file(""), "{theirs}", theirs.Name).Replace(line)
+			before, _ := os.ReadFile(p.file(""))
+			_, err := c.DropQuestions(p.Name+" Q2 moot\n"+line+"\n", "", day)
+			isRefusal(t, what, err)
+			if after, _ := os.ReadFile(p.file("")); string(after) != string(before) {
+				t.Errorf("the plan changed:\n%s", after)
+			}
+		})
+	}
+
+	t.Run("refused/no lines", func(t *testing.T) {
+		t.Parallel()
+		c, _ := openQuestions(t)
+		_, err := c.DropQuestions("\n \n", "", day)
+		isRefusal(t, "no lines", err)
+	})
+}
+
 // The status line names the session's open questions, and nothing else.
 func TestStatusLine(t *testing.T) {
 	t.Parallel()

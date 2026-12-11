@@ -238,7 +238,7 @@ func (p Plan) CarriedTo() string {
 // carriedChain are the plans the plan's work was carried from, nearest
 // first; a plan deleted since ends the chain, and one that cannot be read
 // is an error, since it may hold IDs and decisions the chain's readers
-// need.
+// need. With that error come the plans read before it, without it.
 func (p Plan) carriedChain() ([]Plan, error) {
 	var out []Plan
 	seen := map[string]bool{p.Name: true}
@@ -247,11 +247,15 @@ func (p Plan) carriedChain() ([]Plan, error) {
 		if _, err := os.Stat(q.file("")); errors.Is(err, fs.ErrNotExist) {
 			break
 		} else if err != nil {
-			return nil, err
+			return out, err
+		}
+		next, err := q.carriedFrom()
+		if err != nil {
+			return out, err
 		}
 		seen[q.Name] = true
 		out = append(out, q)
-		q, err = q.carriedFrom()
+		q = next
 	}
 	return out, err
 }

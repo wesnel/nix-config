@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,8 +45,9 @@ have (see status) is refused and writes nothing.
                      templates/NAME.org in the plans' repository, or
                      else NAME.org in plans.templates, the built-in ones.
                      The plan's WORKSTREAM, an id: link, names the
-                     workstream --workstream names (a slug or name that
-                     workstream list prints, or its file); without it,
+                     workstream --workstream names (a title, as
+                     workstream list prints it, a slug or name, or its
+                     file); without it,
                      that of the newest plan, any host's, whose branch
                      BRANCH or BASE is (main and master aside), or none
   new --parent PLAN --part P1 --title T [...]
@@ -70,9 +73,11 @@ have (see status) is refused and writes nothing.
                      runs next, in the absolute --dir if given. --revision
                      records an exact commit, by its full object ID in the
                      current worktree, deriving the subject. Its repository
-                     label, which matching ignores, is origin's GitHub
-                     owner/name, else local/ and the name of the
-                     repository's main checkout.
+                     label is origin's GitHub owner/name, else local/ and
+                     the name of the repository's main checkout. Matching
+                     by revision ignores it; status compares it for a
+                     linked plan's done event naming a fixup's target:
+                     different labels do not match, an empty one matches.
                      Applies to done and verified. --commit alone records
                      only a subject
   commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID] [--item ID]
@@ -102,6 +107,17 @@ have (see status) is refused and writes nothing.
   audit [--json]     read all hosts' local plans without syncing or writing.
                      Typed diagnostics distinguish informational legacy form,
                      invalid historical references, drift and unreadable plans.
+                     Of this host's plans it also warns on a working or
+                     planning plan each of whose branches has a pull
+                     request or hand-back of its own and is in origin/HEAD
+                     of a clone its WORKTREES name that has the branch
+                     (finished-open, with the set that settles it; or
+                     merge-undetermined, naming why and with no command,
+                     when for any branch no such clone is found or git
+                     fails), and on a question titled "Retro:" or "Add
+                     a review check" with no KIND in a plan not carried
+                     (unmarked-retro), with the edit --kind retro that
+                     marks it.
                      Exit 0 means the scan completed, including any findings;
                      an enumeration failure exits nonzero. Inspect drift with
                      status PLAN; preserve historical events as recorded
@@ -160,8 +176,8 @@ have (see status) is refused and writes nothing.
                      (planning, reviewing-plan, working, reviewing,
                      handed-back or halted), SKILLS, REPOSITORIES, SESSIONS
                      and HARNESS are set the same way, with no log event
-                     WORKSTREAM takes one slug, name or file from workstream
-                     list, or no value to clear it; the plan alone owns it,
+                     WORKSTREAM takes one title, slug, name or file from
+                     workstream list, or no value to clear it; the plan alone owns it,
                      so --part is refused. Its first property event starts
                      tracking; repeated assignments of the same identity
                      preserve its label and add no further event
@@ -179,22 +195,32 @@ have (see status) is refused and writes nothing.
                      done, verified or abandoned; --kind keeps one kind:
                      question (a plain one, with no KIND), retro or brag
   open [--plan PLAN]... [--workstream W]... [--repo R]... [--kind OKIND]
-      [--since 'YYYY-MM-DD[ HH:MM]'] [--json]
-                     the open items of every plan of this host, halted ones
+      [--since 'YYYY-MM-DD[ HH:MM]'] [--before 'YYYY-MM-DD[ HH:MM]'] [--json]
+                     the open items of every host's plans, halted ones
                      included and marked, under a heading per workstream
                      (those of the newest plans first, then "none") and in
-                     it per plan, newest plan first: what waits on
+                     it per plan, naming its host, newest plan first (each
+                     JSON item has its "host"): what waits on
                      the operator (a hand-back's command, a sign-pass not
                      yet run), the questions they can answer now, retro
                      proposals, brag items awaiting approval, ready steps
                      and open follow-ups, its parts'
                      included; --kind keeps one kind, --since those asked,
-                     discovered or handed back since then (a step's time is
-                     its first event); --plan, --workstream (a slug or name)
-                     and --repo (owner/name, or the name) each keep the plans
+                     discovered or handed back since then and --before
+                     those before then (a step's time is its first
+                     event); --plan, --workstream (a title, slug
+                     or name) and --repo (owner/name, or the name) each keep
+                     the plans
                      any of their values names, and a PLAN or W naming none
                      is refused. A plan that cannot be read is named
-                     on stderr, and the exit is 1, after the rest
+                     on stderr and listed as an item of kind unreadable,
+                     whatever --kind, --since and --before keep, unless
+                     --plan, --workstream or --repo leaves it out. Exits 0
+                     with unreadable plans listed, and nonzero only when
+                     the listing itself fails: a refused flag, PLAN or W,
+                     an argument open takes none of (exit 2), a plans
+                     directory it cannot read, or workstream
+                     titles it cannot read, after printing the items
   pickup PLAN [--session HARNESS:ID]
                      pick PLAN up in a fresh session, as the line carry
                      prints says: add this session (from the environment,
@@ -241,6 +267,12 @@ have (see status) is refused and writes nothing.
                      answer, or with --drop as dropped, why in --answer;
                      --supersedes marks the settled question it replaces
                      SUPERSEDED; log it as decided
+  decide --drop --text-file F [--role R]
+                     drop the question each line of F names, a line being
+                     PLAN QID REASON: PLAN a file or a name of this host's
+                     plan, REASON the rest of the line; blank lines are
+                     skipped. Every line is checked first, and one naming
+                     no open question, or one twice, refuses them all
   followup PLAN --title T --found-in ID [--context T | --text-file F] [--part P1]
                      record work found while doing item ID, outside its
                      scope, as a TODO under Follow-ups with the next follow-up
@@ -259,6 +291,10 @@ have (see status) is refused and writes nothing.
                      follow-up ID in place, keeping its keyword, tags,
                      drawers and the headings under it; an empty --text
                      removes the text. Log it as planned
+  edit PLAN QID --kind retro
+                     mark question QID, open or settled, that has no QKIND
+                     as a retro proposal, as ask --kind retro would have;
+                     log it as planned
   after PLAN ID ID... | after PLAN ID --clear
                      set the AFTER of step, part or question ID to the IDs
                      it waits for, or with --clear none; log it as planned
@@ -473,10 +509,12 @@ have (see status) is refused and writes nothing.
 
 find, status, new and workstream first take the other hosts' plans, quietly,
 if they can.
+
 Values are single lines but --text and --context, which may span lines as
 section says; list values hold no whitespace. --text-file FILE gives --text,
-or ask's and followup's --context, the text of FILE, a regular file in the
-caller's worktree or the scratch area ($TMPDIR, /tmp) and not a credential.
+ask's and followup's --context, or decide --drop its lines, the text of FILE,
+a regular file in the caller's worktree or the scratch area ($TMPDIR, /tmp)
+and not a credential.
 KIND: ` + strings.Join(plans.Kinds, ", ") + `
 QKIND: ` + strings.Join(plans.QuestionKinds, ", ") + `
 OKIND: ` + strings.Join(plans.OpenKinds, ", ") + `
@@ -532,6 +570,11 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
+	if len(args) == 2 && (args[1] == "-h" || args[1] == "--help") {
+		// Here, not in parse, for the commands below that take no flags.
+		fmt.Fprint(stdout, commandUsage(args[0]))
+		return 0
+	}
 	if args[0] == "quota-stop" {
 		// Before plans.Load: it runs before every tool call.
 		return quotaStop(e, args[1:], stdin, stdout, stderr)
@@ -568,12 +611,81 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	return run(ctx, args[0], args[1:], stdin, stdout, stderr)
 }
 
+// commandUsage is command's entries of usage, each a line indented by two
+// spaces that starts with command and the lines indented further under it,
+// then the notes after the last entry that apply: a paragraph naming
+// command or, where the entries take --text or --context, --text, and each
+// list line such as "OKIND: ..." whose name the entries hold. A command
+// with no entry gets all of usage. command may name a subcommand, as
+// "workstream list" does: its entries are that subcommand's, and the notes
+// those naming the command.
+func commandUsage(command string) string {
+	lines := strings.Split(usage, "\n")
+	entry := regexp.MustCompile(`^  ` + regexp.QuoteMeta(command) + `( |$)`)
+	var picked []string
+	in, last := false, 0
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "   "):
+			last = i
+		case strings.HasPrefix(line, "  "):
+			in, last = entry.MatchString(line), i
+		default:
+			in = false
+		}
+		if in {
+			picked = append(picked, line)
+		}
+	}
+	if len(picked) == 0 {
+		return usage
+	}
+	entries := strings.Join(picked, "\n")
+	names := regexp.MustCompile(`\b[A-Z]+\b`).FindAllString(entries, -1)
+	takesText := strings.Contains(entries, "--text") || strings.Contains(entries, "--context")
+	named := regexp.MustCompile(`\b` + regexp.QuoteMeta(strings.Fields(command)[0]) + `\b`)
+	list := regexp.MustCompile(`^([A-Z]+): `)
+	out := []string{entries}
+	var paragraph, lists []string
+	flush := func() {
+		text := strings.Join(paragraph, "\n")
+		if text != "" && (named.MatchString(text) || takesText && strings.Contains(text, "--text")) {
+			out = append(out, "", text)
+		}
+		paragraph = nil
+	}
+	for _, line := range lines[last+1:] {
+		m := list.FindStringSubmatch(line)
+		switch {
+		case line == "":
+			flush()
+		case m == nil:
+			paragraph = append(paragraph, line)
+		default:
+			flush()
+			if slices.Contains(names, m[1]) {
+				lists = append(lists, line)
+			}
+		}
+	}
+	flush()
+	if len(lists) > 0 {
+		out = append(append(out, ""), lists...)
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
 // parse parses flags wherever they fall among the positional arguments,
-// which it returns.
-func parse(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]string, int, bool) {
+// which it returns, printing command's usage for --help or a bad flag:
+// workstream's subcommand's alone, where its first positional argument
+// names one.
+func parse(command string, flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]string, int, bool) {
+	if sub := firstPositional(flags, args); command == "workstream" && (sub == "new" || sub == "list") {
+		command += " " + sub
+	}
 	var positional []string
 	for {
-		if code, ok := cli.Parse(flags, args, usage, stdout, stderr); !ok {
+		if code, ok := cli.Parse(flags, args, commandUsage(command), stdout, stderr); !ok {
 			return nil, code, false
 		}
 		rest := flags.Args()
@@ -582,6 +694,32 @@ func parse(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) ([]stri
 		}
 		positional, args = append(positional, rest[0]), rest[1:]
 	}
+}
+
+// firstPositional is the first of args that is neither a flag of flags
+// nor the value a flag before it takes, or "".
+func firstPositional(flags *flag.FlagSet, args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case arg == "-" || !strings.HasPrefix(arg, "-"):
+			return arg
+		}
+		name := strings.TrimLeft(arg, "-")
+		f := flags.Lookup(name)
+		if strings.Contains(name, "=") || f == nil {
+			continue
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !b.IsBoolFlag() {
+			i++
+		}
+	}
+	return ""
 }
 
 // checkout is the top level and branch of the worktree the directory of
@@ -641,6 +779,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		replaces = flags.String("supersedes", "", "")
 		until    = flags.String("until", "", "")
 		since    = flags.String("since", "", "")
+		before   = flags.String("before", "", "")
 		foundIn  = flags.String("found-in", "", "")
 		note     = flags.String("note", "", "")
 		why      = flags.String("why", "", "")
@@ -682,7 +821,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	flags.Var(&branches, "branch", "")
 	flags.Var(&trees, "worktree", "")
 	flags.Var(&sessions, "session", "")
-	positional, code, ok := parse(flags, args, stdout, stderr)
+	positional, code, ok := parse(command, flags, args, stdout, stderr)
 	if !ok {
 		return code
 	}
@@ -691,7 +830,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	if !ok {
 		return 2
 	}
-	if given["text-file"] {
+	if given["text-file"] && command != "decide" {
 		if code := commandText(ctx, command, *textFile, text, context, given, stdout, stderr); code != 0 {
 			return code
 		}
@@ -748,7 +887,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "waiting":
 		return runWaiting(*asJSON, stdout, report, wantPlan)
 	case "audit":
-		return runAudit(*asJSON, c, positional, stdout, stderr, report)
+		return runAudit(ctx, *asJSON, c, positional, stdout, stderr, report)
 	case "acknowledge":
 		return runAcknowledge(*evidence, c, positional, stderr, report)
 	case "find":
@@ -762,7 +901,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "questions":
 		return runQuestions(*kind, *all, *asJSON, *count, *waiting, stdout, report, wantPlan)
 	case "open":
-		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *asJSON, c, positional, stdout, stderr, report)
+		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
 		return runPickup(ctx, lastValue(sessions), stdout, report, wantPlan)
 	case "brief":
@@ -773,15 +912,15 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runAsk(plans.AskOptions{Part: *part, Question: *question, Priority: *priority, Context: *context,
 			Recommendation: *advice, Answer: *answer, Role: *role, Kind: *kind, Alternatives: alternatives, After: after}, report, wantPlan)
 	case "decide":
-		return runDecide(plans.DecideOptions{Answer: *answer, Drop: *drop, Supersedes: *replaces,
-			Role: *role}, c, positional, stderr, report)
+		return runDecide(ctx, plans.DecideOptions{Answer: *answer, Drop: *drop, Supersedes: *replaces,
+			Role: *role}, *textFile, given, c, positional, stderr, report)
 	case "followup":
 		return runFollowup(plans.FollowupOptions{Title: *title, FoundIn: *foundIn, Context: *context, Part: *part}, report, wantPlan)
 	case "step", "part":
 		return runStep(command, plans.EntryOptions{Section: "Steps", Part: *part, Title: *title, Text: *text, After: after,
 			Repo: lastValue(repos), Branch: branch, Worktree: worktree}, len(repos), len(repos)+len(branches)+len(trees), stderr, wantPlan, reportLinking)
 	case "edit":
-		return runEdit(title, text, c, positional, given, stderr, report, reportLinking)
+		return runEdit(title, text, *kind, c, positional, given, stderr, report, reportLinking)
 	case "after":
 		return runAfter(*unset, c, positional, stderr, report)
 	case "section":
@@ -889,7 +1028,7 @@ func runWorkstream(ctx context.Context, title string, summary string, asJSON boo
 
 func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, commandUsage("new"))
 		return 2
 	}
 
@@ -960,12 +1099,12 @@ func runResolveCommit(revision string, repos multi, c plans.Config, positional [
 	return report(c.ResolveCommit(lastValue(repos), revision))
 }
 
-func runAudit(asJSON bool, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+func runAudit(ctx context.Context, asJSON bool, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
 		fmt.Fprintln(stderr, "agent-plan audit: scans all plans; takes only --json")
 		return 2
 	}
-	result, err := c.Audit()
+	result, err := c.Audit(ctx)
 	if err != nil || asJSON {
 		return report(result, err)
 	}
@@ -1108,14 +1247,19 @@ func runQuestions(kind string, all bool, asJSON bool, count bool, waiting bool, 
 	return 0
 }
 
-func runOpen(f plans.OpenFilter, since string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
+func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
 	var err error
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, "agent-plan open: takes [--plan PLAN]... [--workstream W]... [--repo R]... [--kind KIND] [--since TIME] [--json], and no PLAN of its own\n")
+		fmt.Fprint(stderr, "agent-plan open: takes [--plan PLAN]... [--workstream W]... [--repo R]... [--kind KIND] [--since TIME] [--before TIME] [--json], and no PLAN of its own\n")
 		return 2
 	}
 	if since != "" {
-		if f.Since, err = plans.ParseSince(since, time.Local); err != nil {
+		if f.Since, err = plans.ParseTime("--since", since, time.Local); err != nil {
+			return report(nil, err)
+		}
+	}
+	if before != "" {
+		if f.Before, err = plans.ParseTime("--before", before, time.Local); err != nil {
 			return report(nil, err)
 		}
 	}
@@ -1127,6 +1271,11 @@ func runOpen(f plans.OpenFilter, since string, asJSON bool, c plans.Config, posi
 		report(items, nil)
 	} else {
 		io.WriteString(stdout, plans.OpenItemsOrg(items))
+	}
+	for _, it := range items {
+		if it.Kind == plans.Unreadable {
+			fmt.Fprintf(stderr, "agent-plan: %s is listed as unreadable: %s\n", it.Plan, it.Title)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-plan: %s\n", err)
@@ -1193,7 +1342,10 @@ func runAsk(o plans.AskOptions, report func(any, error) int, wantPlan func() (pl
 		time.Now()))
 }
 
-func runDecide(o plans.DecideOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+func runDecide(ctx context.Context, o plans.DecideOptions, textFile string, given map[string]bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+	if given["text-file"] {
+		return runDropFile(ctx, textFile, o, given, c, positional, stderr, report)
+	}
 	if len(positional) != 2 {
 		fmt.Fprint(stderr, "agent-plan decide: takes PLAN QID --answer TEXT\n")
 		return 2
@@ -1203,6 +1355,28 @@ func runDecide(o plans.DecideOptions, c plans.Config, positional []string, stder
 		return report(nil, err)
 	}
 	return report(p.Decide(positional[1], o, time.Now()))
+}
+
+// runDropFile drops each question the file names, a "PLAN QID REASON" a
+// line, for decide --drop --text-file FILE. It reads o.Drop, not whether
+// --drop was given, so --drop=false refuses rather than drops.
+func runDropFile(ctx context.Context, file string, o plans.DecideOptions, given map[string]bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 0 || !o.Drop || given["answer"] || given["supersedes"] {
+		fmt.Fprint(stderr, "agent-plan decide: --text-file takes --drop and no PLAN, QID, --answer or --supersedes: each line of the file is PLAN QID REASON\n")
+		return 2
+	}
+	text, err := readTextFile(ctx, file)
+	if err != nil {
+		return report(nil, err)
+	}
+	decided, err := c.DropQuestions(text, o.Role, time.Now())
+	if err != nil {
+		// report prints nothing on an error, so name what is done already.
+		for _, d := range decided {
+			fmt.Fprintf(stderr, "agent-plan: %s of %s was dropped before the failure\n", d.Question, d.File)
+		}
+	}
+	return report(decided, err)
 }
 
 func runFollowup(o plans.FollowupOptions, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
@@ -1233,16 +1407,16 @@ func runStep(command string, o plans.EntryOptions, repoCount, locationCount int,
 	return reportLinking(p)(p.AddEntry(o, time.Now()))
 }
 
-func runEdit(title *string, text *string, c plans.Config, positional []string, given map[string]bool, stderr io.Writer, report func(any, error) int, reportLinking func(plans.Plan) func(any, error) int) int {
+func runEdit(title *string, text *string, kind string, c plans.Config, positional []string, given map[string]bool, stderr io.Writer, report func(any, error) int, reportLinking func(plans.Plan) func(any, error) int) int {
 	if len(positional) != 2 {
-		fmt.Fprint(stderr, "agent-plan edit: takes PLAN ID [--title T] [--text TEXT]\n")
+		fmt.Fprint(stderr, "agent-plan edit: takes PLAN ID [--title T] [--text TEXT], or PLAN QID --kind retro\n")
 		return 2
 	}
 	p, err := c.Open(positional[0])
 	if err != nil {
 		return report(nil, err)
 	}
-	var o plans.EditOptions
+	o := plans.EditOptions{Kind: kind}
 	if given["title"] {
 		o.Title = title
 	}
@@ -1326,7 +1500,7 @@ func runInit(ctx context.Context, c plans.Config, stderr io.Writer, report func(
 
 func runSync(ctx context.Context, pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, commandUsage("sync"))
 		return 2
 	}
 	return report(c.Sync(ctx, plans.SyncOptions{PullOnly: pull, Settle: settle}))
