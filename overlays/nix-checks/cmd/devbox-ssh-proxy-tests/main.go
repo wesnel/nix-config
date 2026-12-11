@@ -2,8 +2,8 @@
 // ProxyCommand with a fake aws and a fake ngrok proxy, since the real ones
 // reach AWS and wake a real devbox, and checks that it finds the instance by
 // its Name and Owner tags, logs in to AWS SSO once when the session has
-// expired, and hands the proxy the instance ID with nothing written to the
-// ssh stream before it:
+// expired, refuses a second connection while one is open, and hands the
+// proxy the instance ID with nothing written to the ssh stream before it:
 //
 //	devbox-ssh-proxy-tests -proxy PROXY -config CONFIG
 //
@@ -121,7 +121,7 @@ func main() {
 	r = t.prepare("stale-lock", "i-0123", false, true)
 	exited := exec.Command("true")
 	c.Must(exited.Run(), "running a process that exits")
-	c.Must(os.Mkdir(r.loginLock, 0o700), "making the stale login lock")
+	c.Must(os.MkdirAll(r.loginLock, 0o700), "making the stale login lock")
 	c.WriteFile(filepath.Join(r.loginLock, "pid"), strconv.Itoa(exited.Process.Pid)+"\n", 0o600)
 	t.exec(r)
 	if r.err != nil {
@@ -153,6 +153,42 @@ func main() {
 		c.Errorf("failed login: the login lock %s is left behind (%v)", r.loginLock, err)
 	}
 
+	// While another connection to the devbox is open or waking, a second
+	// one is refused before it asks AWS anything, so its agent forwards
+	// cannot replace the first one's.
+	r = t.prepare("connection-held", "i-0123", true, true)
+	holder := exec.Command("sleep", "300")
+	c.Must(holder.Start(), "starting the connection lock's holder")
+	c.Must(os.MkdirAll(r.connLock, 0o700), "making the held connection lock")
+	c.WriteFile(filepath.Join(r.connLock, "pid"), strconv.Itoa(holder.Process.Pid)+"\n", 0o600)
+	t.exec(r)
+	_ = holder.Process.Kill()
+	_ = holder.Wait()
+	if r.err == nil {
+		c.Errorf("connection held: the wrapper succeeded")
+	}
+	t.expectCalls("connection held", r, "")
+	if r.proxyCalls != "" {
+		c.Errorf("connection held: the proxy ran:\n%s", r.proxyCalls)
+	}
+	if !strings.Contains(r.stderr, "Run ssh again") {
+		c.Errorf("connection held: expected stderr to say to run ssh again, got\n%s", r.stderr)
+	}
+
+	// A connection lock left by a connection that has ended is taken over.
+	r = t.prepare("connection-ended", "i-0123", true, true)
+	ended := exec.Command("true")
+	c.Must(ended.Run(), "running a process that exits")
+	c.Must(os.MkdirAll(r.connLock, 0o700), "making the ended connection lock")
+	c.WriteFile(filepath.Join(r.connLock, "pid"), strconv.Itoa(ended.Process.Pid)+"\n", 0o600)
+	t.exec(r)
+	if r.err != nil {
+		c.Errorf("connection ended: the wrapper failed: %v\n%s", r.err, r.stderr)
+	}
+	if r.stdout != stream {
+		c.Errorf("connection ended: expected stdout %q, the proxy's alone, got %q", stream, r.stdout)
+	}
+
 	// Without ngrok's proxy, the wrapper says how to download it, before it
 	// asks AWS anything.
 	r = t.run("no-proxy", "i-0123", true, false)
@@ -179,6 +215,7 @@ type result struct {
 	dir        string
 	env        []string
 	loginLock  string
+	connLock   string
 	err        error
 	stdout     string
 	stderr     string
@@ -188,6 +225,9 @@ type result struct {
 
 // prepare gives a case a HOME and TMPDIR of its own, the instance IDs the
 // fake lookup prints, a valid SSO session or none, and ngrok's proxy or none.
+// The locks are expected under HOME, never TMPDIR: each nix develop or direnv
+// shell has a TMPDIR of its own, so a lock there would not see one taken from
+// another shell.
 func (t *cases) prepare(dir, ids string, session, withProxy bool) *result {
 	home := filepath.Join(t.root, dir)
 	tmp := filepath.Join(home, "tmp")
@@ -197,14 +237,18 @@ func (t *cases) prepare(dir, ids string, session, withProxy bool) *result {
 		t.c.Must(os.MkdirAll(local, 0o755), "making "+local)
 		t.c.LinkFake(local, "ngrok-devbox-ssh-proxy")
 	}
+	locks := filepath.Join(home, ".ssh", "control")
+	connLock := filepath.Join(locks, "devbox-ssh-"+name+".lock")
 	sessionFile := filepath.Join(home, "session")
 	if session {
 		t.c.WriteFile(sessionFile, "", 0o600)
 	}
 	return &result{
 		dir:       home,
-		loginLock: filepath.Join(tmp, "ngrok-devbox-sso-login-"+strconv.Itoa(os.Getuid())),
+		loginLock: filepath.Join(locks, "devbox-sso-login.lock"),
+		connLock:  connLock,
 		env: []string{
+			"CONNECTION_LOCK=" + connLock,
 			"PATH=" + os.Getenv("PATH"),
 			"HOME=" + home,
 			"TMPDIR=" + tmp,
@@ -315,8 +359,14 @@ func aws(args []string) int {
 }
 
 // proxy records its arguments and AWS environment in PROXY_CALLS and writes
-// the ssh stream's marker to stdout.
+// the ssh stream's marker to stdout. It fails unless CONNECTION_LOCK names
+// its own process, so that the lock holds for the whole connection.
 func proxy(args []string) int {
+	pid, err := os.ReadFile(filepath.Join(os.Getenv("CONNECTION_LOCK"), "pid"))
+	if err != nil || strings.TrimSpace(string(pid)) != strconv.Itoa(os.Getpid()) {
+		fmt.Fprintf(os.Stderr, "proxy fake: the connection lock names %q, not this process %d (%v)\n", pid, os.Getpid(), err)
+		return 1
+	}
 	line := strings.Join(args, " ") + "\nAWS_REGION=" + os.Getenv("AWS_REGION") +
 		" AWS_PROFILE=" + os.Getenv("AWS_PROFILE") + " AWS_CONFIG_FILE=" + os.Getenv("AWS_CONFIG_FILE")
 	if !check.AppendLine(os.Getenv("PROXY_CALLS"), line) {
