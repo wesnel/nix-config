@@ -3,13 +3,12 @@ package main
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git"
 )
 
 func TestRun(t *testing.T) {
@@ -22,14 +21,14 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command("git", "init", "-q", "-b", "main")
-		cmd.Dir, cmd.Env = dir, gitenv.Without(os.Environ())
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git init: %v\n%s", err, out)
+		// setup writes the settings into the repository's info directory.
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+			t.Fatal(err)
 		}
 		before, _ := os.Getwd()
 		var stdout, stderr bytes.Buffer
-		code := run(env.With(t.Context(), env.Process().In(t.TempDir())), "setup", []string{dir}, strings.NewReader(""), &stdout, &stderr)
+		ctx := git.Fake(env.With(t.Context(), env.Process().In(t.TempDir())), checkout(t, dir, false))
+		code := run(ctx, "setup", []string{dir}, strings.NewReader(""), &stdout, &stderr)
 		if code != 0 || !strings.Contains(stdout.String(), filepath.Join(dir, ".git", "info", "agents.json")) {
 			t.Errorf("exit %d, printed %s\n%s; want the settings of %s", code, stdout.String(), stderr.String(), dir)
 		}

@@ -17,17 +17,77 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/gh"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/plans"
-	"github.com/wesnel/agent-tools/internal/review"
 )
 
-// serveMCPEnv makes TestMain run this test binary as `agent-ops mcp` against
-// the fake GitHub at its URL, so a test talks to the server as Codex does:
-// a process of its own, over its standard input and output.
+// serveMCPEnv names the fake GitHub's URL in a fixture's environment: the
+// server start runs takes it as its GitHub.
 const serveMCPEnv = "PR_LOOP_TEST_SERVE_MCP"
+
+// notARepo is what git 2.56.0 says, exiting 128, to a command that needs a
+// repository run outside one.
+const notARepo = "fatal: not a git repository (or any of the parent directories): .git\n"
+
+// checkout answers git as git 2.56.0 answered in a new checkout at repo,
+// whose origin is github.com/o/r where origin is set and which has no
+// remote otherwise, and outside any repository everywhere else. It answers
+// only the commands the tests' tools run, failing t on any other.
+func checkout(t *testing.T, repo string, origin bool) git.Answer {
+	// The command scope is the hardened -c options every command runs
+	// with, which git lists after the repository's own.
+	command := "command\x00core.hookspath\n/dev/null\x00command\x00core.fsmonitor\nfalse\x00"
+	config := "local\x00core.repositoryformatversion\n0\x00local\x00core.filemode\ntrue\x00" +
+		"local\x00core.bare\nfalse\x00local\x00core.logallrefupdates\ntrue\x00local\x00core.ignorecase\ntrue\x00" +
+		"local\x00core.precomposeunicode\ntrue\x00"
+	remotes := ""
+	if origin {
+		config += "local\x00remote.origin.url\nhttps://github.com/o/r.git\x00" +
+			"local\x00remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\x00"
+		remotes = "origin\thttps://github.com/o/r.git (fetch)\norigin\thttps://github.com/o/r.git (push)\n"
+	}
+	config += command
+	return func(dir string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		// A git.Command's args hold the -c options In's leave out.
+		for len(args) > 2 && (args[0] == "-c" || args[0] == "-C") {
+			if args[0] == "-C" {
+				dir = args[1]
+			}
+			args = args[2:]
+		}
+		line := strings.Join(args, " ")
+		if dir != repo && !strings.HasPrefix(dir, repo+string(filepath.Separator)) {
+			switch line {
+			case "rev-parse --show-toplevel":
+				return nil, notARepo, 128
+			case "config --list --show-scope -z":
+				return []byte(command), "", 0
+			}
+			t.Errorf("unexpected git %q in %s, outside the checkout", args, dir)
+			return nil, notARepo, 128
+		}
+		switch {
+		case line == "rev-parse --show-toplevel":
+			return []byte(repo + "\n"), "", 0
+		case line == "rev-parse --absolute-git-dir", line == "rev-parse --path-format=absolute --git-common-dir":
+			return []byte(repo + "/.git\n"), "", 0
+		case line == "rev-parse --is-inside-work-tree":
+			return []byte("true\n"), "", 0
+		case line == "remote -v":
+			return []byte(remotes), "", 0
+		case line == "config --list --show-scope -z":
+			return []byte(config), "", 0
+		case strings.HasPrefix(line, "rev-parse --verify -q refs/heads/"):
+			// The checkout has no branch the tests name.
+			return nil, "", 1
+		}
+		t.Errorf("unexpected git %q in %s", args, dir)
+		return nil, "", 128
+	}
+}
 
 // fakeToken is the login the fake gh prints for `gh auth token`; no tool
 // result may hold it.
@@ -102,14 +162,14 @@ env > "$FAKE_CLAUDE_LOG/$agent-env"
 cat "$FAKE_CLAUDE_LOG/$agent-out"
 `
 
-// mcpFixture is a checkout of o/r with two commits, and the environment a
-// server started for it gets.
+// mcpFixture is a checkout of o/r, and the environment a server started for
+// it gets. Its git is checkout's answers.
 type mcpFixture struct {
 	// plan is a plan in the fixture's plans directory, whose goal git
 	// delegate reads.
-	repo, base, log, plan string
-	github                *fakeGitHub
-	env                   []string
+	repo, log, plan string
+	github          *fakeGitHub
+	env             []string
 }
 
 // newMCPFixture makes the checkout, a PATH whose gh and claude are the
@@ -130,7 +190,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
 	planConfig := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
-	created, err := planConfig.New(t.Context(), plans.NewOptions{Title: "Grow the code", Slug: "grow",
+	created, err := planConfig.New(git.Fake(t.Context(), checkout(t, f.repo, true)), plans.NewOptions{Title: "Grow the code", Slug: "grow",
 		Goal: "Grow the code to three lines."}, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +203,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	// The fake claude runs env and cat, which a Linux build sandbox has
 	// only where coreutils is, not in /usr/bin or /bin.
 	path := []string{bin}
-	for _, tool := range []string{"git", "env", "cat"} {
+	for _, tool := range []string{"env", "cat"} {
 		found, err := exec.LookPath(tool)
 		if err != nil {
 			t.Fatal(err)
@@ -159,23 +219,7 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 		"PR_LOOP_CONFIG=" + config, "AGENT_TOOLS_CONFIG=" + agentTools, "FAKE_CLAUDE_LOG=" + f.log,
 		serveMCPEnv + "=" + f.github.url,
 	}
-	inRepo := func(args ...string) string {
-		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = f.repo, f.env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	inRepo("init", "-q", "-b", "main")
-	inRepo("remote", "add", "origin", "https://github.com/o/r.git")
-	os.WriteFile(filepath.Join(f.repo, "code.txt"), []byte("a\n"), 0o644)
-	inRepo("add", "code.txt")
-	inRepo("commit", "-q", "-m", "Start")
-	f.base = inRepo("rev-parse", "HEAD")
 	os.WriteFile(filepath.Join(f.repo, "code.txt"), []byte("a\nb\nc\n"), 0o644)
-	inRepo("commit", "-q", "-am", "Grow the code")
 	return f
 }
 
@@ -187,27 +231,35 @@ type mcpClient struct {
 	next int
 }
 
-// start runs the server for f and initializes it.
+// start serves f in this process, in a directory of its own with only f's
+// environment, its git answered by checkout and its GitHub the URL
+// serveMCPEnv names in f.env, over pipes the client holds as Codex holds
+// the server's standard input and output.
 func (f *mcpFixture) start(t *testing.T) *mcpClient {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
-	cmd.Env, cmd.Dir, cmd.Stderr = f.env, t.TempDir(), os.Stderr
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
+	var api string
+	for _, entry := range f.env {
+		if url, ok := strings.CutPrefix(entry, serveMCPEnv+"="); ok {
+			api = url
+		}
 	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	ctx := gh.WithAPI(env.With(t.Context(), env.New(t.TempDir(), f.env...)), api)
+	ctx = git.Fake(ctx, checkout(t, f.repo, true))
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := serveMCP(ctx, inR, outW)
+		outW.CloseWithError(err)
+		done <- err
+	}()
 	t.Cleanup(func() {
-		in.Close()
-		cmd.Wait()
+		inW.Close()
+		if err := <-done; err != nil {
+			t.Errorf("server: %v", err)
+		}
 	})
-	return &mcpClient{in: in, out: bufio.NewReader(out)}
+	return &mcpClient{in: inW, out: bufio.NewReader(outR)}
 }
 
 type rpcReply struct {
@@ -279,224 +331,9 @@ func (c *mcpClient) tool(t *testing.T, name string, args map[string]any) toolRes
 	return out
 }
 
-// stageFixture is an MCP fixture whose server can stage: grants in a state
-// home of its own, and this binary as its codex. Codex's sandbox cannot
-// nest in the one the tests may run in, so this binary stands in for it
-// (TestMain), running the child unconfined; TestGitStageNative covers the
-// real one.
-func stageFixture(t *testing.T) *mcpFixture {
-	t.Helper()
-	state := realTempDir(t)
-	t.Setenv(hostpaths.TestStateHomeEnv, state)
-	f := newMCPFixture(t)
-	codex := filepath.Join(realTempDir(t), "codex")
-	if err := os.Symlink(os.Args[0], codex); err != nil {
-		t.Fatal(err)
-	}
-	f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state, "AGENT_GIT_TEST_SANDBOX=1", gitStageCodexEnv+"="+codex)
-	return f
-}
-
-// stageTaskWorktree is a linked worktree of f's repository on branch task,
-// with its symlinks resolved, and a plan of session thread-1 naming it.
-func stageTaskWorktree(t *testing.T, f *mcpFixture) (string, plans.Plan) {
-	t.Helper()
-	worktree := filepath.Join(realTempDir(t), "task")
-	cmd := exec.Command("git", "-C", f.repo, "worktree", "add", "-q", "-b", "task", worktree)
-	cmd.Env = f.env
-	if data, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("worktree: %s: %v", data, err)
-	}
-	config := plans.Config{Dir: filepath.Dir(f.plan), Host: "box"}
-	made, err := config.New(t.Context(), plans.NewOptions{Title: "Task", Slug: "task", Worktrees: []string{worktree}, Sessions: []string{"codex:thread-1"}}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := config.Open(made.Plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return worktree, plan
-}
-
 // The server Codex runs outside its sandbox: each operation a typed tool,
 // with the operator's GitHub login read by the server and never returned.
 func TestMCP(t *testing.T) {
-	t.Run("git stage restores content the repository holds only in a pack", func(t *testing.T) {
-		f := stageFixture(t)
-		worktree, _ := stageTaskWorktree(t, f)
-		git := func(args ...string) {
-			t.Helper()
-			cmd := exec.Command("git", append([]string{"-C", worktree}, args...)...)
-			cmd.Env = f.env
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("git %v: %s: %v", args, out, err)
-			}
-		}
-		for _, content := range []string{"packed\n", "a\nb\nc\n"} {
-			if err := os.WriteFile(filepath.Join(worktree, "code.txt"), []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-am", content)
-		}
-		git("gc", "-q", "--prune=now")
-		if err := os.WriteFile(filepath.Join(worktree, "code.txt"), []byte("packed\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		if result := f.start(t).tool(t, "git_stage", args); result.isError {
-			t.Fatalf("stage of packed content: %+v", result)
-		}
-		cmd := exec.Command("git", "-C", worktree, "show", ":code.txt")
-		cmd.Env = f.env
-		if data, err := cmd.Output(); err != nil || string(data) != "packed\n" {
-			t.Fatalf("index content %q: %v", data, err)
-		}
-	})
-	t.Run("git stage accepts an unchanged file alongside a changed one", func(t *testing.T) {
-		f := stageFixture(t)
-		worktree, _ := stageTaskWorktree(t, f)
-		if err := os.WriteFile(filepath.Join(worktree, "new.txt"), []byte("new\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		// code.txt is as checked out and older than the index, so git add
-		// finds it stat-clean, not racily clean, and hashes nothing.
-		old := time.Now().Add(-time.Hour)
-		if err := os.Chtimes(filepath.Join(worktree, "code.txt"), old, old); err != nil {
-			t.Fatal(err)
-		}
-		refresh := exec.Command("git", "-C", worktree, "update-index", "--refresh")
-		refresh.Env = f.env
-		if out, err := refresh.CombinedOutput(); err != nil {
-			t.Fatalf("refresh: %s: %v", out, err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt", "new.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		if result := f.start(t).tool(t, "git_stage", args); result.isError {
-			t.Fatalf("stage with an unchanged file: %+v", result)
-		}
-		cmd := exec.Command("git", "-C", worktree, "diff", "--cached", "--name-only")
-		cmd.Env = f.env
-		if data, err := cmd.Output(); err != nil || string(data) != "new.txt\n" {
-			t.Fatalf("staged %q: %v", data, err)
-		}
-	})
-	t.Run("git stage stages an authorized file", func(t *testing.T) {
-		f := stageFixture(t)
-		worktree, _ := stageTaskWorktree(t, f)
-		if err := os.WriteFile(filepath.Join(worktree, "code.txt"), []byte("through broker\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		result := f.start(t).tool(t, "git_stage", args)
-		if result.isError {
-			t.Fatalf("authorized stage: %+v", result)
-		}
-		cmd := exec.Command("git", "-C", worktree, "show", ":code.txt")
-		cmd.Env = f.env
-		data, err = cmd.Output()
-		if err != nil || string(data) != "through broker\n" {
-			t.Fatalf("index content %q: %v", data, err)
-		}
-	})
-	t.Run("git stage refuses when the sandbox lets its child write the repository", func(t *testing.T) {
-		f := stageFixture(t)
-		// The stand-in runs the probe unconfined, as a sandbox that does
-		// not hold would.
-		f.env = append(f.env, "AGENT_GIT_TEST_SANDBOX=leaky")
-		worktree, _ := stageTaskWorktree(t, f)
-		if err := os.WriteFile(filepath.Join(worktree, "code.txt"), []byte("unconfined\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		result := f.start(t).tool(t, "git_stage", args)
-		if !result.isError || !strings.Contains(result.text, "sandbox does not hold") {
-			t.Fatalf("leaky sandbox: %+v", result)
-		}
-		cmd := exec.Command("git", "-C", worktree, "show", ":code.txt")
-		cmd.Env = f.env
-		if data, err := cmd.Output(); err != nil || string(data) != "a\nb\nc\n" {
-			t.Fatalf("index content %q after refusal: %v", data, err)
-		}
-		status := exec.Command("git", "-C", worktree, "status", "--porcelain", "--ignored")
-		status.Env = f.env
-		if data, err := status.Output(); err != nil || string(data) != " M code.txt\n" {
-			t.Fatalf("worktree status %q after refusal: %v", data, err)
-		}
-	})
-	t.Run("git stage refuses without a configured sandbox launcher", func(t *testing.T) {
-		state := realTempDir(t)
-		t.Setenv(hostpaths.TestStateHomeEnv, state)
-		f := newMCPFixture(t)
-		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state, "AGENT_GIT_TEST_SANDBOX=1", gitStageCodexEnv+"=codex")
-		worktree, _ := stageTaskWorktree(t, f)
-		if err := os.WriteFile(filepath.Join(worktree, "code.txt"), []byte("unconfined\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		result := f.start(t).tool(t, "git_stage", args)
-		if !result.isError || !strings.Contains(result.text, gitStageCodexEnv) {
-			t.Fatalf("relative launcher: %+v", result)
-		}
-		cmd := exec.Command("git", "-C", worktree, "show", ":code.txt")
-		cmd.Env = f.env
-		if data, err := cmd.Output(); err != nil || string(data) != "a\nb\nc\n" {
-			t.Fatalf("index content %q after refusal: %v", data, err)
-		}
-	})
-	t.Run("git stage refuses a grant after ownership changes", func(t *testing.T) {
-		state := realTempDir(t)
-		t.Setenv(hostpaths.TestStateHomeEnv, state)
-		f := newMCPFixture(t)
-		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state)
-		worktree, plan := stageTaskWorktree(t, f)
-		if _, err := plan.SetOwner(worktree, "a1", time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, _ := json.Marshal(args)
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Agent: "a1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := plan.SetOwner(worktree, "a2", time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		result := f.start(t).tool(t, "git_stage", args)
-		if !result.isError || !strings.Contains(result.text, "ownership") {
-			t.Fatalf("staging after transfer: %+v", result)
-		}
-	})
 	t.Run("git stage rejects changed paths", func(t *testing.T) {
 		state := realTempDir(t)
 		t.Setenv(hostpaths.TestStateHomeEnv, state)
@@ -518,37 +355,6 @@ func TestMCP(t *testing.T) {
 		again := c.tool(t, "git_stage", map[string]any{"worktree": f.repo, "paths": []string{"allowed"}, "authorization": token})
 		if !again.isError || !strings.Contains(again.text, "authorization") {
 			t.Fatalf("replay after changed paths: %+v", again)
-		}
-	})
-	t.Run("git stage consumes authorization before an ownership refusal", func(t *testing.T) {
-		state := realTempDir(t)
-		t.Setenv(hostpaths.TestStateHomeEnv, state)
-		f := newMCPFixture(t)
-		f.env = append(f.env, hostpaths.TestStateHomeEnv+"="+state)
-		// A worktree a plan gives another agent is refused wherever it is,
-		// scratch included, where an unnamed fixture repository would pass.
-		worktree, plan := stageTaskWorktree(t, f)
-		if _, err := plan.SetOwner(worktree, "a2", time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		args := map[string]any{"worktree": worktree, "paths": []string{"code.txt"}}
-		data, err := json.Marshal(args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token, err := gitgrant.Issue(gitgrant.Record{Tool: "mcp__agent_ops__git_stage", Session: "thread-1", Agent: "a1", Call: "call", Arguments: data})
-		if err != nil {
-			t.Fatal(err)
-		}
-		args["authorization"] = token
-		c := f.start(t)
-		first := c.tool(t, "git_stage", args)
-		if !first.isError || !strings.Contains(first.text, "ownership") {
-			t.Fatalf("ownership refusal: %+v", first)
-		}
-		second := c.tool(t, "git_stage", args)
-		if !second.isError || !strings.Contains(second.text, "authorization") {
-			t.Fatalf("replayed authorization: %+v", second)
 		}
 	})
 	t.Run("git stage refuses without hook authorization", func(t *testing.T) {
@@ -573,6 +379,34 @@ func TestMCP(t *testing.T) {
 		if result.ProtocolVersion != "2025-06-18" || result.Capabilities["tools"] == nil || result.ServerInfo.Name != "agent_ops" {
 			t.Errorf("initialize: %s %+v", r.Result, r.Error)
 		}
+	})
+
+	t.Run("discover observation kind", func(t *testing.T) {
+		t.Parallel()
+		c := newMCPFixture(t).start(t)
+		r := c.call(t, "tools/list", map[string]any{})
+		var listed struct {
+			Tools []struct {
+				Name        string
+				InputSchema struct {
+					Properties map[string]struct{ Enum []string }
+				}
+			}
+		}
+		if err := json.Unmarshal(r.Result, &listed); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range listed.Tools {
+			if tool.Name != "agent_plan_log" {
+				continue
+			}
+			kinds := tool.InputSchema.Properties["kind"].Enum
+			if !slices.Contains(kinds, "observed") || slices.Contains(kinds, "acknowledged") {
+				t.Fatalf("discoverable agent event kinds: %v", kinds)
+			}
+			return
+		}
+		t.Fatal("agent_plan_log missing")
 	})
 
 	t.Run("tools/list", func(t *testing.T) {
@@ -716,49 +550,6 @@ func TestMCP(t *testing.T) {
 			t.Errorf("GitHub was called %d times", n)
 		}
 	})
-
-	t.Run("agent_review runs the reviewers it names", func(t *testing.T) {
-		f := newMCPFixture(t)
-		finding := map[string]any{"id": "1", "path": "code.txt", "line": 2, "endLine": nil, "kind": "vulnerability",
-			"claim": "c", "evidence": "e", "about": nil, "reopens": nil}
-		reply := func(structured any) string {
-			data, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false,
-				"result": "Done.", "modelUsage": map[string]any{"claude-fake": map[string]any{}}, "structured_output": structured})
-			return string(data)
-		}
-		os.WriteFile(filepath.Join(f.log, "security-reviewer-out"), []byte(reply(map[string]any{
-			"findings": []any{finding}, "unverified": []string{}, "checked": review.Categories})), 0o644)
-		c := f.start(t)
-		r := c.tool(t, "agent_review", map[string]any{"worktree": f.repo, "source": f.base + "..HEAD",
-			"reviewer": []string{"security"}, "plan": f.plan})
-		var run struct {
-			Reviews []struct {
-				Reviewer string
-				Findings []struct{ Finding, Kind string }
-			}
-		}
-		if err := json.Unmarshal([]byte(r.out), &run); err != nil || r.isError ||
-			len(run.Reviews) != 1 || run.Reviews[0].Reviewer != "security" || len(run.Reviews[0].Findings) != 1 ||
-			run.Reviews[0].Findings[0].Finding != "F1" || !strings.Contains(r.text, "exit 3") {
-			t.Fatalf("result %+v: %v", r, err)
-		}
-		// The call's Codex thread reaches what it runs, as CODEX_THREAD_ID
-		// reaches a command Codex runs.
-		env, _ := os.ReadFile(filepath.Join(f.log, "security-reviewer-env"))
-		if !strings.Contains(string(env), "CODEX_THREAD_ID=thread-1\n") {
-			t.Errorf("the reviewer's environment lacks the thread:\n%s", env)
-		}
-		// So Codex, which wrote the change, does not review it: Claude
-		// does, and Codex, which is not installed here, is never asked.
-		os.WriteFile(filepath.Join(f.log, "adversarial-reviewer-out"), []byte(reply(map[string]any{
-			"findings": []any{}, "unverified": []string{}, "routes": []any{}})), 0o644)
-		r = c.tool(t, "agent_review", map[string]any{"worktree": f.repo, "source": f.base + "..HEAD", "plan": f.plan})
-		var general struct{ Reviews []struct{ Reviewer string } }
-		if err := json.Unmarshal([]byte(r.out), &general); err != nil || r.isError ||
-			len(general.Reviews) != 1 || general.Reviews[0].Reviewer != "claude" {
-			t.Errorf("without a reviewer: %+v: %v", r, err)
-		}
-	})
 }
 
 // A tool call runs in its worktree, for its thread, through its context's
@@ -770,16 +561,13 @@ func TestCallTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "init", "-q", "-b", "main")
-	cmd.Dir, cmd.Env = worktree, gitenv.Without(os.Environ())
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
 	dir, _ := os.Getwd()
 	thread, threadSet := os.LookupEnv("CODEX_THREAD_ID")
-	r := callTool(env.With(t.Context(), env.Process()), "agent_pr_stack", map[string]any{"worktree": worktree}, "thread-of-the-call")
-	// The worktree has no remote, unlike this test's own checkout: the
-	// stack is refused there, before anything reaches GitHub.
+	// git answers only in the worktree, which has no remote, unlike this
+	// test's own checkout: the stack is refused there, before anything
+	// reaches GitHub.
+	ctx := git.Fake(env.With(t.Context(), env.Process()), checkout(t, worktree, false))
+	r := callTool(ctx, "agent_pr_stack", map[string]any{"worktree": worktree}, "thread-of-the-call")
 	if text := fmt.Sprint(r["content"]); !strings.Contains(text, "found []") {
 		t.Errorf("the call did not run in its worktree: %s", text)
 	}

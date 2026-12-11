@@ -272,12 +272,10 @@ in {
         sandbox shows it cannot write the repository, and installs the
         result. Off, every call is refused before it touches the repository.
         The tool prompts either way. Its safety rests on Codex enforcing
-        that profile, which agent-tools'
-        `TestGitStageNative` checks when run on the machine outside any
-        sandbox, and on the guard's hook giving each call a grant bound to
-        its session and agent. Enable it only where that test passes and a
-        Codex session has staged through it from the main agent and from a
-        sub-agent.
+        that profile, which no test checks, and on the guard's hook giving
+        each call a grant bound to its session and agent. Enable it only
+        where a Codex session has staged through it from the main agent and
+        from a sub-agent.
       '';
     };
 
