@@ -97,7 +97,12 @@ A review loop over a stack, which the operator starts with
 
   The guard refuses a sub-agent's
   edits outside the worktrees it owns, scratch and the plans directory, all
-  of them until it owns one.
+  of them until it owns one. The guard compares the `agent_id` of the
+  sub-agent's hook events with the owner, and in Codex `spawn_agent` and the
+  agent list may return only task names, which `agent-plan own` refuses. Have
+  the sub-agent try one edit in its worktree and report the ID its refusal
+  names ("Sub-agent ID owns no worktree"), then wait; pass that ID to
+  `--agent`.
 
 ## Agent types
 
@@ -108,7 +113,9 @@ what is this work's.
 
 - **`builder`:** a part's branch, from its task to a verified branch ready
   for review; its fix rounds too, continued with `SendMessage`; and a
-  part's Investigate phase (Phases below), which commits nothing.
+  part's Investigate phase (Phases below), which commits nothing. A Codex
+  session without the `builder` role starts the sub-agent with no
+  `agent_type`, the role-less sub-agent the Codex module supports.
 - **`adversarial-reviewer`:** tries to break a finished branch, every
   finding reproduced or marked as not, with what held: your review of each
   part (Review each branch below); also the fallback where
