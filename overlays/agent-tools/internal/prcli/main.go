@@ -110,7 +110,9 @@ printed on stderr and fails nothing.
                               and every thread it started has a reply
   status [PR...]              CI, each bot's review, open threads
   ci [PR...]                  checks on each head, compared with the base
-  logs [--lines N] PR CHECK   the end of a failed GitHub Actions job's log
+  logs [--lines N] [--job ID] PR CHECK
+                              the end of a failed or cancelled GitHub Actions job's log;
+                              --job picks one of several checks named CHECK
   wait ci [--sha REV] [--grace S] [--timeout S] [--interval S] [PR...]
                               block until CI on each head finishes (exit 3 on timeout,
                               4 when a head has no checks)
@@ -169,7 +171,11 @@ changes must be the authenticated user's. When open cannot stack a PR, the
 PR stays open and "unstacked" says why and which link to run later.
 
 wait ci prints {"result": R, "prs": [...]}, where R is passed, failed (a check
-fails that does not fail on the base), failedOnBase, noChecks or timedOut. It
+fails that does not fail on the base), failedOnBase, cancelled (nothing
+failed, but a check's latest run was cancelled), noChecks or timedOut. Of the
+runs of one job in one workflow file started by one event on a head, only
+the latest counts, so a run cancelled in favour of a newer one is neither
+failed nor cancelled. It
 exits 0 once CI has finished, 3 on timedOut, and 4 on noChecks: nothing
 failed, but a head still had no checks --grace seconds (default 180) after
 wait ci first saw it as the PR's head, as on a branch no CI runs on. CI that
@@ -177,8 +183,8 @@ takes longer than that to report its first check needs a longer --grace; a
 --grace beyond --timeout makes such a head time out instead. It waits for the
 PR's head to become the commit --sha names, or else the head branch's tip on
 GitHub, and never reports an earlier head's checks. Each failed check gives
-its state on the base (onBase) and, for a GitHub Actions job, the logs
-command that prints its log.
+its state on the base (onBase); each failed or cancelled GitHub Actions job
+gives the logs command that prints its log.
 
 agent-pr may run outside the sandbox, with the operator's login. open's
 title and body, each reply, draft and request's trigger comment are
@@ -234,6 +240,7 @@ func Run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		outcome  = flags.String("outcome", "", "")
 		round    = flags.Int("round", 0, "")
 		lines    = flags.Int("lines", 200, "")
+		job      = flags.Int64("job", 0, "")
 		timeout  = flags.Int("timeout", 240, "")
 		interval = flags.Int("interval", 30, "")
 		sha      = flags.String("sha", "", "")
@@ -318,7 +325,7 @@ func Run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "logs":
 		if err = need(2); err == nil {
 			var text string
-			if text, err = loop.Logs(ctx, rest[0], rest[1], *lines); err == nil {
+			if text, err = loop.Logs(ctx, rest[0], rest[1], *job, *lines); err == nil {
 				fmt.Fprintln(stdout, text)
 				return 0
 			}
@@ -549,7 +556,7 @@ func interleave(args []string) []string {
 		"-timeout": true, "--timeout": true, "-interval": true, "--interval": true, "-bot": true, "--bot": true,
 		"-accept-failure": true, "--accept-failure": true, "-base": true, "--base": true, "-title": true, "--title": true,
 		"-sha": true, "--sha": true, "-grace": true, "--grace": true, "-lease": true, "--lease": true,
-		"-outcome": true, "--outcome": true, "-method": true, "--method": true}
+		"-outcome": true, "--outcome": true, "-method": true, "--method": true, "-job": true, "--job": true}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]

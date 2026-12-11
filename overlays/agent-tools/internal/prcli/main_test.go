@@ -76,6 +76,18 @@ func TestRun(t *testing.T) {
 		}
 	})
 
+	// logs takes --job before another flag, as the logs command a check
+	// gives is written, and gets as far as GitHub, whose fake gh fails.
+	t.Run("logs with --job before --lines", func(t *testing.T) {
+		t.Parallel()
+		ctx, _, calls := posting(t)
+		var stdout, stderr bytes.Buffer
+		code := Run(ctx, "logs", []string{"--job", "11", "--lines", "10", "1", "Size"}, strings.NewReader(""), &stdout, &stderr)
+		if _, err := os.Stat(calls); code != 1 || err != nil || strings.Contains(stderr.String(), "invalid value") {
+			t.Errorf("exit %d, gh called: %v\n%s", code, err == nil, stderr.String())
+		}
+	})
+
 	// merge reads --method wherever it is given, and refuses before asking
 	// anything of GitHub or the terminal.
 	for name, c := range map[string]struct {

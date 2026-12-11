@@ -299,6 +299,21 @@ func TestRequest(t *testing.T) {
 			t.Errorf("an accepted failure: %v, %v", err, f.requested)
 		}
 	})
+
+	// A check whose latest run was cancelled did not finish, so the head
+	// has not passed; waiving it is the operator's call, as for a failure.
+	t.Run("CI cancelled", func(t *testing.T) {
+		t.Parallel()
+		f := reviewRepo(t, config)
+		f.checks["a1"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "CANCELLED", job: 3}}
+		_, err := Request(f.ctx, nil, nil, nil)
+		if !refused(err) || !strings.Contains(err.Error(), "cancelled") || len(f.requested) != 0 {
+			t.Errorf("CI cancelled: %v, requested %v", err, f.requested)
+		}
+		if _, err := Request(f.ctx, nil, nil, []string{"build"}); err != nil || len(f.requested) != 1 {
+			t.Errorf("an accepted cancelled check: %v, %v", err, f.requested)
+		}
+	})
 }
 
 // Qodo can answer the trigger with a top-level comment and no review: its

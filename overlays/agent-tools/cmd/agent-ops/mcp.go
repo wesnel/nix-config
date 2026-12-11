@@ -210,12 +210,15 @@ var mcpTools = []mcpTool{
 	{name: "agent_pr_ci", desc: "agent-pr ci: the checks on each PR's head, compared with its base.",
 		params: []mcpParam{prsParam},
 		argv:   func(a mcpArgs) []string { return append([]string{"ci"}, a.strs("prs")...) }, run: prTool},
-	{name: "agent_pr_logs", desc: "agent-pr logs: the end of a failed GitHub Actions job's log.",
+	{name: "agent_pr_logs", desc: "agent-pr logs: the end of a failed or cancelled GitHub Actions job's log.",
 		params: []mcpParam{{name: "pr", kind: text, required: true, desc: "the PR by number or branch"},
 			{name: "check", kind: text, required: true, desc: "the check's name"},
+			// A job ID passes 2^31, which a number argument may not.
+			{name: "job", kind: text, desc: "the job's ID, as the check's logs command gives it; picks one of several checks of that name"},
 			{name: "lines", kind: number, desc: "lines from the end; default 200"}},
 		argv: func(a mcpArgs) []string {
-			return append(a.opt([]string{"logs"}, "--lines", "lines"), a.str("pr"), a.str("check"))
+			argv := a.opt(a.opt([]string{"logs"}, "--lines", "lines"), "--job", "job")
+			return append(argv, a.str("pr"), a.str("check"))
 		}, run: prTool},
 	{name: "agent_pr_wait", desc: "agent-pr wait: block until CI on each head finishes (exit 3 on timeout, 4 when a head has no checks), " +
 		"or until requested reviews land (exit 3 on timeout).",

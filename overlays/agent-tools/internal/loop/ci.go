@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,7 +21,8 @@ type Check struct {
 	Required bool   `json:"required"`
 	URL      string `json:"url"`
 	Job      int64  `json:"job,omitempty"`
-	// Logs is the command that prints a failed GitHub Actions job's log.
+	// Logs is the command that prints a failed or cancelled GitHub Actions
+	// job's log.
 	Logs string `json:"logs,omitempty"`
 	// OnBase is the same check's state on the base branch, or "absent" when
 	// the base never ran it, which proves nothing either way.
@@ -37,62 +39,128 @@ type CI struct {
 	// a push. Until headOid matches it, State is awaitingHead and no checks
 	// are reported, so a previous head's checks are never taken for its own.
 	ExpectedOid string   `json:"expectedOid,omitempty"`
-	State       string   `json:"state"` // awaitingHead, none, pending, failed or passed
+	State       string   `json:"state"` // awaitingHead, none, pending, failed, cancelled or passed
 	Pending     []string `json:"pending"`
 	Failed      []Check  `json:"failed"`
+	Cancelled   []Check  `json:"cancelled"`
 }
 
 // finished reports whether CI has reached a result on the expected head.
 func (c *CI) finished() bool {
-	return c.State == "passed" || c.State == "failed"
+	return c.State == "passed" || c.State == "failed" || c.State == "cancelled"
 }
 
 const contextFields = `__typename
-	... on CheckRun { name status conclusion detailsUrl databaseId isRequired(pullRequestNumber: $number) }
+	... on CheckRun { name status conclusion detailsUrl databaseId isRequired(pullRequestNumber: $number)
+		checkSuite { workflowRun { event file { path } workflow { name } } } }
 	... on StatusContext { context state targetUrl isRequired(pullRequestNumber: $number) }`
+
+type checkContext struct {
+	Typename   string `json:"__typename"`
+	Name       string
+	Status     string
+	Conclusion string
+	DetailsURL string
+	DatabaseID int64
+	CheckSuite struct {
+		WorkflowRun *struct {
+			Event    string
+			File     *struct{ Path string }
+			Workflow struct{ Name string }
+		}
+	}
+	Context    string
+	State      string
+	TargetURL  string
+	IsRequired bool
+}
 
 type rollup struct {
 	Contexts struct {
-		Nodes []struct {
-			Typename   string `json:"__typename"`
-			Name       string
-			Status     string
-			Conclusion string
-			DetailsURL string
-			DatabaseID int64
-			Context    string
-			State      string
-			TargetURL  string
-			IsRequired bool
-		}
+		Nodes []checkContext
 	}
 }
 
-var failedConclusions = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "CANCELLED": true, "ACTION_REQUIRED": true, "STARTUP_FAILURE": true}
+var failedConclusions = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "ACTION_REQUIRED": true, "STARTUP_FAILURE": true}
 
+// checks lists the commit's checks. Of the check runs that share a
+// workflow file, triggering event and job name, as a run cancelled by
+// concurrency and the newer run that replaced it do, only the latest (the
+// highest job ID) is kept. The workflow's name stands in for its file where
+// GitHub gives none. Every check run outside GitHub Actions is kept, since
+// two of one name, such as two GitHub Apps' checks, need not be reruns.
 func (r *rollup) checks() []Check {
 	if r == nil {
 		return nil
 	}
 	var out []Check
+	latest := map[string]int{} // a check run's key: its index in out
 	for _, c := range r.Contexts.Nodes {
-		if c.Typename == "CheckRun" {
-			state := "passed"
-			if c.Status != "COMPLETED" {
-				state = "pending"
-			} else if failedConclusions[c.Conclusion] {
-				state = "failed"
-			}
-			out = append(out, Check{Name: c.Name, State: state, Required: c.IsRequired, URL: c.DetailsURL, Job: c.DatabaseID})
+		if c.Typename != "CheckRun" {
+			out = append(out, c.statusCheck())
 			continue
 		}
-		state := map[string]string{"PENDING": "pending", "EXPECTED": "pending", "SUCCESS": "passed"}[c.State]
-		if state == "" {
-			state = "failed"
+		check := c.runCheck()
+		run := c.CheckSuite.WorkflowRun
+		if run == nil {
+			out = append(out, check)
+			continue
 		}
-		out = append(out, Check{Name: c.Context, State: state, Required: c.IsRequired, URL: c.TargetURL})
+		workflow := "name:" + run.Workflow.Name
+		if run.File != nil {
+			workflow = "file:" + run.File.Path
+		}
+		key := strings.Join([]string{workflow, run.Event, c.Name}, "\x00")
+		if i, ok := latest[key]; ok {
+			if out[i].Job < check.Job {
+				out[i] = check
+			}
+			continue
+		}
+		latest[key] = len(out)
+		out = append(out, check)
 	}
 	return out
+}
+
+func (c *checkContext) runCheck() Check {
+	state := "passed"
+	switch {
+	case c.Status != "COMPLETED":
+		state = "pending"
+	case c.Conclusion == "CANCELLED":
+		state = "cancelled"
+	case failedConclusions[c.Conclusion]:
+		state = "failed"
+	}
+	check := Check{Name: c.Name, State: state, Required: c.IsRequired, URL: c.DetailsURL}
+	// Outside a workflow run, the database ID names no GitHub Actions job
+	// whose log logs could fetch.
+	if c.CheckSuite.WorkflowRun != nil {
+		check.Job = c.DatabaseID
+	}
+	return check
+}
+
+func (c *checkContext) statusCheck() Check {
+	state := map[string]string{"PENDING": "pending", "EXPECTED": "pending", "SUCCESS": "passed"}[c.State]
+	if state == "" {
+		state = "failed"
+	}
+	return Check{Name: c.Context, State: state, Required: c.IsRequired, URL: c.TargetURL}
+}
+
+// baseStates gives each check name's state on the base. A name is failed
+// there only when every check of that name failed: two GitHub Apps' checks
+// can share a name, and either may be the one failing on the head.
+func baseStates(r *rollup) map[string]string {
+	states := map[string]string{}
+	for _, c := range r.checks() {
+		if state, ok := states[c.Name]; !ok || state == "failed" {
+			states[c.Name] = c.State
+		}
+	}
+	return states
 }
 
 // ciStatus reports the checks on a PR's head commit, compared with its base.
@@ -125,7 +193,7 @@ func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, e
 		return nil, err
 	}
 	pr := data.Repository.PullRequest
-	ci := &CI{PR: number, Branch: pr.HeadRefName, HeadOid: pr.HeadRefOid, ExpectedOid: want, Pending: []string{}, Failed: []Check{}}
+	ci := &CI{PR: number, Branch: pr.HeadRefName, HeadOid: pr.HeadRefOid, ExpectedOid: want, Pending: []string{}, Failed: []Check{}, Cancelled: []Check{}}
 	if want == "" && pr.HeadRef != nil && pr.HeadRef.Target.Oid != pr.HeadRefOid {
 		ci.ExpectedOid = pr.HeadRef.Target.Oid
 	}
@@ -153,22 +221,21 @@ func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, e
 	}
 	onBase := map[string]string{}
 	if pr.BaseRef != nil {
-		for _, c := range pr.BaseRef.Target.StatusCheckRollup.checks() {
-			onBase[c.Name] = c.State
-		}
+		onBase = baseStates(pr.BaseRef.Target.StatusCheckRollup)
 	}
 	for _, c := range checks {
 		switch c.State {
 		case "pending":
 			ci.Pending = append(ci.Pending, c.Name)
+		case "cancelled":
+			c.Logs = logsCommand(number, c)
+			ci.Cancelled = append(ci.Cancelled, c)
 		case "failed":
 			c.OnBase = onBase[c.Name]
 			if c.OnBase == "" {
 				c.OnBase = "absent"
 			}
-			if c.Job != 0 {
-				c.Logs = fmt.Sprintf("agent-pr logs %d %s", number, shellQuote(c.Name))
-			}
+			c.Logs = logsCommand(number, c)
 			ci.Failed = append(ci.Failed, c)
 		}
 	}
@@ -179,10 +246,21 @@ func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, e
 		ci.State = "pending"
 	case len(ci.Failed) > 0:
 		ci.State = "failed"
+	case len(ci.Cancelled) > 0:
+		ci.State = "cancelled"
 	default:
 		ci.State = "passed"
 	}
 	return ci, nil
+}
+
+// logsCommand is the agent-pr logs command that prints check c's log on PR
+// number, or "" for a check that is not a GitHub Actions job.
+func logsCommand(number int, c Check) string {
+	if c.Job == 0 {
+		return ""
+	}
+	return fmt.Sprintf("agent-pr logs --job %d %d %s", c.Job, number, shellQuote(c.Name))
 }
 
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9._/:=+-]+$`)
@@ -216,9 +294,11 @@ func CIStatuses(ctx context.Context, args []string) (any, error) {
 type CIWait struct {
 	// Result is passed; failed, when a check fails that does not fail on the
 	// base; failedOnBase, when every failing check fails on the base too;
-	// noChecks, when nothing failed but some PR's head still had no checks a
-	// grace period after it became the expected head; or timedOut, when some
-	// PR's state is still awaitingHead, pending, or none within its grace.
+	// cancelled, when nothing failed but a check's latest run was cancelled;
+	// noChecks, when nothing failed or was cancelled but some PR's head still
+	// had no checks a grace period after it became the expected head; or
+	// timedOut, when some PR's state is still awaitingHead, pending, or none
+	// within its grace.
 	Result string `json:"result"`
 	PRs    []*CI  `json:"prs"`
 }
@@ -268,7 +348,7 @@ type ciSighting struct {
 
 func pollCI(ctx context.Context, slug string, numbers []int, want string, seen map[int]ciSighting, grace time.Duration) (*CIWait, bool, error) {
 	out := &CIWait{Result: "passed", PRs: []*CI{}}
-	settled, noChecks := true, false
+	settled := true
 	for _, n := range numbers {
 		ci, err := ciStatus(ctx, slug, n, want)
 		if err != nil {
@@ -276,20 +356,32 @@ func pollCI(ctx context.Context, slug string, numbers []int, want string, seen m
 		}
 		out.PRs = append(out.PRs, ci)
 		finished, noCheck := ciSettled(ctx, n, ci, seen, grace)
-		noChecks = noChecks || noCheck
 		settled = settled && finished
+		if noCheck {
+			out.Result = worse(out.Result, "noChecks")
+		}
+		if len(ci.Cancelled) > 0 {
+			out.Result = worse(out.Result, "cancelled")
+		}
 		for _, c := range ci.Failed {
 			if c.OnBase != "failed" {
-				out.Result = "failed"
-			} else if out.Result == "passed" {
-				out.Result = "failedOnBase"
+				out.Result = worse(out.Result, "failed")
+			} else {
+				out.Result = worse(out.Result, "failedOnBase")
 			}
 		}
 	}
-	if noChecks && out.Result == "passed" {
-		out.Result = "noChecks"
-	}
 	return out, settled, nil
+}
+
+// resultRank orders wait ci's results for finished CI, the worst last.
+var resultRank = []string{"passed", "noChecks", "cancelled", "failedOnBase", "failed"}
+
+func worse(a, b string) string {
+	if slices.Index(resultRank, b) > slices.Index(resultRank, a) {
+		return b
+	}
+	return a
 }
 
 func ciSettled(ctx context.Context, n int, ci *CI, seen map[int]ciSighting, grace time.Duration) (bool, bool) {
@@ -322,8 +414,9 @@ func fullOid(ctx context.Context, rev string) (string, error) {
 
 var escapes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]`)
 
-// Logs returns the end of a failed GitHub Actions job's log on a PR's head.
-func Logs(ctx context.Context, pr string, check string, lines int) (string, error) {
+// Logs returns the end of a failed or cancelled GitHub Actions job's log on
+// a PR's head: the check findCheck picks.
+func Logs(ctx context.Context, pr string, check string, job int64, lines int) (string, error) {
 	slug, numbers, err := ciTargets(ctx, []string{pr})
 	if err != nil {
 		return "", err
@@ -333,28 +426,52 @@ func Logs(ctx context.Context, pr string, check string, lines int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	for _, c := range ci.Failed {
-		if c.Name != check {
-			continue
-		}
-		if c.Job == 0 {
-			return "", refuse("%s is not a GitHub Actions job, so agent-pr cannot fetch its log; name %s in the report for the operator", check, c.URL)
-		}
-		raw, err := gh.Raw(ctx, fmt.Sprintf("repos/%s/actions/jobs/%d/logs", slug, c.Job))
-		if err != nil {
-			return "", err
-		}
-		all := strings.Split(escapes.ReplaceAllString(string(raw), ""), "\n")
-		if len(all) > lines {
-			all = all[len(all)-lines:]
-		}
-		return strings.Join(all, "\n"), nil
+	c, err := findCheck(ci, number, check, job)
+	if err != nil {
+		return "", err
 	}
-	if ci.State == "awaitingHead" {
-		return "", refuse("#%d's head is not yet %s on GitHub, so its checks are not in; run `agent-pr wait ci %d` first",
+	if c.Job == 0 {
+		return "", refuse("%s is not a GitHub Actions job, so agent-pr cannot fetch its log; name %s in the report for the operator", check, c.URL)
+	}
+	raw, err := gh.Raw(ctx, fmt.Sprintf("repos/%s/actions/jobs/%d/logs", slug, c.Job))
+	if err != nil {
+		return "", err
+	}
+	all := strings.Split(escapes.ReplaceAllString(string(raw), ""), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n"), nil
+}
+
+// findCheck is the failed or cancelled check on PR number's head named
+// check, with job ID job unless job is 0. Without a job ID, a name that
+// several such checks share is refused, since each can be another
+// workflow's job.
+func findCheck(ci *CI, number int, check string, job int64) (Check, error) {
+	var found []Check
+	for _, c := range slices.Concat(ci.Failed, ci.Cancelled) {
+		if c.Name == check && (job == 0 || c.Job == job) {
+			found = append(found, c)
+		}
+	}
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		var commands []string
+		for _, c := range found {
+			if command := logsCommand(number, c); command != "" {
+				commands = append(commands, "`"+command+"`")
+			}
+		}
+		return Check{}, refuse("%d failed or cancelled checks on #%d are named %q; run the logs command of the one you want: %s",
+			len(found), number, check, strings.Join(commands, ", "))
+	case ci.State == "awaitingHead":
+		return Check{}, refuse("#%d's head is not yet %s on GitHub, so its checks are not in; run `agent-pr wait ci %d` first",
 			number, ci.ExpectedOid, number)
 	}
-	return "", refuse("no failed check named %q on #%d; `agent-pr ci %d` lists its checks", check, number, number)
+	return Check{}, refuse("no failed or cancelled check named %q on #%d; `agent-pr ci %d` lists its checks", check, number, number)
 }
 
 // ciTargets resolves the PRs that ci, wait, logs, status, request and end

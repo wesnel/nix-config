@@ -107,10 +107,17 @@ shows a bot's `unansweredThreads`, the first round runs steps 4 to 10 and the
 next one starts at step 1.
 
 1. **CI.** `agent-pr wait ci PR`, run in the background or under Monitor
-   (repeat while it exits 3), then `agent-pr ci PR`. If it exits 4
+   (repeat while it exits 3); its `result` and exit code decide what
+   follows, since `agent-pr ci` reports neither. If it exits 4
    (`noChecks`), CI never reported on a head, and no bot can be asked until
-   it does: stop and say so in the hand-back. For every failure whose
-   `onBase` is not `failed`, read `agent-pr logs <number> <check>` and either
+   it does: stop and say so in the hand-back. If the result is `cancelled`,
+   or `failedOnBase` with checks in its `cancelled` list, a check's latest
+   run never finished, and `agent-pr request` refuses
+   until the operator reruns it or waives it with `--accept-failure`: stop
+   and name the check in the hand-back. For every failure whose
+   `onBase` is not `failed`, read the log its `logs` command prints, or,
+   for a check with no `logs` (one outside GitHub Actions), what its `url`
+   shows, and either
    fix it or show it is not the PR's doing (a flaky test, an infrastructure
    fault). Waiving a failure is the operator's decision: put the evidence in
    the hand-back with `agent-pr request --accept-failure CHECK PR` for them.

@@ -1,19 +1,30 @@
 package loop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/gh"
 )
 
 type fakeCheck struct {
 	name, status, conclusion string
 	job                      int64
+	workflow                 string // the GitHub Actions workflow it ran in, if any
+	path                     string // the workflow's file, if GitHub gives it
+	event                    string // what started the workflow run, by default pull_request
 }
 
 type fakeCIPR struct {
@@ -37,11 +48,22 @@ type fakeCI struct {
 	clock time.Time
 }
 
+// contexts is the statusCheckRollup of checks.
 func contexts(checks []fakeCheck) any {
 	nodes := []any{}
 	for _, c := range checks {
-		nodes = append(nodes, map[string]any{"__typename": "CheckRun", "name": c.name, "status": c.status,
-			"conclusion": c.conclusion, "detailsUrl": "https://ci/" + c.name, "databaseId": c.job, "isRequired": false})
+		node := map[string]any{"__typename": "CheckRun", "name": c.name, "status": c.status,
+			"conclusion": c.conclusion, "detailsUrl": "https://ci/" + c.name, "databaseId": c.job, "isRequired": false,
+			"checkSuite": map[string]any{"workflowRun": nil}}
+		if c.workflow != "" {
+			var file any
+			if c.path != "" {
+				file = map[string]any{"path": c.path}
+			}
+			node["checkSuite"] = map[string]any{"workflowRun": map[string]any{"workflow": map[string]any{"name": c.workflow},
+				"event": cmp.Or(c.event, "pull_request"), "file": file}}
+		}
+		nodes = append(nodes, node)
 	}
 	return map[string]any{"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": nodes}}}
 }
@@ -108,6 +130,34 @@ func ciRepo(t *testing.T) *fakeCI {
 			}
 		}})
 	return f
+}
+
+// serveLogs answers GitHub's job log endpoint in o/r with logs, by job ID,
+// and aims f's calls to GitHub's REST API at it.
+func serveLogs(t *testing.T, f *fakeCI, logs map[int64]string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var job int64
+		_, err := fmt.Sscanf(r.URL.Path, "/repos/o/r/actions/jobs/%d/logs", &job)
+		log, ok := logs[job]
+		if err != nil || !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, log)
+	}))
+	t.Cleanup(srv.Close)
+	f.ctx = gh.WithAPI(env.With(f.ctx, env.From(f.ctx).Set("GH_TOKEN=test-token")), srv.URL)
+}
+
+// runLogs runs command, an agent-pr logs command a check gives, through Logs.
+func runLogs(ctx context.Context, command string) (string, error) {
+	flags := flag.NewFlagSet("logs", flag.ContinueOnError)
+	job := flags.Int64("job", 0, "")
+	if err := flags.Parse(strings.Fields(strings.TrimPrefix(command, "agent-pr logs "))); err != nil {
+		return "", err
+	}
+	return Logs(ctx, flags.Arg(0), flags.Arg(1), *job, 10)
 }
 
 func targets(f *fakeCI, args ...string) ([]int, error) {
@@ -192,6 +242,196 @@ func TestWaitCI(t *testing.T) {
 	t.Run("times out", testWaitCITimesOut)
 	t.Run("no checks", testWaitCINoChecks)
 	t.Run("compares with the base", testWaitCIComparesWithTheBase)
+	t.Run("judges the latest run of each job", testWaitCIJudgesTheLatestRun)
+}
+
+// A workflow run cancelled by concurrency in favour of a newer run on the
+// same head leaves its jobs on the commit; only each workflow and job name's
+// latest run counts, and a cancelled one with no newer run is cancelled, not
+// failed.
+func testWaitCIJudgesTheLatestRun(t *testing.T) {
+	t.Parallel()
+	labeler := func(conclusion string, jobs ...int64) []fakeCheck {
+		return []fakeCheck{
+			{name: "Size", status: "COMPLETED", conclusion: conclusion, job: jobs[0], workflow: "Pull Request Labeler",
+				path: ".github/workflows/labeler.yml"},
+			{name: "Paths", status: "COMPLETED", conclusion: conclusion, job: jobs[1], workflow: "Pull Request Labeler",
+				path: ".github/workflows/labeler.yml"},
+		}
+	}
+	// failsUnlessKept is a failing Size job beside a newer passing one, each
+	// changed as other says: a run that is not the failing one's replacement,
+	// so the failure still counts.
+	failsUnlessKept := func(t *testing.T, other func(failing, newer *fakeCheck)) {
+		t.Helper()
+		f := ciRepo(t)
+		failing := labeler("FAILURE", 5, 6)[0]
+		newer := labeler("SUCCESS", 21, 22)[0]
+		other(&failing, &newer)
+		f.checks["a1"] = []fakeCheck{newer, failing}
+		result, _, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+		if err != nil || result.Result != "failed" || len(result.PRs[0].Failed) != 1 {
+			t.Fatalf("a failure beside another run's passing job: %+v, %v", result, err)
+		}
+		// Only a GitHub Actions job has a job ID, whose log logs fetches.
+		want := Check{Job: failing.job, Logs: "agent-pr logs --job 5 1 Size"}
+		if failing.workflow == "" {
+			want = Check{}
+		}
+		if got := result.PRs[0].Failed[0]; got.Job != want.Job || got.Logs != want.Logs {
+			t.Errorf("the failing check's job %d and logs %q; want %d and %q", got.Job, got.Logs, want.Job, want.Logs)
+		}
+	}
+
+	t.Run("cancelled run superseded by a passing one", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		// The newer run is listed first, so neither order decides.
+		f.checks["a1"] = append(append(labeler("SUCCESS", 21, 22), labeler("CANCELLED", 11, 12)...), passing...)
+		result, settled, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+		if err != nil || !settled || result.Result != "passed" {
+			t.Fatalf("superseded cancelled run: %+v, settled %v, %v", result, settled, err)
+		}
+		if c := result.PRs[0]; c.State != "passed" || len(c.Failed) != 0 || len(c.Cancelled) != 0 {
+			t.Errorf("superseded cancelled run: %+v", c)
+		}
+	})
+
+	t.Run("same job name in another workflow", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = append(labeler("SUCCESS", 21, 22),
+			fakeCheck{name: "Size", status: "COMPLETED", conclusion: "FAILURE", job: 5, workflow: "Bundle"})
+		result, _, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+		if err != nil || result.Result != "failed" || len(result.PRs[0].Failed) != 1 || result.PRs[0].Failed[0].Job != 5 {
+			t.Errorf("another workflow's job of the same name: %+v, %v", result, err)
+		}
+	})
+
+	// A workflow on both push and pull_request runs twice on one head.
+	t.Run("same workflow started by another event", func(t *testing.T) {
+		t.Parallel()
+		failsUnlessKept(t, func(_, c *fakeCheck) { c.event = "push" })
+	})
+
+	// Two workflow files can share a name.
+	t.Run("another workflow file of the same name", func(t *testing.T) {
+		t.Parallel()
+		failsUnlessKept(t, func(_, c *fakeCheck) { c.path = ".github/workflows/labeler-v2.yml" })
+	})
+
+	// Where GitHub gives no workflow file, the workflow's name tells runs
+	// apart.
+	t.Run("another workflow name with no file", func(t *testing.T) {
+		t.Parallel()
+		failsUnlessKept(t, func(failing, newer *fakeCheck) {
+			failing.path, newer.path, newer.workflow = "", "", "Pull Request Sizer"
+		})
+	})
+
+	// Check runs outside GitHub Actions, such as two GitHub Apps' checks of
+	// one name, carry nothing that says one replaces the other.
+	t.Run("same name outside GitHub Actions", func(t *testing.T) {
+		t.Parallel()
+		failsUnlessKept(t, func(failing, newer *fakeCheck) {
+			failing.workflow, failing.path, newer.workflow, newer.path = "", "", "", ""
+		})
+	})
+
+	t.Run("cancelled with no newer run", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = append(labeler("CANCELLED", 11, 12), passing...)
+		result, settled, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+		if err != nil || !settled || result.Result != "cancelled" {
+			t.Fatalf("cancelled run: %+v, settled %v, %v", result, settled, err)
+		}
+		c := result.PRs[0]
+		var names, logs []string
+		for _, k := range c.Cancelled {
+			names = append(names, k.Name)
+			logs = append(logs, k.Logs)
+		}
+		if c.State != "cancelled" || len(c.Failed) != 0 || !reflect.DeepEqual(names, []string{"Size", "Paths"}) {
+			t.Errorf("cancelled run: %+v", c)
+		}
+		// A cancelled job's log shows how far it got.
+		if !reflect.DeepEqual(logs, []string{"agent-pr logs --job 11 1 Size", "agent-pr logs --job 12 1 Paths"}) {
+			t.Errorf("cancelled jobs' logs commands: %q", logs)
+		}
+	})
+
+	// logs takes a cancelled check as it takes a failed one: here it finds
+	// the check, and refuses only because no job ID names its log.
+	t.Run("logs of a cancelled check", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = []fakeCheck{{name: "deploy", status: "COMPLETED", conclusion: "CANCELLED"}}
+		_, err := Logs(f.ctx, "1", "deploy", 0, 10)
+		if !refused(err) || !strings.Contains(err.Error(), "not a GitHub Actions job") {
+			t.Errorf("logs of a cancelled check: %v", err)
+		}
+		if _, err := Logs(f.ctx, "1", "other", 0, 10); !refused(err) || !strings.Contains(err.Error(), "no failed or cancelled check") {
+			t.Errorf("logs of a check that is not there: %v", err)
+		}
+	})
+
+	t.Run("logs of a cancelled job", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = append(labeler("CANCELLED", 11, 12), passing...)
+		serveLogs(t, f, map[int64]string{11: "setup\nsizing\n\x1b[31mThe operation was canceled.\x1b[0m"})
+		got, err := Logs(f.ctx, "1", "Size", 0, 2)
+		if want := "sizing\nThe operation was canceled."; err != nil || got != want {
+			t.Errorf("logs of a cancelled job: %q, %v; want %q", got, err, want)
+		}
+	})
+
+	// Another workflow's failed job of the same name is not the cancelled
+	// one, so the cancelled job's logs command fetches its own log.
+	t.Run("logs command names its own job", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = append(labeler("CANCELLED", 11, 12),
+			fakeCheck{name: "Size", status: "COMPLETED", conclusion: "FAILURE", job: 21, workflow: "Bundle"})
+		serveLogs(t, f, map[int64]string{11: "labeler size", 21: "bundle size"})
+		result, _, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+		if err != nil || len(result.PRs[0].Cancelled) != 2 {
+			t.Fatalf("a cancelled job beside a failed one of its name: %+v, %v", result, err)
+		}
+		command := result.PRs[0].Cancelled[0].Logs
+		if got, err := runLogs(f.ctx, command); err != nil || got != "labeler size" {
+			t.Errorf("%s: %q, %v", command, got, err)
+		}
+		// By name alone, either job could be meant.
+		if _, err := Logs(f.ctx, "1", "Size", 0, 10); !refused(err) ||
+			!strings.Contains(err.Error(), "agent-pr logs --job 11 1 Size") || !strings.Contains(err.Error(), "agent-pr logs --job 21 1 Size") {
+			t.Errorf("logs of a name two jobs share: %v", err)
+		}
+	})
+
+	t.Run("failure outranks a cancelled job", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.checks["a1"] = append(labeler("CANCELLED", 11, 12),
+			fakeCheck{name: "build", status: "COMPLETED", conclusion: "FAILURE", job: 1})
+		if result, _, err := WaitCI(f.ctx, nil, "", 0, 0, 0); err != nil || result.Result != "failed" {
+			t.Errorf("a failure beside a cancelled job: %+v, %v", result, err)
+		}
+	})
+
+	// A head that never got checks says only that CI did not run; a
+	// cancelled job on another PR's head names a check that did not finish.
+	t.Run("cancelled outranks no checks", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		f.prs[5] = &fakeCIPR{author: "me", state: "OPEN", head: "other", headOid: "e1", branchOid: "e1"}
+		f.checks["e1"] = labeler("CANCELLED", 11, 12)
+		result, settled, err := WaitCI(f.ctx, []string{"1", "5"}, "", 0, 0, 0)
+		if err != nil || !settled || result.Result != "cancelled" || result.PRs[0].State != "none" {
+			t.Errorf("cancelled beside no checks: %+v, settled %v, %v", result, settled, err)
+		}
+	})
 }
 
 // Right after a push the PR can still show the previous head, whose checks
@@ -215,14 +455,14 @@ func testWaitCIKeysOnTheNewHead(t *testing.T) {
 		case 3:
 			f.checks["a2"] = []fakeCheck{{name: "build", status: "IN_PROGRESS"}}
 		case 4:
-			f.checks["a2"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "FAILURE", job: 7}}
+			f.checks["a2"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "FAILURE", job: 7, workflow: "CI"}}
 		}
 	}
 	result, settled, err := WaitCI(f.ctx, nil, "", time.Hour, time.Minute, 3*time.Minute)
 	if err != nil || !settled || result.Result != "failed" || polls != 4 {
 		t.Fatalf("wait: %+v, settled %v, %v after %d polls", result, settled, err, polls)
 	}
-	if c := result.PRs[0]; c.HeadOid != "a2" || c.Failed[0].Logs != "agent-pr logs 1 build" {
+	if c := result.PRs[0]; c.HeadOid != "a2" || c.Failed[0].Logs != "agent-pr logs --job 7 1 build" {
 		t.Errorf("the new head's result: %+v", c)
 	}
 }
@@ -368,7 +608,7 @@ func testWaitCIComparesWithTheBase(t *testing.T) {
 	failing := func(names ...string) []fakeCheck {
 		var out []fakeCheck
 		for i, n := range names {
-			out = append(out, fakeCheck{name: n, status: "COMPLETED", conclusion: "FAILURE", job: int64(i + 1)})
+			out = append(out, fakeCheck{name: n, status: "COMPLETED", conclusion: "FAILURE", job: int64(i + 1), workflow: "CI"})
 		}
 		return out
 	}
@@ -403,10 +643,32 @@ func testWaitCIComparesWithTheBase(t *testing.T) {
 		if result.Result != "failed" || !reflect.DeepEqual(onBase, map[string]string{"lint": "failed", "test (unit)": "passed", "new": "absent"}) {
 			t.Errorf("failures of the PR's own: %s %v", result.Result, onBase)
 		}
-		if logs := result.PRs[0].Failed[1].Logs; logs != "agent-pr logs 1 'test (unit)'" {
+		if logs := result.PRs[0].Failed[1].Logs; logs != "agent-pr logs --job 2 1 'test (unit)'" {
 			t.Errorf("logs command: %s", logs)
 		}
 	})
+
+	// Two GitHub Apps' checks can share a name, and either may be the one
+	// failing on the head, so a name fails on the base only when every check
+	// of that name fails there.
+	for name, order := range map[string][]int64{"passing listed first": {21, 5}, "failing listed first": {5, 21}} {
+		t.Run("one name from two Apps on the base/"+name, func(t *testing.T) {
+			t.Parallel()
+			f := ciRepo(t)
+			base := map[int64]fakeCheck{
+				21: {name: "lint", status: "COMPLETED", conclusion: "SUCCESS", job: 21},
+				5:  {name: "lint", status: "COMPLETED", conclusion: "FAILURE", job: 5},
+			}
+			for _, id := range order {
+				f.base = append(f.base, base[id])
+			}
+			f.checks["a1"] = []fakeCheck{{name: "lint", status: "COMPLETED", conclusion: "FAILURE", job: 30}}
+			result, _, err := WaitCI(f.ctx, nil, "", 0, 0, 0)
+			if err != nil || result.Result != "failed" || result.PRs[0].Failed[0].OnBase != "passed" {
+				t.Errorf("a failure one of the base's checks of its name passes: %+v, %v", result, err)
+			}
+		})
+	}
 }
 
 func TestShellQuote(t *testing.T) {

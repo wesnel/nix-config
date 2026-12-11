@@ -273,9 +273,12 @@ agent-pr wait ci --timeout 3600 PR
 
 It waits for the pushed commit to become the pull request's head, so it
 never reports the previous head's checks, and prints a `result`: `passed`,
-`failed`, `failedOnBase`, `noChecks` (exit 4) or `timedOut` (exit 3). Each
-failed check names the `agent-pr logs` command for its log and says whether
-it fails on the base too (`onBase`).
+`failed`, `failedOnBase`, `cancelled`, `noChecks` (exit 4) or `timedOut`
+(exit 3). Each failed check says whether it fails on the base too
+(`onBase`), and a failed GitHub Actions job names the `agent-pr logs` command
+for its log (`logs`). Any other failed check, a status context or another
+GitHub App's check run, has no `logs` command and no log agent-pr can fetch:
+give the operator its `url`.
 
 - A failure the pull request caused: fix it as a fixup, as above, and hand
   over again.
@@ -284,3 +287,6 @@ it fails on the base too (`onBase`).
   the log. Never rerun CI or push again in the hope that it passes.
 - `noChecks`: no check reported on the head within `--grace` (default three
   minutes). Tell the operator that CI did not run; it is not a pass.
+- `cancelled`: nothing failed, but the latest run of a check (its
+  `cancelled` list) was cancelled; a run a newer one replaced does not
+  count. Tell the operator which check did not finish; it is not a pass.
