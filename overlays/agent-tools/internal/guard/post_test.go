@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,21 +99,22 @@ func testPostWorktreeRefusal(t *testing.T) {
 	t.Parallel()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	main, linked := filepath.Join(root, "main"), filepath.Join(root, "elsewhere", "task")
-	os.Mkdir(main, 0o755)
-	gitIn(t, main, "init", "-q", "-b", "main")
-	gitIn(t, main, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, main, "worktree", "add", "-q", "-b", "task", linked)
+	repo := newRepo(t, main, "main")
+	repo.add(linked, "task")
 	gitDir := main + "/.git/worktrees/task"
 	// git quotes a lock's path, so a space in the main checkout's path is
 	// part of it.
 	spaced, spacedLinked := filepath.Join(root, "My Repo"), filepath.Join(root, "elsewhere", "spaced")
-	os.Mkdir(spaced, 0o755)
-	gitIn(t, spaced, "init", "-q", "-b", "main")
-	gitIn(t, spaced, "commit", "-q", "--allow-empty", "-m", "base")
-	gitIn(t, spaced, "worktree", "add", "-q", "-b", "task", spacedLinked)
-	// Its gitdir file holds a path relative to its git directory.
+	newRepo(t, spaced, "main").add(spacedLinked, "task")
+	// Its gitdir file holds a path relative to its git directory, as `git
+	// worktree add --relative-paths` writes it.
 	relative := filepath.Join(root, "elsewhere", "relative")
-	gitIn(t, main, "worktree", "add", "-q", "--relative-paths", "-b", "relative", relative)
+	relativeAdmin := repo.add(relative, "relative").gitDir
+	toDotGit, err := filepath.Rel(relativeAdmin, filepath.Join(relative, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(relativeAdmin, "gitdir"), toDotGit+"\n")
 	// The session's directory is neither the main checkout nor the worktree,
 	// so the hint's paths come from the error and the gitdir file alone.
 	failed := func(command, errText string) string {
