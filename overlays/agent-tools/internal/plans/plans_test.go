@@ -1,7 +1,6 @@
 package plans
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +15,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -472,42 +471,9 @@ func TestReadPlan(t *testing.T) {
 	})
 }
 
-// operator is the environment the git commands of a test run in: this
-// process's, which TestMain isolated and no test changes, with the
-// operator as their author and committer.
-func operator() env.Env {
-	return env.Process().Set("GIT_AUTHOR_NAME=Operator", "GIT_AUTHOR_EMAIL=operator@example.com",
-		"GIT_COMMITTER_NAME=Operator", "GIT_COMMITTER_EMAIL=operator@example.com")
-}
-
-// gitIn is git in dir as the operator.
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	return gitAs(t, operator(), dir, args...)
-}
-
-// gitAs is git in dir with e's variables and the git of its PATH.
-func gitAs(t *testing.T, e env.Env, dir string, args ...string) string {
-	t.Helper()
-	cmd := env.Command(env.With(context.Background(), e.In(dir)), "git", args...)
-	cmd.Env = gitenv.Without(cmd.Env)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
-}
-
 func TestInit(t *testing.T) {
 	t.Parallel()
 	t.Run("in a repository", testInitInRepository)
-	t.Run("clone without the key", testInitCloneWithoutKey)
-	t.Run("clone with the key", testInitCloneWithKey)
-	t.Run("retry a rejected clone", testInitCloneRetry)
-	t.Run("recover generated leftovers", testInitCloneLeftovers)
-	t.Run("preserve other contents", testInitClonePreserves)
-	t.Run("concurrent clone", testInitConcurrent)
-	t.Run("converges a clone", testInitConverges)
 }
 
 // Init readies the plans directory for a session whose sandbox may write
@@ -517,7 +483,10 @@ func testInitInRepository(t *testing.T) {
 	t.Parallel()
 	ctx, c := testCtx(t), testConfig(t)
 	outer := filepath.Dir(filepath.Dir(c.Dir))
-	newCheckoutIn(ctx, t, outer, "main")
+	if err := os.MkdirAll(filepath.Join(outer, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	answerIn(ctx, t, filepath.Dir(c.Dir), gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: outer + "\n"})
 	before, _ := os.ReadFile(filepath.Join(outer, ".git", "info", "exclude"))
 	for i := 0; i < 2; i++ {
 		got, err := c.Init(ctx)

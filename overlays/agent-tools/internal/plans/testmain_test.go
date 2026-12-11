@@ -9,9 +9,5 @@ import (
 
 func TestMain(m *testing.M) {
 	gitenv.Isolate()
-	code := m.Run()
-	if pushGuardDir != "" {
-		os.RemoveAll(pushGuardDir)
-	}
-	os.Exit(code)
+	os.Exit(m.Run())
 }
