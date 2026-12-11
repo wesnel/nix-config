@@ -22,11 +22,21 @@ const usage = `plan-dash: the operator's status, from GitHub and the plans.
   snapshot [PLAN]  prepare the current session's read-only plan mirror;
                    without PLAN, require one exact session match. Print
                    the immutable HTML file, digest and owned destination.
-  snapshot --open prepare all open items for the Claude aggregate's owner.
-  refresh          collect all open plan items and update the configured
-                   Space page under one local lock. Uses no model turn or
-                   GitHub status lookup; bounded and safe to retry unless
-                   a prior publication outcome needs reconciliation.
+  snapshot --open prepare the aggregate for the Claude aggregate's owner:
+                   each plan with the items agent-plan open lists for it,
+                   the oldest collapsed to counts until the page fits
+                   256 KiB, and left out where all collapsed do not.
+  refresh          prepare the aggregate as snapshot --open does and update
+                   the configured Space page under one local lock. Uses no
+                   model turn or GitHub status lookup; bounded and safe to
+                   retry unless a prior publication outcome needs
+                   reconciliation. Prints its result as one line, with
+                   the page's bytes and revision, only when it differs
+                   from the last, which refresh.json in
+                   $XDG_STATE_HOME/agent-plans keeps;
+                   an unchanged failure prints nothing and still exits 1.
+                   While another refresh holds the lock it prints nothing
+                   and keeps refresh.json.
   claim            claim the configured Claude aggregate for this session.
   release          release this session's aggregate claim after confirmed
                    completion. An uncertain write keeps its claim.

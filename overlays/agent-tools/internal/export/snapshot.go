@@ -13,16 +13,12 @@ import (
 	"github.com/wesnel/agent-tools/internal/agentplans"
 )
 
-// MaxSnapshot is the most a Space page's visualization may hold, the
-// create_page_visualization tool's limit on its html.
-const MaxSnapshot = 256 << 10
-
 // Snapshot is the page with the documents Write put under dir in it, in
 // place of the database, for a viewer without one: plans/*.json,
 // github/status.json, meta/sync.json and today/digest.json, each its zero
 // value where it is missing. They are encoded again from their types, with
 // <, > and & escaped, so no text in them can end the script element that
-// holds them. It refuses a snapshot over MaxSnapshot.
+// holds them. It refuses a snapshot over agentplans.MaxSnapshot.
 func Snapshot(dir string) ([]byte, error) {
 	docs := struct {
 		Plans  []Plan `json:"plans"`
@@ -60,8 +56,8 @@ func Snapshot(dir string) ([]byte, error) {
 	}
 	element := append(append([]byte(`<script type="application/json" id="snapshot">`), data...), "</script>"...)
 	page := bytes.Replace(agentplans.Page, marker, element, 1)
-	if len(page) > MaxSnapshot {
-		return nil, fmt.Errorf("the snapshot is %d bytes, over the 256 KiB a Space visualization may hold", len(page))
+	if len(page) > agentplans.MaxSnapshot {
+		return nil, fmt.Errorf("the snapshot is %d bytes, over the %d KiB a Space visualization may hold", len(page), agentplans.MaxSnapshot>>10)
 	}
 	return page, nil
 }

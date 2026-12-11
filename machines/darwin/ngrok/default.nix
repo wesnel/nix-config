@@ -40,7 +40,10 @@
         # path.
         llm.sandbox.allowedSockets = ["/private/var/folders/n0/jv6nh0qs1hv95x8x39rjpxz80000gn/T/ngrok/agent.sock"];
 
-        llm.agentPlans.enable = true;
+        llm.agentPlans = {
+          enable = true;
+          spacePage = "page_87dbeee203388191b06aa5c7df16daa2";
+        };
 
         # Agents here start sessions in a buffer of the Emacs daemon
         # modules/darwin/emacs runs, through its own emacsclient.

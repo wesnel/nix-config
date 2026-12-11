@@ -42,21 +42,9 @@ func TestMirror(t *testing.T) {
 				t.Fatal(err)
 			}
 			html := string(data)
-			for _, want := range []string{"Ready part", "Dependent part", "Scheduled part", "After: P1", "Scheduled: 2026-12-01", "TODO · ready", "TODO · not ready"} {
-				if !strings.Contains(html, want) {
-					t.Errorf("full=%v: missing %q", full, want)
-				}
-			}
-			count := "Distribution (3)"
-			if full {
-				count = "Distribution (5)"
-			}
-			if !strings.Contains(html, count) {
-				t.Errorf("full=%v: wrong part count", full)
-			}
-			for _, title := range []string{"Completed part", "Abandoned part"} {
-				if strings.Contains(html, title) != full {
-					t.Errorf("full=%v: wrong visibility of %q", full, title)
+			for _, want := range []string{"Ready part", "Dependent part", "Scheduled part", "After: P1", "Scheduled: 2026-12-01", "TODO · ready", "TODO · not ready", "Distribution (5)", "Completed part", "Abandoned part"} {
+				if strings.Contains(html, want) != full {
+					t.Errorf("full=%v: wrong visibility of %q", full, want)
 				}
 			}
 			for _, hidden := range []string{"PRIVATE", "private/repository", "private-branch"} {
@@ -113,7 +101,7 @@ func TestMirror(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"Later question", "not ready to answer", "Scheduled: 2026-12-01"} {
+		for _, want := range []string{"Later question", "Scheduled: 2026-12-01"} {
 			if !strings.Contains(string(data), want) {
 				t.Errorf("missing %q", want)
 			}
@@ -165,24 +153,165 @@ func TestMirror(t *testing.T) {
 			t.Error("hostile text was lost rather than escaped")
 		}
 	})
-	t.Run("oversize fails without a partial result", func(t *testing.T) {
+	t.Run("oversize current plan fails without a partial result", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		var steps strings.Builder
 		for i := 1; i <= 1100; i++ {
 			fmt.Fprintf(&steps, "*** TODO %s %d\n:PROPERTIES:\n:CUSTOM_ID: S%d\n:END:\n", strings.Repeat("x", 200), i, i)
 		}
 		under(t, p.File(), "** Steps", steps.String())
-		data, err := Mirror(outside(t), c, "", day)
+		data, err := Mirror(outside(t), c, p.File(), day)
 		if err == nil || !strings.Contains(err.Error(), "256 KiB") || data != nil {
 			t.Fatalf("oversize: bytes=%d err=%v", len(data), err)
 		}
 	})
-	t.Run("incomplete source fails without a partial result", func(t *testing.T) {
+	t.Run("oversize aggregate collapses the oldest plans to counts", func(t *testing.T) {
+		t.Parallel()
+		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
+		for i := range 3 {
+			made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := c.Open(made.Plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var followups strings.Builder
+			for j := 1; j <= 400; j++ {
+				fmt.Fprintf(&followups, "*** TODO Plan %d followup %d %s\n:PROPERTIES:\n:CUSTOM_ID: F%d\n:END:\n", i, j, strings.Repeat("x", 250), j)
+			}
+			under(t, p.File(), "** Follow-ups", followups.String())
+		}
+		data, err := Mirror(outside(t), c, "", day.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		if len(data) > 262144 {
+			t.Errorf("aggregate is %d bytes, over 256 KiB", len(data))
+		}
+		for _, want := range []string{"Plan 0 work", "400 open items", "Plan 1 followup 1 ", "Plan 2 followup 400 ", "400 more: agent-plan open"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+		if strings.Contains(got, "Plan 0 followup") {
+			t.Error("the oldest plan's items are listed")
+		}
+	})
+	t.Run("aggregate over the limit with every plan collapsed leaves out the oldest", func(t *testing.T) {
+		t.Parallel()
+		// 60 plans of one item each, whose titles alone are over 256 KiB.
+		const n, pad = 60, 5000
+		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
+		for i := range n {
+			made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %03d %s", i, strings.Repeat("x", pad)), Slug: fmt.Sprintf("plan-%03d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			under(t, made.Plan, "** Follow-ups", fmt.Sprintf("*** TODO Plan %03d followup\n:PROPERTIES:\n:CUSTOM_ID: F1\n:END:\n", i))
+		}
+		data, err := Mirror(outside(t), c, "", day.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		if len(data) > 262144 {
+			t.Errorf("aggregate is %d bytes, over 256 KiB", len(data))
+		}
+		// Each plan shown adds its title, so room for another means one
+		// more plan could have been shown.
+		if room := 262144 - len(data); room >= pad {
+			t.Errorf("aggregate leaves %d bytes, room for another plan", room)
+		}
+		shown := strings.Count(got, "<article>")
+		if shown == 0 || shown == n {
+			t.Fatalf("%d of %d plans shown, want some left out", shown, n)
+		}
+		for i := range n {
+			if want := i >= n-shown; strings.Contains(got, fmt.Sprintf("Plan %03d x", i)) != want {
+				t.Errorf("plan %03d shown is %v, want the newest %d shown", i, !want, shown)
+			}
+		}
+		for _, want := range []string{"1 open item (follow-up 1)", fmt.Sprintf("60 more: agent-plan open; the oldest %d plans are not shown", n-shown)} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+		if strings.Contains(got, "followup") {
+			t.Error("a plan's items are listed")
+		}
+		if strings.Contains(got, "Complete for") {
+			t.Error("the aggregate calls itself complete with plans left out")
+		}
+	})
+	t.Run("aggregate that fits whole collapses nothing", func(t *testing.T) {
+		t.Parallel()
+		// Collapsing a one-item plan adds the "N more" line, so a page at the
+		// limit fits whole and not with its oldest plan collapsed.
+		aggregate := func(pad int) string {
+			t.Helper()
+			c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
+			for i, items := range []string{
+				"*** TODO Old followup\n:PROPERTIES:\n:CUSTOM_ID: F1\n:END:\n",
+				newFollowups(700, pad),
+			} {
+				made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+				if err != nil {
+					t.Fatal(err)
+				}
+				under(t, made.Plan, "** Follow-ups", items)
+			}
+			data, err := Mirror(outside(t), c, "", day.Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		base := len(aggregate(1))
+		if per := len(aggregate(1001)) - base; per != 1000 {
+			t.Fatalf("a padding byte adds %d/1000 bytes to the page", per)
+		}
+		got := aggregate(1 + 262144 - base)
+		if !strings.Contains(got, "Old followup") || strings.Contains(got, "more: agent-plan open") {
+			t.Errorf("a %d-byte aggregate that fits whole was collapsed to %d bytes", 262144, len(got))
+		}
+	})
+	t.Run("aggregate lists an unreadable plan by name beside the rest", func(t *testing.T) {
+		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
+		for i, slug := range []string{"broken", "readable"} {
+			made, err := c.New(outside(t), plans.NewOptions{Title: "Plan " + slug, Slug: slug, Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			under(t, made.Plan, "** Follow-ups", "*** TODO Readable followup\n:PROPERTIES:\n:CUSTOM_ID: F1\n:END:\n")
+			if slug == "broken" {
+				if err := os.Rename(strings.TrimSuffix(made.Plan, ".org")+".log.org", filepath.Join(t.TempDir(), "log")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		data, err := Mirror(outside(t), c, "", day.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		for _, want := range []string{"Plan readable", "Readable followup", "Not read: 20261014130500-broken.box"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q", want)
+			}
+		}
+		if strings.Contains(got, "Plan broken") {
+			t.Error("the unreadable plan's title is shown")
+		}
+	})
+	t.Run("current plan with an unreadable source fails without a partial result", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		if err := os.Rename(strings.TrimSuffix(p.File(), ".org")+".log.org", filepath.Join(t.TempDir(), "log")); err != nil {
 			t.Fatal(err)
 		}
-		data, err := Mirror(outside(t), c, "", day)
+		data, err := Mirror(outside(t), c, p.File(), day)
 		if err == nil || data != nil {
 			t.Fatalf("missing source: bytes=%d err=%v", len(data), err)
 		}
@@ -252,9 +381,14 @@ func TestMirror(t *testing.T) {
 				t.Fatal(err)
 			}
 			html := string(data)
-			for _, want := range []string{"Current work", "Dependent step", "Scheduled step", "2026-12-01", "Blocked question", "Open followup", "Hand-back pending", "Signing pending", "Collected", "box", "Complete", "After: S3"} {
+			for _, want := range []string{"Current work", "Open followup", "Hand-back pending", "Signing pending", "Collected", "box", "Read from"} {
 				if !strings.Contains(html, want) {
 					t.Errorf("full=%v: missing %q", full, want)
+				}
+			}
+			for _, unready := range []string{"Dependent step", "Scheduled step", "2026-12-01", "Blocked question", "After: S3"} {
+				if strings.Contains(html, unready) != full {
+					t.Errorf("full=%v: wrong visibility of %q", full, unready)
 				}
 			}
 			for _, absent := range []string{"SENTINEL", c.Dir, "<script", "https://", "GitHub"} {
@@ -289,4 +423,15 @@ func mirrorFixture(t *testing.T) (plans.Config, plans.Plan) {
 		t.Fatal(err)
 	}
 	return c, p
+}
+
+// newFollowups is n open follow-ups of a fixed size, then one whose title
+// holds pad more bytes.
+func newFollowups(n, pad int) string {
+	var b strings.Builder
+	for j := 1; j <= n; j++ {
+		fmt.Fprintf(&b, "*** TODO New followup %03d %s\n:PROPERTIES:\n:CUSTOM_ID: F%d\n:END:\n", j, strings.Repeat("x", 250), j)
+	}
+	fmt.Fprintf(&b, "*** TODO Padding %s\n:PROPERTIES:\n:CUSTOM_ID: F%d\n:END:\n", strings.Repeat("x", pad), n+1)
+	return b.String()
 }

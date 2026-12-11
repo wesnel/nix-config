@@ -67,6 +67,15 @@ const Capabilities = `{"db":{"rules":[{"path":"","read":"owner","write":"owner"}
 // writing.
 func SpaceStateFile(e env.Env) string { return filepath.Join(Dir(e), "space.json") }
 
+// RefreshStateFile is where plan-dash refresh keeps what it last reported, so
+// that it reports only a change. Removing it makes the next refresh report.
+func RefreshStateFile(e env.Env) string { return filepath.Join(Dir(e), "refresh.json") }
+
+// MaxSnapshot is the most bytes of HTML a published plan page may hold: the
+// Space create_page_visualization tool's limit on its html, which the
+// Claude mirrors keep too.
+const MaxSnapshot = 256 << 10
+
 // Session is the session's working directory, which holds its settings.
 func Session(e env.Env) string { return filepath.Join(Dir(e), "session") }
 
@@ -87,6 +96,8 @@ var (
 	pageURL = regexp.MustCompile(`^https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9-]{1,100}$`)
 	// spacePage is a Space page's ID, as read_page takes it.
 	spacePage = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+	// artifactIcon is the Artifact tool's icon: one short generic word.
+	artifactIcon = regexp.MustCompile(`^[a-z]{1,40}$`)
 )
 
 // LoadTargets reads Targets from the config e names, refusing a value that

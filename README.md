@@ -697,7 +697,9 @@ activates the configuration. An unset target publishes nothing.
 On ngrok, `wgn.home.llm.agentPlans.enable` enables a launchd watcher on the
 plans directory with a five-minute timer. It runs `plan-dash refresh`, a
 bounded command that serializes updates to the configured Space page.
-It starts no model turn and fetches no GitHub data. It needs Codex signed in
+It starts no model turn and fetches no GitHub data, and it writes to
+`/tmp/plan-mirrors.log` only when its result changes, an unconfigured page
+or a failure included. It needs Codex signed in
 and the Space plugin connected; the hosted page belongs to that service,
 while launchd only refreshes its content.
 
