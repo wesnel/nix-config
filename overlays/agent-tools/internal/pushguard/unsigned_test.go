@@ -3,110 +3,19 @@ package pushguard
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-const (
-	operator = "operator@example.com"
-	other    = "other@example.com"
-)
-
-// signer is a repository whose commits can be signed with a throwaway SSH
-// key, verified through an allowed-signers file, so no gpg or hardware key
-// is involved. The package's git runs there under ctx.
-type signer struct {
-	t        *testing.T
-	ctx      context.Context
-	dir, key string
-}
-
-// newSigner builds the repository, with the operator's identity configured,
-// and a remote origin whose remote-tracking main holds one of the operator's
-// unsigned commits.
-func newSigner(t *testing.T) (s *signer, published string) {
-	t.Helper()
-	keygen, err := exec.LookPath("ssh-keygen")
-	if err != nil {
-		t.Skip("ssh-keygen is not on PATH")
-	}
-	keys := t.TempDir()
-	key := filepath.Join(keys, "key")
-	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", key).CombinedOutput(); err != nil {
-		t.Fatalf("ssh-keygen: %v\n%s", err, out)
-	}
-	pub, err := os.ReadFile(key + ".pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := filepath.Join(keys, "allowed")
-	if err := os.WriteFile(allowed, []byte(operator+" "+string(pub)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s = &signer{t: t, dir: t.TempDir(), key: key}
-	s.ctx = env.With(t.Context(), env.Process().In(s.dir))
-	s.git(nil, "init", "-q", "-b", "main")
-	s.git(nil, "config", "user.name", "Operator")
-	s.git(nil, "config", "user.email", operator)
-	s.git(nil, "config", "gpg.format", "ssh")
-	s.git(nil, "config", "user.signingkey", key)
-	s.git(nil, "config", "gpg.ssh.allowedSignersFile", allowed)
-	s.git(nil, "remote", "add", "origin", "git@github.com:org/repo.git")
-	s.git(nil, "remote", "set-url", "--add", "--push", "origin", "git@github.com:org/repo.git")
-	s.git(nil, "remote", "set-url", "--add", "--push", "origin", "git@git.sr.ht:~me/repo")
-	published = s.commit(operator, operator, false, "published unsigned")
-	s.git(nil, "update-ref", "refs/remotes/origin/main", published)
-	return s, published
-}
-
-func (s *signer) git(env []string, args ...string) string {
-	s.t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		s.t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// commit makes an empty commit on HEAD, authored and committed by the
-// given addresses, signed or not, and returns it.
-func (s *signer) commit(author, committer string, signed bool, subject string) string {
-	s.t.Helper()
-	sign := "--no-gpg-sign"
-	if signed {
-		sign = "-S"
-	}
-	s.git([]string{"GIT_AUTHOR_EMAIL=" + author, "GIT_COMMITTER_EMAIL=" + committer},
-		"commit", "-q", "--allow-empty", sign, "-m", subject)
-	return s.git(nil, "rev-parse", "HEAD")
-}
-
-// forged is a copy of signed, which must be signed, with another message
-// and the same signature, which no longer matches it.
-func (s *signer) forged(signed string) string {
-	s.t.Helper()
-	raw := s.git(nil, "cat-file", "commit", signed)
-	head, _, _ := strings.Cut(raw, "\n\n")
-	cmd := exec.Command("git", "hash-object", "-t", "commit", "-w", "--stdin")
-	cmd.Dir = s.dir
-	cmd.Stdin = strings.NewReader(head + "\n\nforged\n")
-	out, err := cmd.Output()
-	if err != nil {
-		s.t.Fatalf("git hash-object: %v", err)
-	}
-	return strings.TrimSpace(string(out))
-}
-
+// TestCheckUnsigned pushes from the checkout history describes. Each case
+// names the commit it pushes by subject; the recorded answers say who
+// authored and committed it, whether it is signed and whether the signature
+// verifies, and the config the case set.
 func TestCheckUnsigned(t *testing.T) {
 	t.Parallel()
 	branch := func(local, remote string) []Update {
@@ -116,93 +25,83 @@ func TestCheckUnsigned(t *testing.T) {
 
 	cases := []struct {
 		name string
-		// build adds commits to the repository and returns what is pushed
+		// push is what is pushed, from the checkout's commits by subject,
 		// and to which remote, as git names it to the hook, and URL.
-		build   func(s *signer, published string) (remote, url string, updates []Update)
+		push    func(c map[string]string) (remote, url string, updates []Update)
 		refused bool
 	}{
-		{"own unsigned commit", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(operator, operator, false, "mine"), zero)
+		{"own unsigned commit", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, true},
-		{"own signed commit", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(operator, operator, true, "mine"), zero)
+		{"own signed commit", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, false},
-		{"own address in another case", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(operator, strings.ToUpper(operator), false, "mine"), zero)
+		{"own address in another case", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, true},
-		{"someone else's unsigned commit", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(other, other, false, "theirs"), zero)
+		{"someone else's unsigned commit", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["theirs"], zero)
 		}, false},
-		{"theirs, committed by the operator", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(other, operator, false, "picked"), zero)
+		{"theirs, committed by the operator", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["picked"], zero)
 		}, true},
-		{"the operator's, committed by someone else", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(operator, other, false, "rebased"), zero)
+		{"the operator's, committed by someone else", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["rebased"], zero)
 		}, false},
-		{"unsigned commit the remote ref already has", func(s *signer, _ string) (string, string, []Update) {
-			old := s.commit(operator, operator, false, "pushed before")
-			return "origin", url, branch(s.commit(operator, operator, true, "signed"), old)
+		{"unsigned commit the remote ref already has", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["signed"], c["pushed before"])
 		}, false},
-		{"unsigned commits replaced by signed ones", func(s *signer, published string) (string, string, []Update) {
-			old := s.commit(operator, operator, false, "unsigned")
-			s.git(nil, "reset", "-q", "--hard", published)
-			return "origin", url, branch(s.commit(operator, operator, true, "signed"), old)
+		{"unsigned commits replaced by signed ones", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["signed"], c["unsigned"])
 		}, false},
-		{"history the remote's tracking refs hold, by remote name", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.commit(operator, operator, true, "signed"), zero)
+		{"history the remote's tracking refs hold, by remote name", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["signed"], zero)
 		}, false},
-		{"history the remote's tracking refs hold, by push URL", func(s *signer, _ string) (string, string, []Update) {
-			return "git@git.sr.ht:~me/repo", "git@git.sr.ht:~me/repo", branch(s.commit(operator, operator, true, "signed"), zero)
+		{"history the remote's tracking refs hold, by push URL", func(c map[string]string) (string, string, []Update) {
+			return "git@git.sr.ht:~me/repo", "git@git.sr.ht:~me/repo", branch(c["signed"], zero)
 		}, false},
-		{"history another remote holds", func(s *signer, _ string) (string, string, []Update) {
-			return "git@github.com:org/fork.git", "git@github.com:org/fork.git", branch(s.commit(operator, operator, true, "signed"), zero)
+		{"history another remote holds", func(c map[string]string) (string, string, []Update) {
+			return "git@github.com:org/fork.git", "git@github.com:org/fork.git", branch(c["signed"], zero)
 		}, true},
-		{"signed where this machine cannot verify it", func(s *signer, _ string) (string, string, []Update) {
-			s.git(nil, "config", "--unset", "gpg.ssh.allowedSignersFile")
-			return "origin", url, branch(s.commit(operator, operator, true, "signed"), zero)
+		{"signed where this machine cannot verify it", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["signed"], zero)
 		}, false},
-		{"bad signature", func(s *signer, _ string) (string, string, []Update) {
-			return "origin", url, branch(s.forged(s.commit(operator, operator, true, "signed")), zero)
+		// forged is signed's header and signature with another message.
+		{"bad signature", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["forged"], zero)
 		}, true},
-		{"annotated tag", func(s *signer, _ string) (string, string, []Update) {
-			s.commit(operator, operator, false, "tagged")
-			s.git(nil, "tag", "-a", "-m", "v1", "v1")
-			return "origin", url, []Update{{"refs/tags/v1", s.git(nil, "rev-parse", "v1"), "refs/tags/v1", zero}}
+		// tag v1 is an annotated tag of tagged, an unsigned commit.
+		{"annotated tag", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, []Update{{"refs/tags/v1", c["tag v1"], "refs/tags/v1", zero}}
 		}, true},
-		{"tag of a tree", func(s *signer, _ string) (string, string, []Update) {
-			tree := s.git(nil, "rev-parse", "HEAD^{tree}")
-			return "origin", url, []Update{{"refs/tags/t", tree, "refs/tags/t", zero}}
+		{"tag of a tree", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, []Update{{"refs/tags/t", c["tree"], "refs/tags/t", zero}}
 		}, false},
-		{"deleting a branch", func(s *signer, _ string) (string, string, []Update) {
-			old := s.commit(operator, operator, false, "mine")
-			return "origin", url, []Update{{"(delete)", zero, "refs/heads/x", old}}
+		{"deleting a branch", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, []Update{{"(delete)", zero, "refs/heads/x", c["mine"]}}
 		}, false},
-		{"to a path on this machine", func(s *signer, _ string) (string, string, []Update) {
-			return "/srv/repo.git", "/srv/repo.git", branch(s.commit(operator, operator, false, "mine"), zero)
+		{"to a path on this machine", func(c map[string]string) (string, string, []Update) {
+			return "/srv/repo.git", "/srv/repo.git", branch(c["mine"], zero)
 		}, false},
-		{"to a file URL", func(s *signer, _ string) (string, string, []Update) {
-			return "file:///srv/repo.git", "file:///srv/repo.git", branch(s.commit(operator, operator, false, "mine"), zero)
+		{"to a file URL", func(c map[string]string) (string, string, []Update) {
+			return "file:///srv/repo.git", "file:///srv/repo.git", branch(c["mine"], zero)
 		}, false},
-		{"allowed for this push", func(s *signer, _ string) (string, string, []Update) {
-			s.git(nil, "config", UnsignedKey, "true")
-			return "origin", url, branch(s.commit(operator, operator, false, "mine"), zero)
+		{"allowed for this push", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, false},
-		{"allowance turned off", func(s *signer, _ string) (string, string, []Update) {
-			s.git(nil, "config", UnsignedKey, "false")
-			return "origin", url, branch(s.commit(operator, operator, false, "mine"), zero)
+		{"allowance turned off", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, true},
-		{"no identity configured", func(s *signer, _ string) (string, string, []Update) {
-			tip := s.commit(operator, operator, false, "mine")
-			s.git(nil, "config", "--unset", "user.email")
-			return "origin", url, branch(tip, zero)
+		{"no identity configured", func(c map[string]string) (string, string, []Update) {
+			return "origin", url, branch(c["mine"], zero)
 		}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s, published := newSigner(t)
-			remote, url, updates := c.build(s, published)
-			err := CheckUnsigned(s.ctx, remote, url, updates)
+			ctx, commits := answered(t)
+			remote, url, updates := c.push(commits)
+			err := CheckUnsigned(ctx, remote, url, updates)
 			var r refusal.Refusal
 			if c.refused && !errors.As(err, &r) || !c.refused && err != nil {
 				t.Errorf("err = %v, want refused = %v", err, c.refused)
@@ -212,22 +111,21 @@ func TestCheckUnsigned(t *testing.T) {
 }
 
 // TestCheckUnsignedReason checks that a refusal names each commit and both
-// ways forward.
+// ways forward. The checkout holds, on "published unsigned", the operator's
+// unsigned "first change", their signed "signed change", and "second
+// change", authored by someone else and committed unsigned by the operator.
 func TestCheckUnsignedReason(t *testing.T) {
 	t.Parallel()
-	s, _ := newSigner(t)
-	first := s.commit(operator, operator, false, "first change")
-	s.commit(operator, operator, true, "signed change")
-	second := s.commit(other, operator, false, "second change")
-	err := CheckUnsigned(s.ctx, "origin", "git@github.com:org/repo.git", []Update{{"refs/heads/x", second, "refs/heads/x", zero}})
+	ctx, c := answered(t)
+	err := CheckUnsigned(ctx, "origin", "git@github.com:org/repo.git", []Update{{"refs/heads/x", c["second change"], "refs/heads/x", zero}})
 	var r refusal.Refusal
 	if !errors.As(err, &r) {
 		t.Fatalf("not refused: %v", err)
 	}
 	msg := r.Error()
 	for _, want := range []string{
-		s.git(nil, "rev-parse", "--short", first) + " first change",
-		s.git(nil, "rev-parse", "--short", second) + " second change",
+		c["first change"][:7] + " first change",
+		c["second change"][:7] + " second change",
 		"`git sign-pass`",
 		"git -c push-guard.allowUnsigned=true push",
 	} {
@@ -243,27 +141,50 @@ func TestCheckUnsignedReason(t *testing.T) {
 	}
 }
 
-// TestCheckUnsignedTimeout checks that a signature check that hangs, as one
-// waiting on an agent or a key would, refuses the push rather than holding
-// it. Not parallel: it shortens verifyTimeout for the package.
+// TestCheckUnsignedTimeout checks that a signature check that outlasts its
+// bound, as one waiting on an agent or a key would, refuses the push rather
+// than passing it, and that the bound stops each of its git commands. A
+// Fake's answer cannot be interrupted, so each case ends the bound before a
+// command starts, and that command, given the bound, fails unanswered. Not
+// parallel: it changes verifyTimeout for the package.
 func TestCheckUnsignedTimeout(t *testing.T) {
-	s, _ := newSigner(t)
-	tip := s.commit(operator, operator, true, "signed")
-	hang := filepath.Join(t.TempDir(), "hang")
-	if err := os.WriteFile(hang, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s.git(nil, "config", "gpg.ssh.program", hang)
 	defer func(d time.Duration) { verifyTimeout = d }(verifyTimeout)
-	verifyTimeout = time.Second
+	h := recorded["TestCheckUnsignedTimeout"]
+	push := []Update{{"refs/heads/x", h.commits["signed"], "refs/heads/x", zero}}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		var r refusal.Refusal
+		if !errors.As(err, &r) || !strings.Contains(r.Error(), "took over") || !strings.Contains(r.Error(), UnsignedKey) {
+			t.Errorf("err = %v, want a refusal for the time taken naming %s", err, UnsignedKey)
+		}
+	}
 
-	start := time.Now()
-	err := CheckUnsigned(s.ctx, "origin", "git@github.com:org/repo.git", []Update{{"refs/heads/x", tip, "refs/heads/x", zero}})
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("the check took %v", elapsed)
-	}
-	var r refusal.Refusal
-	if !errors.As(err, &r) || !strings.Contains(r.Error(), "took over") || !strings.Contains(r.Error(), UnsignedKey) {
-		t.Errorf("err = %v, want a refusal for the time taken naming %s", err, UnsignedKey)
-	}
+	t.Run("a passed bound stops the log of commits", func(t *testing.T) {
+		verifyTimeout = 0
+		recordedAnswer := h.answer(t)
+		ctx := git.Fake(t.Context(), func(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
+			if args[0] == "log" || slices.Equal(args, []string{"cat-file", "--batch"}) {
+				t.Errorf("git %q ran after the bound had passed", args)
+			}
+			return recordedAnswer(dir, environ, stdin, args)
+		})
+		refused(t, CheckUnsigned(ctx, "origin", "git@github.com:org/repo.git", push))
+	})
+
+	t.Run("an ended check stops the signature verifier", func(t *testing.T) {
+		verifyTimeout = time.Minute
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		recordedAnswer := h.answer(t)
+		ctx = git.Fake(ctx, func(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
+			switch {
+			case slices.Equal(args, []string{"cat-file", "--batch"}):
+				cancel()
+			case args[0] == "log" && args[1] == "--no-walk=unsorted":
+				t.Errorf("git %q ran after the check had ended", args)
+			}
+			return recordedAnswer(dir, environ, stdin, args)
+		})
+		refused(t, CheckUnsigned(ctx, "origin", "git@github.com:org/repo.git", push))
+	})
 }
