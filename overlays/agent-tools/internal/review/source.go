@@ -1,6 +1,7 @@
 package review
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,20 +18,28 @@ import (
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/refusal"
+	"github.com/wesnel/agent-tools/internal/routes"
 )
 
-// source is what a review reviews: a range of the current repository, or a
-// pull request, by its GitHub repository.
+// source is what a review reviews: a range, a branch or a worktree's
+// uncommitted work, of the current repository, or a pull request, by its
+// GitHub repository.
 type source struct {
 	given string
-	// owner and repo are the pull request's GitHub name, or, for a range,
-	// origin's, by which record.FindRange also finds a record kept under
-	// OWNER/NAME, or "" where origin is not on GitHub.
+	// owner and repo are the pull request's GitHub name, or, for the
+	// others, origin's, by which record.FindRange also finds a record kept
+	// under OWNER/NAME, or "" where origin is not on GitHub.
 	owner, repo string
-	// number is the pull request's, or 0 for a range.
+	// number is the pull request's, or 0 for the others.
 	number int
 	pr     *PR
-	// env is the environment its records are found through.
+	// branch is the ref a bare branch names: refs/heads/NAME or
+	// refs/remotes/NAME.
+	branch string
+	// uncommitted is set for the uncommitted work of the worktree env is in.
+	uncommitted bool
+	// env is the environment its records are found through: for
+	// uncommitted work, in the directory SOURCE names.
 	env env.Env
 }
 
@@ -48,45 +57,82 @@ var (
 	prNumbers = regexp.MustCompile(`^#?([0-9]+)$`)
 )
 
-// parseSource reads SOURCE: BASE..TIP, OWNER/NAME#N, or N for origin's
-// repository. A range needs no GitHub origin: its record is keyed by its
-// commits. The current repository is the one containing the directory of
-// ctx's Env.
+// parseSource reads SOURCE: OWNER/NAME#N, or N for origin's repository; a
+// directory, as ".", "/…", "./…" or "../…", for the uncommitted work of
+// the worktree it is in; BASE..TIP; or a branch, local or remote-tracking.
+// The pull-request forms are read first, so "123" is a pull request even
+// where a branch is named 123. The forms but a pull request need no GitHub
+// origin: their records are keyed by their commits. The current repository
+// is the one containing the directory of ctx's Env.
 func parseSource(ctx context.Context, given string) (*source, error) {
 	s := &source{given: given, env: env.From(ctx)}
-	if m := prSource.FindStringSubmatch(given); m != nil {
+	var err error
+	switch {
+	case prSource.MatchString(given) || prNumbers.MatchString(given):
+		err = s.readPR(ctx)
+	case isPath(given) || strings.Contains(given, "..") || s.findBranch(ctx):
+		err = s.readLocal(ctx)
+	default:
+		return nil, refusal.New("%q is not a SOURCE; pass a range BASE..TIP, such as `origin/main..HEAD`, a pull "+
+			"request, as OWNER/NAME#N or N, a BRANCH, or a worktree's directory, such as `.`, for its uncommitted "+
+			"work", given)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// readPR reads s.given, which matches prSource or prNumbers, as a pull
+// request: OWNER/NAME#N, or N for origin's GitHub repository, which it
+// refuses where there is none.
+func (s *source) readPR(ctx context.Context) error {
+	if m := prSource.FindStringSubmatch(s.given); m != nil {
 		s.owner, s.repo = m[1], m[2]
 		s.number, _ = strconv.Atoi(m[3])
-	} else if m := prNumbers.FindStringSubmatch(given); m != nil {
+	} else {
+		m := prNumbers.FindStringSubmatch(s.given)
 		s.number, _ = strconv.Atoi(m[1])
 		if err := s.fromOrigin(ctx); err != nil {
-			return nil, err
+			return err
 		}
 		if s.owner == "" {
-			return nil, refusal.New("a pull request's number names one of origin's GitHub repository, and this "+
+			return refusal.New("a pull request's number names one of origin's GitHub repository, and this "+
 				"repository has no GitHub origin; name the pull request as OWNER/NAME#N instead, as `agent-review "+
 				"OWNER/NAME#%d`", s.number)
 		}
-	} else if strings.Contains(given, "..") {
-		if err := s.fromOrigin(ctx); err != nil {
-			return nil, err
-		}
-		if !record.ValidName(s.owner) || !record.ValidName(s.repo) {
-			s.owner, s.repo = "", ""
-		}
-		return s, nil
-	} else {
-		return nil, refusal.New("%q is not a SOURCE; pass a range BASE..TIP, such as `origin/main..HEAD`, or a pull "+
-			"request, as OWNER/NAME#N or N", given)
 	}
 	if !record.ValidName(s.owner) || !record.ValidName(s.repo) {
-		return nil, refusal.New("%q is not a GitHub owner/name; name the pull request as OWNER/NAME#N, such as "+
+		return refusal.New("%q is not a GitHub owner/name; name the pull request as OWNER/NAME#N, such as "+
 			"`wesnel/emacs-config#2`", s.slug())
 	}
-	if s.number < 0 || (s.number == 0 && !strings.Contains(given, "..")) {
-		return nil, refusal.New("%q is not a pull request number; pass the number GitHub shows, such as 12", given)
+	if s.number < 0 || (s.number == 0 && !strings.Contains(s.given, "..")) {
+		return refusal.New("%q is not a pull request number; pass the number GitHub shows, such as 12", s.given)
 	}
-	return s, nil
+	return nil
+}
+
+// readLocal reads s.given as a source of the current repository: a
+// directory, whose worktree's uncommitted work s then is, in that
+// directory's Env; or a range BASE..TIP, or the branch findBranch has set.
+// Its owner and repo are origin's GitHub name, or "".
+func (s *source) readLocal(ctx context.Context) error {
+	if isPath(s.given) {
+		dir := inDir(s.env, s.given)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return refusal.New("%q is not a directory; name the worktree whose uncommitted work to review, "+
+				"such as `.` for this one", s.given)
+		}
+		s.env, s.uncommitted = s.env.In(dir), true
+		ctx = env.With(ctx, s.env)
+	}
+	if err := s.fromOrigin(ctx); err != nil {
+		return err
+	}
+	if !record.ValidName(s.owner) || !record.ValidName(s.repo) {
+		s.owner, s.repo = "", ""
+	}
+	return nil
 }
 
 // fromOrigin names s's repository by the origin on GitHub of the
@@ -106,8 +152,206 @@ func (s *source) fromOrigin(ctx context.Context) error {
 	return nil
 }
 
-// resolveSource resolves s into the range it reviews. A range is resolved
-// in the current repository. A pull request is fetched when fetch is set,
+// isPath is whether given names a directory rather than a ref: no ref name
+// begins with "/" or ".", which git check-ref-format refuses.
+func isPath(given string) bool {
+	return given == "." || given == ".." || strings.HasPrefix(given, "/") || strings.HasPrefix(given, "./") ||
+		strings.HasPrefix(given, "../")
+}
+
+// findBranch sets s.branch to the local branch s.given names, or else the
+// remote-tracking one, in the repository of ctx's Env, and reports whether
+// there was one. It takes only a name git check-ref-format accepts, so a
+// revision such as main~1 is not a branch.
+func (s *source) findBranch(ctx context.Context) bool {
+	g := git.In(ctx)
+	for _, ref := range []string{"refs/heads/" + s.given, "refs/remotes/" + s.given} {
+		if g.OK("check-ref-format", ref) && g.OK("rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}") {
+			s.branch = ref
+			return true
+		}
+	}
+	return false
+}
+
+// rangeOf resolves s, which is not a pull request, into its range, in the
+// repository of s's Env: BASE..TIP as given; for a branch, from its merge
+// base with the default branch (routes.DefaultRef); for uncommitted work,
+// HEAD..SYNTH (synthesize). The span's given is s's.
+func (s *source) rangeOf(ctx context.Context) (*span, error) {
+	ctx = env.With(ctx, s.env)
+	g := git.In(ctx)
+	given := s.given
+	switch {
+	case s.branch != "":
+		top, err := g.Toplevel()
+		if err != nil {
+			return nil, err
+		}
+		def := routes.DefaultRef(ctx, top)
+		if def == "" {
+			return nil, refusal.New("a branch is reviewed from its merge base with the default branch, and this "+
+				"repository has none of origin/HEAD, origin/main, origin/master, main and master; run `git remote "+
+				"set-head origin --auto`, or pass the range as BASE..TIP instead, such as `main..%s`", s.given)
+		}
+		base := routes.MergeBase(ctx, top, s.branch)
+		if base == "" {
+			return nil, refusal.New("%s shares no history with the default branch %s; pass the range to review "+
+				"instead, as `agent-review BASE..%s`", s.given, def, s.given)
+		}
+		if g.OK("merge-base", "--is-ancestor", s.branch, base) {
+			return nil, refusal.New("%s has no commits that the default branch %s lacks; pass the range to "+
+				"review instead, as `agent-review BASE..%s`", s.given, def, s.given)
+		}
+		given = base + ".." + s.branch
+	case s.uncommitted:
+		head, synth, err := synthesize(g, s.env)
+		if err != nil {
+			return nil, err
+		}
+		given = head + ".." + synth
+	}
+	r, err := resolve(ctx, "", given)
+	if err != nil {
+		return nil, err
+	}
+	r.given = s.given
+	return r, nil
+}
+
+// The author, committer, date and message of every synthetic commit, fixed
+// so that the same work gives the same commit, and with it the same review
+// record.
+var synthIdentity = []string{
+	"GIT_AUTHOR_NAME=agent-review", "GIT_AUTHOR_EMAIL=agent-review@localhost",
+	"GIT_COMMITTER_NAME=agent-review", "GIT_COMMITTER_EMAIL=agent-review@localhost",
+	"GIT_AUTHOR_DATE=2000-01-01T00:00:00+0000", "GIT_COMMITTER_DATE=2000-01-01T00:00:00+0000",
+}
+
+// synthesize commits the uncommitted work of g's worktree, its tracked
+// files and its untracked ones that .gitignore leaves in, but an untracked
+// redCheckFile at its top, as SYNTH, a child
+// of HEAD with synthIdentity, unsigned, and returns HEAD and SYNTH. It
+// writes objects into the repository, and no ref, so SYNTH lasts until gc
+// prunes it; it stages into a copy of the worktree's index, which it leaves
+// as it was. Where the work is HEAD's tree there is nothing to review, and
+// it refuses. Staging runs the repository's clean filters, so it first
+// refuses a repository whose own config names a program (CheckConfig):
+// SOURCE may name any repository, whatever the caller checked. The index
+// copy is under e's TMPDIR.
+func synthesize(g git.Where, e env.Env) (head, synth string, err error) {
+	top, err := g.Toplevel()
+	if err != nil {
+		return "", "", err
+	}
+	if err := g.CheckConfig(top); err != nil {
+		return "", "", err
+	}
+	if head, err = g.Run("-C", top, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"); err != nil {
+		return "", "", refusal.New("the worktree at %s has no commit to review its work from; commit the work, and "+
+			"review it as a range instead, such as `agent-review origin/main..HEAD`", top)
+	}
+	dir, err := os.MkdirTemp(cmp.Or(e.Get("TMPDIR"), "/tmp"), "agent-review-index-")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(dir)
+	index := []string{"GIT_INDEX_FILE=" + filepath.Join(dir, "index")}
+	own, err := g.Run("-C", top, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return "", "", err
+	}
+	// A copy of the worktree's index keeps its stat data, so add rehashes
+	// only the files that changed.
+	data, err := os.ReadFile(own)
+	switch {
+	case err == nil:
+		err = writeIndex(dir, data)
+	case errors.Is(err, os.ErrNotExist):
+		_, err = g.RunEnv(index, "-C", top, "read-tree", head)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if err := unmark(g, index, top); err != nil {
+		return "", "", err
+	}
+	add := []string{"-C", top, "add", "--all", "--", ":/"}
+	if tracked, err := g.RunEnv(index, "-C", top, "ls-files", "--", ":/"+redCheckFile); err != nil {
+		return "", "", err
+	} else if tracked == "" {
+		add = append(add, ":(top,exclude)"+redCheckFile)
+	}
+	if _, err := g.RunLong(index, add...); err != nil {
+		return "", "", err
+	}
+	tree, err := g.RunEnv(index, "-C", top, "write-tree")
+	if err != nil {
+		return "", "", err
+	}
+	if was, err := g.Run("-C", top, "rev-parse", head+"^{tree}"); err != nil {
+		return "", "", err
+	} else if was == tree {
+		return "", "", refusal.New("the worktree at %s has no uncommitted work; review its commits instead, by a "+
+			"range BASE..TIP or a branch, as `agent-review origin/main..HEAD`", top)
+	}
+	synth, err = g.RunEnv(synthIdentity, "-C", top, "commit-tree", "--no-gpg-sign", "-p", head, "-m",
+		"Uncommitted work", tree)
+	return head, synth, err
+}
+
+// unmark clears, in the index the GIT_INDEX_FILE in index names, the bits
+// that make git add pass over a file the worktree at top has changed:
+// assume-unchanged on every file, and skip-worktree on each file the
+// worktree holds. A skip-worktree file it lacks, as outside a sparse
+// checkout's cone, keeps its bit, so it is not staged as deleted.
+func unmark(g git.Where, index []string, top string) error {
+	listed, err := g.RunEnv(index, "-C", top, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	var assumed, skipped []string
+	for entry := range strings.SplitSeq(listed, "\x00") {
+		tag, path, ok := strings.Cut(entry, " ")
+		switch {
+		case !ok:
+		case strings.ToUpper(tag) == "S":
+			if _, err := os.Lstat(filepath.Join(top, path)); err == nil {
+				skipped = append(skipped, path)
+			}
+			if tag == "s" {
+				assumed = append(assumed, path)
+			}
+		case tag != strings.ToUpper(tag):
+			assumed = append(assumed, path)
+		}
+	}
+	for flag, paths := range map[string][]string{"--no-assume-unchanged": assumed, "--no-skip-worktree": skipped} {
+		if len(paths) == 0 {
+			continue
+		}
+		args := append([]string{"-C", top, "update-index", flag, "--"}, paths...)
+		if _, err := g.RunEnv(index, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeIndex writes data as the file index in dir, synthesize's own
+// temporary directory, through an os.Root of dir, so the write cannot leave
+// it.
+func writeIndex(dir string, data []byte) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.WriteFile("index", data, 0o600)
+}
+
+// resolveSource resolves s into the range it reviews. Any source but a
+// pull request is resolved as rangeOf says. A pull request is fetched when fetch is set,
 // and read as last fetched otherwise: in the operator's clone of its
 // repository the process runs in (homeClone), through a worktree of it
 // with nothing checked out, under Root, so that the clone's agent
@@ -120,7 +364,7 @@ func (s *source) fromOrigin(ctx context.Context) error {
 // the directory of ctx's Env.
 func resolveSource(ctx context.Context, s *source, fetch bool, log io.Writer) (*span, error) {
 	if s.number == 0 {
-		r, err := resolve(ctx, "", s.given)
+		r, err := s.rangeOf(ctx)
 		if err == nil {
 			r.slug, r.own = s.slug(), true
 		}

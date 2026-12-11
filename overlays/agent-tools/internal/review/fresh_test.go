@@ -285,8 +285,8 @@ type fixture struct {
 var identity = []string{"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e"}
 
 // newFixture is what setUpFake makes but the repository: an
-// empty directory for it, a plan, records and a cache of the test's own,
-// and a PATH whose only codex and claude are the fakes, if withCodex; the
+// empty directory for it, a plan, records, a cache and a TMPDIR of the
+// test's own, and a PATH whose only codex and claude are the fakes, if withCodex; the
 // fake claude replies to a security review with no findings.
 func newFixture(t *testing.T, withCodex bool) *fixture {
 	t.Helper()
@@ -295,7 +295,7 @@ func newFixture(t *testing.T, withCodex bool) *fixture {
 	f.env = env.Process().In(f.repo).Set(append([]string{
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"PR_LOOP_SESSION=", "CODEX_SANDBOX=", "CODEX_THREAD_ID=", "FAKE_CODEX=", "FAKE_CODEX_COPY=", "CLAUDECODE=1",
-		"XDG_STATE_HOME=" + t.TempDir(), "XDG_CACHE_HOME=" + t.TempDir(),
+		"XDG_STATE_HOME=" + t.TempDir(), "XDG_CACHE_HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(),
 	}, identity...)...)
 	f.writeConfig(t)
 	// The plans directory is in no repository, as git would find.

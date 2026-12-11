@@ -151,6 +151,8 @@ func TestRustSelectionRefusal(t *testing.T) {
 				gittest.Reply{Args: []string{"-C", repo, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: commit + "\n"},
 				gittest.Reply{Args: []string{"-C", repo, "log", "-1", "--format=%P%n%s", commit}, Stdout: parent + "\nChange source\n"},
 				gittest.Reply{Args: []string{"-C", repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", parent, commit}, Stdout: c.path + "\x00"},
+				// The overlap's test files, of which the commit deletes none.
+				gittest.Reply{Args: []string{"-C", repo, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=D", parent, commit}},
 				gittest.Reply{Args: []string{"-C", repo, "ls-tree", "--format=%(objectmode)", parent}, Stdout: line(c.modes[0])},
 				gittest.Reply{Args: []string{"-C", repo, "ls-tree", "--format=%(objectmode)", commit}, Stdout: line(c.modes[1])},
 				gittest.Reply{Args: []string{"-C", repo, "cat-file", "blob", parent + ":" + c.path}, Stdout: rustBug},

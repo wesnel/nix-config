@@ -101,8 +101,9 @@ without a loop mode.
     something moves through: a diagram from the review's diagram pass (the
     `review-change` skill's Diagrams), which review-guide shows the
     operator. Take a diagram `agent-review show BASE..TIP` gives the
-    verdict `holds` or `corrected`, and paste its `mermaid` into a
-    `mermaid` code block, which GitHub renders.
+    verdict `holds` or `corrected`, BASE..TIP being the `range` the
+    review printed, also where it was given a BRANCH, and paste its
+    `mermaid` into a `mermaid` code block, which GitHub renders.
   - what a command-line program prints or how it behaves: a recording made
     with VHS (https://github.com/charmbracelet/vhs) from a `.tape` file.
   - a changed screen or page: a screenshot.

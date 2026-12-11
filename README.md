@@ -339,9 +339,13 @@ agent-review show wesnel/emacs-config#2                # the review record, as J
 agent-review settle origin/main..HEAD F3 rebut --reason-file why.md
 ```
 
-For a Codex caller the general reviewer is Claude's `adversarial-reviewer`,
-or Codex where Claude cannot run; for any other it is Codex. Both use the
-same review contract. Codex runs
+The general reviewer is of the family other than the change's author's,
+whichever harness calls: the author is the harness of the newest plan
+or part naming a branch the change is on, and the change's repository
+where it names any (its HARNESS, else its first SESSIONS entry, else its
+parent plan's), else the calling harness. For a Codex author it is Claude's
+`adversarial-reviewer`, or Codex where Claude cannot run; for a Claude
+author it is Codex. Both use the same review contract. Codex runs
 as `codex exec --json --ignore-user-config --ephemeral` in a throwaway worktree of
 the range's tip, with a `CODEX_HOME` of its own beside it that holds only links
 to your login (`auth.json` and its lock) and goes with it. None of your Codex
@@ -424,7 +428,8 @@ its structure check, which only a hand edit makes. `--print-prompt` prints a
 reviewer's prompt instead of running it. See `agent-review -h`.
 
 `agent-review ask --question FILE PATH...` selects the other family the
-same way, for a second opinion from copies of the named files alone.
+same way, by the author of the branch checked out where it runs, for a
+second opinion from copies of the named files alone.
 Add `--print-prompt` to export its contract and snapshots for a fresh
 read-only sub-agent without calling a provider.
 
@@ -471,7 +476,8 @@ and runs red-check on it there.
 Checks that the tests a commit adds or changes test it, rather than taking
 an agent's word that they failed first. A repository's tests are a list of
 suites, each a test command, an optional build command and the globs of its
-test files. A commit runs each suite whose test files it changes: in a
+test files. A commit runs each suite whose test files it changes, but for
+one whose commands hold `{packages}` when it deletes them all: in a
 throwaway worktree under `.git/red-check/`, removed afterwards, the suite's
 test command runs at the commit's parent plus only that suite's test files,
 where it must fail, then at the commit, where it must pass:
@@ -509,11 +515,27 @@ object in `.git/info/agents.json` under the clone's common git directory
 tracked, with the keys `setup`, `suites`, `checks`, `routes` and
 `threatNotes` that `internal/repos` describes. Each suite has a `name` of its own, a `test`
 command, and `testFiles` or `inlineTestFiles` globs, or both, and may have
-a `build` command; the settings are refused at load otherwise. Each named
+a `build` command; the settings are refused at load otherwise. `{packages}`
+in a suite's `test` or `build` command, or in `--test` or `--build`, stands
+for the directories of the suite's test files the commit changes and does
+not delete, each once, as `./DIR` from the top of the checkout or `.` for
+the top, quoted for `sh`: `go test {packages}` leaves tests elsewhere that
+fail either way out of the verdict. Being quoted already, `{packages}`
+stands outside any quotes in the command. A file under a `testdata` directory
+stands for the directory above the outermost `testdata`, the Go package
+that reads it. The paths are from the top of the checkout, so a suite
+whose commands first change directory, as the `agent-tools` suite below
+does, cannot use `{packages}`. A commit that deletes every test file of a
+suite whose commands hold `{packages}` gets no verdict from that suite.
+Each named
 check has a unique nonblank `name` and a nonblank `command`. Suite flags
 leave configured named checks in place and still validate the settings;
-invalid settings, including legacy single-suite keys, must be corrected by
-the operator before running with flags. A flake check is a suite whose test
+invalid settings must be corrected by the operator before running with
+flags. Settings that hold `test`, `build`, `testFiles` or `rustTestFiles`
+at their top level, in place of `suites`, make the one suite the flags
+would, named `flags`, with `rustTestFiles` as its `inlineTestFiles`;
+`git red-check` and `agent-review` run with it, and `git red-check` prints
+the `suites` key to put in their place. A flake check is a suite whose test
 command builds the check and whose test files are the check's own test program. For
 example, settings in the ngrok Mac's clone of this repository, where the
 `aarch64-darwin` checks build, could name the Go tests and the

@@ -37,8 +37,16 @@ found in its review record, $XDG_STATE_HOME/agent-tools/reviews/ranges/
 BASE..HEAD.org by the range's full commit IDs, which agent-review show
 prints and settle changes; a record kept under reviews/OWNER/NAME/ is read
 there, and a change to it is written under ranges/, which then wins.
-SOURCE is a range BASE..TIP of this repository, whatever its remotes, or a
-pull request: OWNER/NAME#N, or N for origin's on GitHub. A pull
+SOURCE is, of this repository whatever its remotes, a range BASE..TIP; a
+BRANCH, local or remote-tracking, reviewed from its merge base with
+origin/HEAD (else origin/main, origin/master, main or master); or a
+worktree's directory, as . or a path beginning /, ./ or ../, for its
+uncommitted work, tracked and untracked files but those .gitignore
+leaves out and an untracked red-check.json at its top, as
+HEAD..SYNTH: SYNTH is a commit of that work on HEAD, with a fixed author
+and date, so the same work gives the same range and record, and no ref
+names it. Or SOURCE is a pull request: OWNER/NAME#N, or N for origin's on
+GitHub, which a branch of that name does not shadow. A pull
 request is fetched, pinned to the head GitHub reports, with neither the
 user's nor the system's git configuration, no hook, no LFS filter and no
 submodule. Run from a clone of OWNER/NAME whose config names no program,
@@ -118,9 +126,16 @@ TYPEs (--reviewer, repeated):
             alone; show generates its Mermaid. A run that keeps a diagram
             replaces the record's, one with an earlier one's title keeping
             its ID.
-With no --reviewer, the general review is claude for a Codex caller
-(CODEX_SANDBOX or CODEX_THREAD_ID set), or codex where claude cannot run,
-and codex for any other caller. Only that general review runs. The route
+With no --reviewer, the general review is by the family other than the
+change's author's: claude where the newest of this host's plans naming a
+branch the change is on (a pull request's head branch, a bare branch,
+the branch checked out where work is uncommitted, else the local
+branches at TIP) has HARNESS codex,
+or else a first SESSIONS entry codex:ID; codex where it has claude. With
+no such plan, it is claude for a Codex caller (CODEX_SANDBOX or
+CODEX_THREAD_ID set) and codex for any other. Where claude is chosen so
+and cannot run, codex reviews in its place. Only that general review
+runs. The route
 scan and reviewer report candidates with reasons and commands; assess the
 concrete risk before selecting a focused review with --reviewer.
 
@@ -212,7 +227,7 @@ earlier findings include those of its newest review at another head.
   --reviewer TYPE   a type to run, as above; repeat for more
   --plan PLAN       the plan, as agent-plan takes it, whose Goal is the goal
                     statement: the goal, and what is not this change's job.
-                    Required for a range; for a pull request it adds the
+                    Required for all but a pull request, for which it adds the
                     operator's goal to the one delegate writes
   --part P          read the Goal of PLAN's part P, as P1, instead
   --items FILE      the items the change answers, and how each was settled
@@ -359,7 +374,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return report(nil, err, 0)
 	}
 	if s.number == 0 {
-		if err := git.In(ctx).CheckConfig(""); err != nil {
+		if err := git.In(env.With(ctx, s.env)).CheckConfig(""); err != nil {
 			return report(nil, err, 0)
 		}
 	}
@@ -416,7 +431,7 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 	goal := opts.inputFlags()
 
 	if opts.printPrompt {
-		t := generalReviewer(r.env)
+		t := authorReviewer(ctx, s, r, stderr)
 		if len(opts.reviewers) == 1 {
 			t = opts.reviewers[0]
 		}
@@ -427,12 +442,13 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 		return 0
 	}
 
-	// Without --reviewer, prefer one general review by the other family.
+	// Without --reviewer, prefer one general review by the family other
+	// than the author's.
 	explicit := len(opts.reviewers) > 0
 	scanned := routeChange(ctx, r, nil, stderr)
 	chosen := slices.Clone([]string(opts.reviewers))
 	if !explicit {
-		chosen = []string{generalReviewer(r.env)}
+		chosen = []string{authorReviewer(ctx, s, r, stderr)}
 	}
 	chosen = slices.Compact(chosen)
 
@@ -539,7 +555,7 @@ func runChosen(ctx context.Context, s *source, base inputs, tests *adequacy, opt
 	var runs []*typeRun
 	for i, t := range chosen {
 		run := runType(ctx, s, r, base, t, tests, opts.model, opts.timeout, stderr)
-		// Where Claude cannot review a Codex caller's change, Codex does.
+		// Where the default Claude review cannot run, Codex reviews.
 		if i == 0 && !explicit && t == "claude" && run.out == nil && run.failures == nil && !run.refused {
 			fmt.Fprintf(stderr, "%s: the claude review could not run here: %s; codex reviews in its place\n", name, run.why)
 			t = "codex"
@@ -571,7 +587,11 @@ func reportUnavailable(s *source, t, goal string, run *typeRun, stderr io.Writer
 		return
 	}
 	reader := "a sub-agent that only reads"
-	if agent := reviewerTypes[t].agent; agent != "" {
+	if agent := reviewerTypes[t].agent; generalReviewer(s.env) == "claude" {
+		// A Codex agent runs in its parent's sandbox whatever its role
+		// sets, so no Codex role holds a reviewer to reading.
+		reader = "a default `spawn_agent` whose task says it only reads,"
+	} else if agent != "" {
 		reader = "a new `" + agent + "` sub-agent"
 	}
 	fmt.Fprintf(stderr, "%s: the %s review could not run here: %s. Instead start %s on what `agent-review --print-prompt "+

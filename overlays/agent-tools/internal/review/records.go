@@ -205,15 +205,14 @@ func newestForPR(s *source, except string) (*record.Range, string, error) {
 }
 
 // recordOf is the path of the range record a SOURCE names, for show and
-// settle: a range's in the current repository, the one containing the
-// directory of ctx's Env, or a pull request's newest. It is "" for a pull
-// request reviewed nowhere yet.
+// settle: that of the range rangeOf resolves s into, or a pull request's
+// newest. It is "" for a pull request reviewed nowhere yet.
 func recordOf(ctx context.Context, s *source) (string, error) {
 	if s.number != 0 {
 		_, path, err := newestForPR(s, "")
 		return path, err
 	}
-	r, err := resolve(ctx, "", s.given)
+	r, err := s.rangeOf(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -224,8 +223,8 @@ func recordOf(ctx context.Context, s *source) (string, error) {
 const ShowUsage = `usage: agent-review show SOURCE
 
 Prints the review of SOURCE as one JSON document, computed from its
-review records: for a range, BASE..TIP resolved in this repository, its
-record; for a pull request, OWNER/NAME#N or N, its newest range record
+review records: for a range, a branch or uncommitted work, resolved in
+this repository as agent-review -h says, its record; for a pull request, OWNER/NAME#N or N, its newest range record
 and its threads and drafts. "range" holds the record's properties, its
 walkthrough, findings and rounds, and its counts; "pr" the threads, each
 comment and draft, and their counts. Each diagram is an object with a

@@ -142,14 +142,22 @@ for each; report a review still unavailable. At the limit, hand back open
 findings and missing coverage; more rounds require the operator's decision.
 
 The first round covers the whole change, `BASE..TIP`, with BASE where it
-starts, such as `origin/main` or the parent branch in a stack.
+starts, such as `origin/main` or the parent branch in a stack. In place of
+`BASE..TIP`, agent-review takes a bare BRANCH, reviewed from its merge base
+with the default branch, or a worktree's directory for its
+uncommitted work, reviewed as a commit of it on that worktree's HEAD:
+`.` for this one, and `..`, an absolute path or one starting `./` or
+`../` for another, such as a builder's. Either resolves to a range, which
+agent-review prints as `range`: name that range, not BRANCH or the
+directory, in `settle`, `show` and every later command, since they name
+other commits once a fix lands.
 
 1. Write the items the change answers (threads, CI checks), with how each
    was settled, to a file, if any. The goal statement is the plan's Goal,
    or the part's.
 2. The general review runs through `agent-review`, which selects an
-   independent reviewer from the other family where available and falls
-   back as Harness choice says. Where the clone's settings have test
+   independent reviewer from the family other than the author's where
+   available and falls back as Harness choice says. Where the clone's settings have test
    suites or named checks, run
    `git -C WORKTREE red-check BASE..TIP > FILE`, FILE being
    `WORKTREE/red-check.json`, or `red-check.json` in the directory
@@ -221,9 +229,9 @@ cost more, and whether each budget's command runs the changed path; it
 measures nothing, so its findings say what a run would show. Each runs
 headless as its route's own agent type, `ROUTE-reviewer`
 (`security-reviewer`, `compat-reviewer`, `upgrade-reviewer`,
-`perf-reviewer`); where agent-review cannot run it (exit 4),
-`agent-review --print-prompt --reviewer ROUTE` with the same files prints
-the prompt for a new sub-agent of that type, which stderr names. Settle
+`perf-reviewer`); where agent-review cannot run it (exit 4), run the
+prompt `agent-review --print-prompt --reviewer ROUTE` prints with the
+same files as Harness choice says for `notRun`. Settle
 each finding as Triage says. Verify fixes under the same selection and
 allowance as Fresh review loop.
 
@@ -271,17 +279,19 @@ in pr-review.
 
 ## Harness choice
 
-- The general review, through `agent-review`: prefer a model family other
-  than the author's. For a Claude author it is Codex, whose commands can read
+- The general review, through `agent-review`: the same command from either
+  harness, whoever wrote the change. agent-review picks the family other
+  than the author's, taking the author from the plan naming the change's
+  branch (its HARNESS, else its first SESSIONS entry), else from the calling
+  harness; `agent-review -h` gives the rule. For a Claude author it is Codex, whose commands can read
   only the worktree under review, the git objects behind it and the system
   files they need, with none of the operator's Codex configuration, no
   network and no writes, so a change cannot steer it into reading
-  credentials. For a Codex author (`CODEX_SANDBOX` or `CODEX_THREAD_ID`
-  set) it is Claude Code's `adversarial-reviewer`, given the same contract
-  and confined as the focused reviews are, and Codex, run fresh, where
-  Claude cannot run; disclose that same-family fallback in the hand-back.
-  `agent-review ask` picks the other family the same
-  way.
+  credentials. For a Codex author it is Claude Code's
+  `adversarial-reviewer`, given the same contract and confined as the
+  focused reviews are, and Codex, run fresh, where Claude cannot run;
+  disclose that same-family fallback in the hand-back. `agent-review ask`
+  picks the other family by the checked-out branch's author the same way.
 - The focused reviews and the walkthrough, through `agent-review`: Claude
   Code's reviewer agents, run headless with no settings, MCP server or
   CLAUDE.md of anyone's, in a sandbox of their own.
@@ -295,9 +305,11 @@ in pr-review.
   `agent-review availability --clear claude` (or `codex`).
 - Each review in `notRun` (exit 4): run `agent-review --print-prompt
   --reviewer TYPE` with the same plan, range and files, including
-  `--red-check FILE` for configured checks, and give what it
-  prints to a new read-only sub-agent of the agent type stderr names, with
-  none of your own reasoning; for `agent-review ask`, add `--print-prompt`
+  `--red-check FILE` for configured checks, and give what it prints, with
+  none of your own reasoning, to the sub-agent stderr names: in Claude
+  Code a new one of the reviewer agent type it names; in Codex, whose
+  roles cannot hold a reviewer to reading, a default `spawn_agent` whose
+  task says it only reads. For `agent-review ask`, add `--print-prompt`
   to the same command. A diagram's prompt holds a drawing task and a
   critique task, each for a sub-agent of its own. Name each such review,
   and the harness it ran in, in the hand-back.

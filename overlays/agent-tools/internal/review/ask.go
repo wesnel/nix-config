@@ -26,10 +26,11 @@ import (
 // AskUsage is `agent-review ask -h`.
 const AskUsage = `usage: agent-review ask [--reviewer TYPE] [--print-prompt] --question FILE [--model M] [--timeout S] PATH...
 
-Asks the other model family (Claude for a Codex caller, Codex otherwise)
-for a second opinion on a design
-question: the question in FILE, judged from the files PATH names in this
-repository and nothing else. FILE, where its symlinks lead, is in this
+Asks another model for a second opinion on a design question: the
+question in FILE, judged from the files PATH names in this repository and
+nothing else. Without --reviewer it is the family other than the author's
+of the branch checked out here, as a review's general reviewer is chosen
+(agent-review -h). FILE, where its symlinks lead, is in this
 repository or under $TMPDIR or /tmp, and is no credential the guard
 lists; the reviewer is sent it with only known secret shapes taken out,
 as it is sent the files. It runs as a review of that TYPE does (git
@@ -76,7 +77,7 @@ type Answer struct {
 func ask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	e := env.From(ctx)
 	flags := flag.NewFlagSet(name+" ask", flag.ContinueOnError)
-	reviewer := flags.String("reviewer", generalReviewer(e), "")
+	reviewer := flags.String("reviewer", "", "")
 	question := flags.String("question", "", "")
 	model := flags.String("model", "", "")
 	timeout := flags.Int("timeout", 900, "")
@@ -94,6 +95,9 @@ func ask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	report := func(result any, err error, code int) int {
 		return cli.Report(name, result, err, code, stdout, stderr)
+	}
+	if *reviewer == "" {
+		*reviewer = reviewerFor(ctx, originRepo(ctx), checkedOut(git.In(ctx)), stderr)
 	}
 	ty, ok := reviewerTypes[*reviewer]
 	if !ok {

@@ -63,6 +63,20 @@ func TestFocusAgentNamed(t *testing.T) {
 			}
 		})
 	}
+
+	// Codex has no agent type a reviewer is held to reading by, so a
+	// Codex caller is told to start a default one told to only read.
+	t.Run("codex caller", func(t *testing.T) {
+		t.Parallel()
+		f := setUpFake(t, true)
+		f.config(t, map[string]any{})
+		f.setenv("CODEX_THREAD_ID", "thread")
+		code, _, stderr := f.runDelegate(t, "--reviewer", "security", "--plan", f.plan, f.base+"..HEAD")
+		if code != 4 || !strings.Contains(stderr, "start a default `spawn_agent` whose task says it only reads, on what "+
+			"`agent-review --print-prompt --reviewer security") || strings.Contains(stderr, "security-reviewer") {
+			t.Errorf("exit %d\n%s", code, stderr)
+		}
+	})
 }
 
 // The perf reply names every category of its checklist as checked, which

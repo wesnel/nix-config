@@ -1648,7 +1648,9 @@
               assert actual == expected, f"{key}: expected {expected!r}, got {actual!r}"
           roles = [tomllib.loads(pathlib.Path(p).read_text()) for p in json.loads(os.environ["roleFiles"])]
           assert any(role["name"] == "builder" for role in roles), "builder role missing"
-          assert any(role["name"] == "adversarial-reviewer" for role in roles), "reviewer role missing"
+          # A Codex role cannot hold its agent to reading, so no reviewer is one.
+          reviewers = [role["name"] for role in roles if role["name"].endswith("reviewer") or role["name"] in ("review-guide", "diagrammer")]
+          assert not reviewers, f"reviewer roles generated for Codex: {reviewers}"
           for role in roles:
               assert "model" not in role, f"{role['name']}: model pin defeats task routing"
               assert role["model_reasoning_effort"] == "high", f"{role['name']}: effort changed"

@@ -109,12 +109,14 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 		case "config --list --show-scope -z":
 			return out("local\x00core.bare\nfalse\x00local\x00remote.origin.url\nhttps://github.com/o/r.git\x00" +
 				"local\x00remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\x00")
-		case "branch --show-current":
+		case "branch --show-current", "symbolic-ref --quiet --short HEAD",
+			"for-each-ref --points-at " + f.tip + " --format=%(refname:short) refs/heads":
 			return out("main\n")
 		case "rev-parse --verify -q refs/heads/main^{commit}", "merge-base refs/heads/main " + f.tip:
 			return out(f.tip + "\n")
 		case "rev-parse --verify -q refs/remotes/origin/HEAD^{commit}", "rev-parse --verify -q refs/remotes/origin/main^{commit}",
-			"rev-parse --verify -q refs/remotes/origin/master^{commit}", "rev-parse --verify -q refs/heads/master^{commit}":
+			"rev-parse --verify -q refs/remotes/origin/master^{commit}", "rev-parse --verify -q refs/heads/master^{commit}",
+			"symbolic-ref --quiet refs/heads/main":
 			return nil, "", 1
 		case "for-each-ref --format=%(refname) refs/heads":
 			return out("refs/heads/main\n")

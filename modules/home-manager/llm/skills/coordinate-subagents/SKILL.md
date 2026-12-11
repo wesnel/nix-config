@@ -131,14 +131,18 @@ configuration can still make a read run a program, and a script or a
 program the guard does not know still writes, so a reviewer's task never
 asks for either.
 
-In Codex, each type above but `Explore` is a role in `~/.codex/agents`,
-built from the same definition. Start each with `spawn_agent`, its
-`agent_type` set to the role, since Codex picks a role only when told, and
-`fork_turns: "none"`, so the task is all it is given; the rules file then
-names the working agreements to read (`~/.codex/AGENTS.md`). Codex's own
-`explorer` role takes `Explore`'s lookups. A Codex role carries its prompt
-and effort but not a reviewer's tools or guard hook: there only its prompt
-keeps a reviewer to reading.
+In Codex, `builder` is a role in `~/.codex/agents`, built from the same
+definition. Start it with `spawn_agent`, its `agent_type` set to the role,
+since Codex picks a role only when told, and `fork_turns: "none"`, so the
+task is all it is given; the rules file then names the working agreements
+to read (`~/.codex/AGENTS.md`). Codex's own `explorer` role takes
+`Explore`'s lookups. A Codex agent runs in its parent's sandbox whatever
+its role sets, so no Codex role holds a reviewer to reading: run each
+review through `agent-review`, whose headless Claude starts the reviewer
+types above with their tools and guard (`--reviewer claude`, `security`,
+`compat`, `upgrade`, `perf`, `guide`, `diagram`). For the design reviews,
+which `agent-review` does not run, start a default `spawn_agent` whose
+task says it only reads.
 
 ## The rules file
 
