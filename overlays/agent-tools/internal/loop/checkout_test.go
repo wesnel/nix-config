@@ -169,7 +169,7 @@ func (c *checkout) has(ids ...string) {
 func (c *checkout) reply(replies ...gittest.Reply) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.replies = append(slices.Clone(replies), c.replies...)
+	c.replies = gittest.Over(replies, c.replies)
 }
 
 // answer is what git says in c: its -c options dropped, and in the
