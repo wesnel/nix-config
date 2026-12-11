@@ -3,13 +3,10 @@ package routes
 import (
 	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -17,61 +14,6 @@ import (
 func TestMain(m *testing.M) {
 	gitenv.Isolate()
 	os.Exit(m.Run())
-}
-
-func gitIn(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=T", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"},
-		args...)...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// write commits files, each "path=content", or "path=" to remove it.
-func write(t *testing.T, repo, message string, files ...string) string {
-	t.Helper()
-	for _, f := range files {
-		path, content, _ := strings.Cut(f, "=")
-		full := filepath.Join(repo, path)
-		if content == "" {
-			gitIn(t, repo, "rm", "-q", path)
-			continue
-		}
-		os.MkdirAll(filepath.Dir(full), 0o755)
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		gitIn(t, repo, "add", path)
-	}
-	gitIn(t, repo, "commit", "-q", "-m", message)
-	return gitIn(t, repo, "rev-parse", "HEAD")
-}
-
-// scanRepo is a repository whose origin/main holds a server listening on
-// a port, and a branch above it whose commits are named by their subjects.
-func scanRepo(t *testing.T) (string, map[string]string) {
-	t.Helper()
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	write(t, repo, "Add the server", "server.go=package main\n\nfunc serve() { net.Listen(\"tcp\", \":80\") }\n",
-		"README.md=hi\n")
-	gitIn(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-	gitIn(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-	gitIn(t, repo, "checkout", "-q", "-b", "work")
-	c := map[string]string{}
-	c["notes"] = write(t, repo, "Write notes", "README.md=hello\n")
-	c["exec"] = write(t, repo, "Run a helper", "run.go=package main\n\nimport \"os/exec\"\n\nvar _ = exec.Command\n")
-	c["deps"] = write(t, repo, "Add a dependency", "go.mod=module x\n\nrequire y v1\n")
-	c["unlisten"] = write(t, repo, "Stop listening", "server.go=package main\n\nfunc serve() {}\n")
-	c["agents"] = write(t, repo, "Allow a tool", ".claude/settings.json={}\n")
-	c["docs"] = write(t, repo, "Document secrets", "docs/secret/x.md=x\n")
-	c["comment"] = write(t, repo, "Mention exec in prose", "notes.txt=os/exec is not code here\n")
-	c["flag"] = write(t, repo, "Take a flag", "main.go=package main\n\nvar v = flag.Bool(\"v\", false, \"\")\n")
-	return repo, c
 }
 
 func routed(t *testing.T, got []Route) map[string][]string {
@@ -85,22 +27,25 @@ func routed(t *testing.T, got []Route) map[string][]string {
 
 // The scan routes each commit by its changed paths and its added and
 // removed lines, from where the change starts, and operator rules only add.
+// The repository's origin/main holds a server listening on a port, and its
+// branch work holds a commit above it for each case.
 func TestScan(t *testing.T) {
 	t.Parallel()
-	repo, c := scanRepo(t)
-	ctx := git.At(t.Context(), repo)
-	base := MergeBase(ctx, repo, "work")
-	if base != gitIn(t, repo, "rev-parse", "origin/main") {
+	ctx, c := scanned(t)
+	base := MergeBase(ctx, "/repo", "work")
+	if base != c["Add the server"] {
 		t.Fatalf("merge base %s", base)
 	}
-	got, err := Scan(ctx, repo, base, "work", Builtin)
+	got, err := Scan(ctx, "/repo", base, "work", Builtin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{c["exec"], c["deps"], c["unlisten"], c["agents"]}
+	want := []string{c["Run a helper"], c["Add a dependency"], c["Stop listening"], c["Allow a tool"]}
 	if r := routed(t, got); strings.Join(r["security"], " ") != strings.Join(want, " ") ||
-		strings.Join(r["compat"], " ") != c["flag"] || strings.Join(r["upgrade"], " ") != c["deps"] || len(r) != 3 {
-		t.Errorf("routes %+v, want security for %v, compat for %s and upgrade for %s", got, want, c["flag"], c["deps"])
+		strings.Join(r["compat"], " ") != c["Take a flag"] || strings.Join(r["upgrade"], " ") != c["Add a dependency"] ||
+		len(r) != 3 {
+		t.Errorf("routes %+v, want security for %v, compat for %s and upgrade for %s",
+			got, want, c["Take a flag"], c["Add a dependency"])
 	}
 	for _, r := range got {
 		if len(r.Why) == 0 {
@@ -109,11 +54,11 @@ func TestScan(t *testing.T) {
 	}
 
 	extra := append(Builtin, Rule{Route: "security", Paths: []string{"docs/secret/**"}, Why: "secrets docs"})
-	got, err = Scan(ctx, repo, base, "work", extra)
+	got, err = Scan(ctx, "/repo", base, "work", extra)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = []string{c["exec"], c["deps"], c["unlisten"], c["agents"], c["docs"]}
+	want = append(want, c["Document secrets"])
 	if r := routed(t, got); strings.Join(r["security"], " ") != strings.Join(want, " ") {
 		t.Errorf("with an operator rule: %+v, want %v", got, want)
 	}
@@ -123,20 +68,15 @@ func TestScan(t *testing.T) {
 // control character in it, is matched by its lines as any other is.
 func TestScanQuotedPaths(t *testing.T) {
 	t.Parallel()
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	base := write(t, repo, "Start", "README.md=hi\n")
+	ctx, c := scanned(t)
 	var want []string
 	for _, name := range []string{"a b/run.go", "q\"uote.go", "tab\there.go", "ünï.go"} {
-		want = append(want, write(t, repo, "Run from "+name, name+"=package main\n\nvar _ = exec.Command\n"))
+		want = append(want, c["Run from "+name])
 	}
-	// A change of type has two sections in the patch, for one path.
-	os.Remove(filepath.Join(repo, "ünï.go"))
-	os.Symlink("README.md", filepath.Join(repo, "ünï.go"))
-	gitIn(t, repo, "add", "ünï.go")
-	gitIn(t, repo, "commit", "-q", "-m", "Link it")
-	want = append(want, gitIn(t, repo, "rev-parse", "HEAD"))
-	got, err := Scan(git.At(t.Context(), repo), repo, base, "HEAD", Builtin)
+	// "Link it" makes ünï.go a symlink: a change of type has two sections
+	// in the patch, for one path.
+	want = append(want, c["Link it"])
+	got, err := Scan(ctx, "/repo", c["Start"], "HEAD", Builtin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,26 +265,20 @@ func TestUpgradeRules(t *testing.T) {
 
 // A Nix change is routed to upgrade as its scanner reads the file whole:
 // a line naming what may pin in code is, prose in a string is not.
+// Each case's commit "tip" changes x.nix from commit "base": a url, a
+// getFlake reference, prose in an indented string, a stateVersion.
 func TestScanNixFiles(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		old, next string
-		want      bool
-	}{
-		{"{\n  u = \"https://e.example/a\";\n}\n", "{\n  url = \"https://e.example/b\";\n}\n", true},
-		{"{\n  f = builtins.getFlake \"github:o/r/aaaa\";\n}\n", "{\n  f = builtins.getFlake \"github:o/r/bbbb\";\n}\n", true},
-		{"{\n  d = ''\n    Hosts it may reach.\n  '';\n}\n", "{\n  d = ''\n    Hosts it may reach, by a version's URL.\n  '';\n}\n", false},
-		{"{\n  home.stateVersion = \"24.05\";\n}\n", "{\n  home.stateVersion = \"24.11\";\n}\n", false},
-	} {
-		repo, _ := filepath.EvalSymlinks(t.TempDir())
-		gitIn(t, repo, "init", "-q", "-b", "main")
-		base := write(t, repo, "base", "x.nix="+tc.old)
-		tip := write(t, repo, "tip", "x.nix="+tc.next)
-		rs, err := Scan(git.At(t.Context(), repo), repo, base, tip, Builtin)
-		got := slices.ContainsFunc(rs, func(r Route) bool { return r.Route == "upgrade" })
-		if err != nil || got != tc.want {
-			t.Errorf("%q: routes %+v (%v), want upgrade %v", tc.next, rs, err, tc.want)
-		}
+	for name, want := range map[string]bool{"url": true, "getFlake": true, "prose": false, "stateVersion": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, c := scanned(t)
+			rs, err := Scan(ctx, "/repo", c["base"], c["tip"], Builtin)
+			got := slices.ContainsFunc(rs, func(r Route) bool { return r.Route == "upgrade" })
+			if err != nil || got != want {
+				t.Errorf("routes %+v (%v), want upgrade %v", rs, err, want)
+			}
+		})
 	}
 }
 
@@ -353,43 +287,23 @@ func TestScanNixFiles(t *testing.T) {
 // flake has a nixConfig, which may change the caches and keys Nix trusts;
 // not where it only sets options in the flake's outputs. CI refuses a
 // flake.lock that flake.nix has outgrown, so an input moves only with it.
+// Each case's commit "tip" changes flake.nix or flake.lock from "base".
 func TestScanFlake(t *testing.T) {
-	flake := func(config, input, outputs string) string {
-		return "{\n" + config + "  inputs.nixpkgs.url = \"" + input + "\";\n" +
-			"  outputs = { nixpkgs, ... }: {\n    homeModules.x = {\n" + outputs + "    };\n  };\n}\n"
-	}
-	lock := func(rev string) string {
-		return `{"nodes": {"nixpkgs": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "` +
-			strings.Repeat(rev, 40) + `"}}, "root": {"inputs": {"nixpkgs": "nixpkgs"}}}, "root": "root", "version": 7}` + "\n"
-	}
-	nixpkgs, option := "github:NixOS/nixpkgs/nixos-25.05", "      programs.foo.enable = true;\n"
-	config := "  nixConfig = {\n    extra-trusted-public-keys = [\n      \"a.example:AAAA=\"\n    ];\n  };\n"
-	base := []string{"flake.nix=" + flake("", nixpkgs, option), "flake.lock=" + lock("a")}
-	for name, tc := range map[string]struct {
-		base, tip []string
-		want      bool
-	}{
-		"an option, no pin moved": {base,
-			[]string{"flake.nix=" + flake("", nixpkgs, option+"      programs.org-roam.enable = true;\n")}, false},
-		"a pin bumped": {base, []string{"flake.lock=" + lock("b")}, true},
-		"a key trusted in nixConfig": {
-			[]string{"flake.nix=" + flake(config, nixpkgs, option), "flake.lock=" + lock("a")},
-			[]string{"flake.nix=" + flake(strings.Replace(config, "AAAA=\"\n", "AAAA=\"\n      \"b.example:BBBB=\"\n", 1), nixpkgs, option)},
-			true},
-		"an input moved, flake.lock stale": {base, []string{"flake.nix=" + flake("", "github:evil/nixpkgs/main", option)}, true},
-		"an input moved behind a comment of the old one": {base, []string{"flake.nix=" +
-			flake("", "github:evil/nixpkgs/main", option+"      # inputs.nixpkgs.url = \""+nixpkgs+"\";\n")}, true},
+	t.Parallel()
+	for name, want := range map[string]bool{
+		"an option, no pin moved":                        false,
+		"a pin bumped":                                   true,
+		"a key trusted in nixConfig":                     true,
+		"an input moved, flake.lock stale":               true,
+		"an input moved behind a comment of the old one": true,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			repo, _ := filepath.EvalSymlinks(t.TempDir())
-			gitIn(t, repo, "init", "-q", "-b", "main")
-			from := write(t, repo, "base", tc.base...)
-			to := write(t, repo, "tip", tc.tip...)
-			rs, err := Scan(git.At(t.Context(), repo), repo, from, to, Builtin)
+			ctx, c := scanned(t)
+			rs, err := Scan(ctx, "/repo", c["base"], c["tip"], Builtin)
 			got := slices.ContainsFunc(rs, func(r Route) bool { return r.Route == "upgrade" })
-			if err != nil || got != tc.want {
-				t.Errorf("routes %+v (%v), want upgrade %v", rs, err, tc.want)
+			if err != nil || got != want {
+				t.Errorf("routes %+v (%v), want upgrade %v", rs, err, want)
 			}
 		})
 	}
@@ -399,16 +313,12 @@ func TestScanFlake(t *testing.T) {
 // renames or removes a field's tag is.
 func TestScanJSONTags(t *testing.T) {
 	t.Parallel()
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	base := write(t, repo, "Start", "x.go=package x\n\ntype T struct {\n\tA int `json:\"a\"`\n}\n")
-	write(t, repo, "Add a field", "x.go=package x\n\ntype T struct {\n\tA int `json:\"a\"`\n\tB int `json:\"b\"`\n}\n")
-	renamed := write(t, repo, "Rename a field", "x.go=package x\n\ntype T struct {\n\tA int `json:\"a\"`\n\tB int `json:\"bee\"`\n}\n")
-	removed := write(t, repo, "Drop a field", "x.go=package x\n\ntype T struct {\n\tA int `json:\"a\"`\n}\n")
-	got, err := Scan(git.At(t.Context(), repo), repo, base, "HEAD", Builtin)
+	ctx, c := scanned(t)
+	got, err := Scan(ctx, "/repo", c["Start"], "HEAD", Builtin)
 	if err != nil {
 		t.Fatal(err)
 	}
+	renamed, removed := c["Rename a field"], c["Drop a field"]
 	if r := routed(t, got); strings.Join(r["compat"], " ") != renamed+" "+removed || len(r) != 1 {
 		t.Errorf("routes %+v, want compat for %s %s", got, renamed, removed)
 	}
@@ -438,15 +348,13 @@ func TestMatch(t *testing.T) {
 }
 
 // A changed file that holds tests beside its code, which red-check cannot
-// tell apart, is named for the reviewer; a Go file never is.
+// tell apart, is named for the reviewer; a Go file never is. "Add code with
+// its tests" adds Rust and Python files with and without tests beside their
+// code, and a Go test file.
 func TestSharedFiles(t *testing.T) {
 	t.Parallel()
-	repo, _ := scanRepo(t)
-	base := gitIn(t, repo, "rev-parse", "HEAD")
-	write(t, repo, "Add code with its tests", "src/lib.rs=fn f() {}\n#[cfg(test)]\nmod tests {}\n",
-		"x.py=def f():\n    \"\"\"\n    >>> f()\n    \"\"\"\n", "plain.py=def g(): pass\n",
-		"y_test.go=package main\n", "z.rs=fn h() {}\n")
-	got, err := SharedFiles(git.At(t.Context(), repo), repo, base, "HEAD")
+	ctx, c := scanned(t)
+	got, err := SharedFiles(ctx, "/repo", c["Take a flag"], "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}

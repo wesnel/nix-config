@@ -1,40 +1,54 @@
 package routes
 
 import (
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 )
 
-// The package runs the git its caller's Env names, not the process's: a
-// fake git first on the Env's PATH answers DefaultRef and MergeBase, where
-// the real git, run in a repository with no refs, answers "" for both.
-//
-// It runs alone, not in parallel: on Linux a process forked by another test
-// while this one writes the fake inherits the open file, and running the fake
-// then fails with "text file busy", which DefaultRef reads as a missing ref.
-func TestGitFromEnv(t *testing.T) {
-	repo, _ := filepath.EvalSymlinks(t.TempDir())
-	gitIn(t, repo, "init", "-q", "-b", "main")
-	bin := t.TempDir()
-	// A fake: it stands for a git other than the process's, which only the
-	// Env's PATH can select; it reports every ref as present and the merge
-	// base as "fakebase".
-	fake := "#!/bin/sh\ncase \"$*\" in *merge-base*) echo fakebase;; esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fakeCtx := env.With(t.Context(), env.Process().In(repo).Set("PATH="+bin+string(os.PathListSeparator)+env.Process().Get("PATH")))
-
-	if got := DefaultRef(fakeCtx, repo); got != "refs/remotes/origin/HEAD" {
-		t.Errorf("DefaultRef with a fake git on the Env's PATH = %q, want refs/remotes/origin/HEAD", got)
-	}
-	if got := MergeBase(fakeCtx, repo, "HEAD"); got != "fakebase" {
-		t.Errorf("MergeBase with a fake git on the Env's PATH = %q, want fakebase", got)
-	}
-	if got := DefaultRef(t.Context(), repo); got != "" {
-		t.Errorf("DefaultRef with the real git in a repository with no refs = %q, want empty", got)
+// DefaultRef takes the first default branch the repository has, and
+// MergeBase measures from it, or is "" where there is none.
+func TestDefaultRef(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		refs       []string
+	}{
+		{"origin/HEAD first", "refs/remotes/origin/HEAD", []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"}},
+		{"origin/main before a local main", "refs/remotes/origin/main", []string{"refs/heads/main", "refs/remotes/origin/main"}},
+		{"a local master", "refs/heads/master", []string{"refs/heads/master"}},
+		{"none", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// As git answers rev-parse --verify -q: the commit, or nothing
+			// and exit 1 for a ref the repository lacks.
+			ctx := git.Fake(t.Context(), func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+				switch {
+				case len(args) == 6 && args[2] == "rev-parse":
+					for _, ref := range tc.refs {
+						if args[5] == ref+"^{commit}" {
+							return []byte("80fd4aadb1f1853c7cbc304e3f67031d6f83b187\n"), "", 0
+						}
+					}
+					return nil, "", 1
+				case len(args) == 5 && args[2] == "merge-base":
+					return []byte("base of " + args[3] + "\n"), "", 0
+				}
+				t.Errorf("unexpected git %s", strings.Join(args, " "))
+				return nil, "", 128
+			})
+			if got := DefaultRef(ctx, "/repo"); got != tc.want {
+				t.Errorf("DefaultRef = %q, want %q", got, tc.want)
+			}
+			want := ""
+			if tc.want != "" {
+				want = "base of " + tc.want
+			}
+			if got := MergeBase(ctx, "/repo", "HEAD"); got != want {
+				t.Errorf("MergeBase = %q, want %q", got, want)
+			}
+		})
 	}
 }
