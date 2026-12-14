@@ -16,7 +16,11 @@
           quotaStop = 99;
         };
 
-        codex.enable = true;
+        codex = {
+          enable = true;
+          quotaStop = 99;
+        };
+
         colima.enable = true;
         emacs.enable = true;
         fish.enable = true;
