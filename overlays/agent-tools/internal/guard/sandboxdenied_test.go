@@ -15,7 +15,8 @@ import (
 // the working tree: one whose change from HEAD touches a path Claude
 // Code's sandbox denies writing is refused, naming the path and handing the
 // operator the command; one touching none, one whose target git cannot
-// resolve, and any in Codex, which has no such sandbox, pass.
+// resolve, one that writes nothing, and any in Codex, which has no such
+// sandbox, pass.
 func TestSandboxDenied(t *testing.T) {
 	t.Parallel()
 	ctx, h := fakeHome(t)
@@ -39,32 +40,68 @@ func TestSandboxDenied(t *testing.T) {
 		diff(skill+"\x00", 0, "HEAD", "main"),
 		diff(skill+"\x00", 0, "HEAD...main"),
 		diff(skill+"\x00", 0, "HEAD", "@{upstream}"),
+		// lone shares no history with HEAD, so HEAD...lone has no merge
+		// base, as git says of one; lone's tree adds the denied path.
+		diff(skill+"\x00", 0, "--diff-filter=d", "HEAD", "lone"),
+		gittest.Reply{Args: []string{"diff", "--name-only", "-z", "HEAD...lone"}, Code: 128,
+			Stderr: "fatal: HEAD...lone: no merge base\n"},
 		diff("", 0, "HEAD", "clean"),
 		diff("", 128, "HEAD", "nosuch"),
+		// What git says of an option's value read as the upstream.
+		diff("", 128, "HEAD", "fix"),
+		diff("", 128, "HEAD", "1"),
+		diff("", 128, "HEAD", "drop"),
+		diff("", 128, "HEAD", "Signed-off-by: x"),
 		gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "clean^{commit}"}, Stdout: commitID + "\n"},
 		gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "main^{commit}"}, Stdout: commitID + "\n"},
 	)
 	for _, c := range []struct {
 		name, command string
 		codex, deny   bool
+		// dir is where the command runs, top where empty.
+		dir string
+		// want is what the reason says; where nil, the denied path and the
+		// command as the operator runs it in top.
+		want []string
+		// not is what the reason must not say, where set.
+		not string
 	}{
-		{"rebase onto a change to a denied path", "git rebase main", false, true},
-		{"rebase with options onto a change to a denied path", "git -c commit.gpgsign=false rebase --autosquash main", false, true},
-		{"reset --hard to a change to a denied path", "git reset --hard main", false, true},
-		{"switch to a change to a denied path", "git switch main", false, true},
-		{"merge of a change to a denied path", "git merge main", false, true},
-		{"pull of a change to a denied path", "git pull", false, true},
-		{"rebase onto a change to no denied path", "git rebase clean", false, false},
-		{"checkout of a change to no denied path", "git checkout clean", false, false},
-		{"rebase onto a target git cannot resolve", "git rebase nosuch", false, false},
-		{"reset --hard to a target git cannot resolve", "git reset --hard nosuch", false, false},
-		{"status", "git status", false, false},
-		{"rebase continued", "git rebase --continue", false, false},
-		{"rebase onto a change to a denied path in Codex", "git rebase main", true, false},
+		{name: "rebase onto a change to a denied path", command: "git rebase main", deny: true},
+		{name: "rebase with options onto a change to a denied path", command: "git -c commit.gpgsign=false rebase --autosquash main", deny: true},
+		{name: "rebase with --whitespace and its value onto a change to a denied path", command: "git rebase --whitespace fix main", deny: true},
+		{name: "rebase with -C and its value onto a change to a denied path", command: "git rebase -C 1 main", deny: true},
+		{name: "rebase with --empty and its value onto a change to a denied path", command: "git rebase --empty drop main", deny: true},
+		{name: "rebase with --trailer and its value onto a change to a denied path", command: "git rebase --trailer 'Signed-off-by: x' main", deny: true},
+		{name: "rebase with an exec script onto a change to a denied path", command: "git rebase -x 'make check' main", deny: true},
+		{name: "rebase with an exec script the guard refuses, for the script", command: "git rebase -x git-sign-pass main", deny: true,
+			want: []string{keyTouch}, not: "sandbox denies"},
+		{name: "rebase in a directory -C gives through $HOME, handed over spelled out", command: "git -C $HOME/work/task rebase main", deny: true, dir: h,
+			want: []string{skill, "`! git -C " + top + " rebase main`"}},
+		{name: "rebase with a word the guard cannot spell out, handed over without a line", command: `git -c user.name="$NAME" rebase main`, deny: true,
+			want: []string{skill, "spelled out"}, not: "$NAME"},
+		{name: "reset --hard to a change to a denied path", command: "git reset --hard main", deny: true},
+		{name: "switch to a change to a denied path", command: "git switch main", deny: true},
+		{name: "checkout --orphan from a change to a denied path", command: "git checkout --orphan fresh main", deny: true},
+		{name: "merge of a change to a denied path", command: "git merge main", deny: true},
+		{name: "merge of an unrelated history changing a denied path", command: "git merge --allow-unrelated-histories lone", deny: true},
+		{name: "pull of a change to a denied path", command: "git pull", deny: true},
+		{name: "pull dry run of a change to a denied path", command: "git pull --dry-run"},
+		{name: "switch --orphan", command: "git switch --orphan fresh"},
+		{name: "rebase onto a change to no denied path", command: "git rebase clean"},
+		{name: "checkout of a change to no denied path", command: "git checkout clean"},
+		{name: "rebase onto a target git cannot resolve", command: "git rebase nosuch"},
+		{name: "reset --hard to a target git cannot resolve", command: "git reset --hard nosuch"},
+		{name: "status", command: "git status"},
+		{name: "rebase continued", command: "git rebase --continue"},
+		{name: "rebase onto a change to a denied path in Codex", command: "git rebase main", codex: true},
 	} {
 		t.Run(caseName(c.deny, c.name), func(t *testing.T) {
 			t.Parallel()
-			event := map[string]any{"session_id": "s", "tool_name": "Bash", "cwd": top,
+			dir := c.dir
+			if dir == "" {
+				dir = top
+			}
+			event := map[string]any{"session_id": "s", "tool_name": "Bash", "cwd": dir,
 				"tool_input": map[string]string{"command": c.command}}
 			if c.codex {
 				event["turn_id"] = "t"
@@ -86,11 +123,17 @@ func TestSandboxDenied(t *testing.T) {
 			if !c.deny {
 				return
 			}
-			operator := "`! git -C " + top + " " + strings.TrimPrefix(c.command, "git ") + "`"
-			for _, want := range []string{skill, operator} {
-				if !strings.Contains(reason, want) {
-					t.Errorf("%s: reason %q does not say %q", c.command, reason, want)
+			want := c.want
+			if want == nil {
+				want = []string{skill, "`! git -C " + top + " " + strings.TrimPrefix(c.command, "git ") + "`"}
+			}
+			for _, w := range want {
+				if !strings.Contains(reason, w) {
+					t.Errorf("%s: reason %q does not say %q", c.command, reason, w)
 				}
+			}
+			if c.not != "" && strings.Contains(reason, c.not) {
+				t.Errorf("%s: reason %q says %q", c.command, reason, c.not)
 			}
 		})
 	}

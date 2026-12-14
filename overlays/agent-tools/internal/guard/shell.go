@@ -288,10 +288,16 @@ func unwrapProgram(ctx context.Context, c call, v visitor) string {
 	case name == "env":
 		return unwrapEnv(ctx, wrapperRest(c, 0), v)
 	case name == "git":
-		if reason := v.call(c); reason != "" {
+		// A command handed to the operator is judged whole first, so the
+		// hand-over never carries a script the guard would refuse.
+		reason := v.call(c)
+		if reason != "" && !sandboxHandOff(reason) {
 			return reason
 		}
-		return unwrapGit(ctx, c.env, args, expands, v)
+		if inner := unwrapGit(ctx, c.env, args, expands, v); inner != "" {
+			return inner
+		}
+		return reason
 	case name == "direnv" && len(args) > 0 && args[0] == "exec":
 		return unwrap(ctx, wrapperRest(c, 2), v)
 	case name == "nwrap":

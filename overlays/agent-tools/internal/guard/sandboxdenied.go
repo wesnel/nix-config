@@ -11,9 +11,9 @@ import (
 // sandboxDenied are the paths, relative to a worktree's top, that Claude
 // Code's sandbox denies writing under its project directory. They are
 // Claude Code's own, set nowhere the guard can read: these are the ones a
-// session's sandbox configuration listed (denyWithinAllow) on 2026-12-11.
-// The guard holds them at the top of every worktree, since it cannot tell
-// which one a session's sandbox treats as its project directory.
+// session's sandbox configuration lists (denyWithinAllow). The guard holds
+// them at the top of every worktree, since it cannot tell which one a
+// session's sandbox treats as its project directory.
 var sandboxDenied = []string{".claude/settings.json", ".claude/settings.local.json",
 	".claude/skills", ".claude/hooks", ".claude/.cc-writes"}
 
@@ -28,14 +28,32 @@ func inClaudeSandbox(ctx context.Context) bool {
 	return in
 }
 
+// sandboxDeniedIntro begins every reason checkSandboxDenied gives.
+const sandboxDeniedIntro = "This git command rewrites "
+
+// sandboxHandOff reports whether reason is checkSandboxDenied's, which
+// hands the command to the operator: one the guard must judge the rest of
+// first, such as a rebase's --exec script, so the operator is never handed
+// what the guard would refuse.
+func sandboxHandOff(reason string) bool {
+	return strings.HasPrefix(reason, sandboxDeniedIntro)
+}
+
 // checkSandboxDenied is why a git command run in Claude Code's sandbox
-// is refused, given its words, the directory it is run in, and where git
-// runs (g): one that rewrites the working tree to a commit whose change
-// from HEAD touches a path in sandboxDenied would stop halfway, when the
-// sandbox refuses git that write, leaving the worktree half rewritten. A
-// target git cannot resolve is git's to refuse, before it writes.
-func checkSandboxDenied(ctx context.Context, words []string, cwd, sub string, rest []string, g gitState) string {
-	if !inClaudeSandbox(ctx) || g.dir == "" || cwd == "" {
+// is refused, given its words, which of them the shell expands, and where
+// git runs (g, every -C applied): one that rewrites the working tree to a
+// commit whose change from HEAD touches a path in sandboxDenied would stop
+// halfway, when the sandbox refuses git that write, leaving the worktree
+// half rewritten.
+//
+// A target git cannot resolve lets the command run: a rebase, checkout,
+// switch, merge or reset --hard then stops on it before writing anything.
+// A pull is judged by its remote-tracking ref as it stands before the
+// pull fetches, so what the fetch brings goes unjudged, and where that ref
+// does not resolve, as before a branch's first fetch, the pull runs
+// unjudged and writes whatever it fetches.
+func checkSandboxDenied(ctx context.Context, words []string, expands []bool, sub string, rest []string, g gitState) string {
+	if !inClaudeSandbox(ctx) || g.dir == "" {
 		return ""
 	}
 	var touched []string
@@ -57,85 +75,144 @@ func checkSandboxDenied(ctx context.Context, words []string, cwd, sub string, re
 	if len(touched) == 0 {
 		return ""
 	}
-	line := []string{"git", "-C", shellWord(cwd)}
-	for _, w := range words[1:] {
+	reason := sandboxDeniedIntro + strings.Join(touched, ", ") +
+		", which Claude Code's sandbox denies writing, so git would stop halfway and leave the worktree half rewritten. "
+	if line, ok := operatorLine(ctx, words, expands, len(words)-len(rest)-1, g.dir); ok {
+		return reason + fmt.Sprintf("Hand the operator the command as one line beginning with `!`, so its output lands here: `! %s`.", line)
+	}
+	return reason + fmt.Sprintf("Hand the operator the command as one line beginning with `!`, so its output lands here, "+
+		"run in %s with `git -C` and each shell expansion spelled out.", shellWord(g.dir))
+}
+
+// operatorLine is the git command words as one line that runs alike as
+// pasted in fish, zsh and bash: `git -C DIR`, then its options before sub
+// (at words[sub]) but -C, then sub and the rest. A word the shell expands
+// is spelled out where shellPath can, as its HOME or TMPDIR; false when one
+// holds an expansion it cannot.
+func operatorLine(ctx context.Context, words []string, expands []bool, sub int, dir string) (string, bool) {
+	line := []string{"git", "-C", shellWord(dir)}
+	for i := 1; i < len(words); i++ {
+		if i < sub && words[i] == "-C" {
+			i++
+			continue
+		}
+		w := words[i]
+		if i < len(expands) && expands[i] {
+			if w = shellPath(ctx, w, true); strings.ContainsAny(w, "$`") {
+				return "", false
+			}
+		} else if w == "~" || strings.HasPrefix(w, "~/") {
+			w = shellPath(ctx, w, false)
+		}
 		line = append(line, shellWord(w))
 	}
-	return fmt.Sprintf("This git command rewrites %s, which Claude Code's sandbox denies writing, so git would stop halfway and leave the worktree half rewritten. "+
-		"Hand the operator the command as one line beginning with `!`, so its output lands here: `! %s`.",
-		strings.Join(touched, ", "), strings.Join(line, " "))
+	return strings.Join(line, " "), true
 }
 
 // rewrites are, for a git command that rewrites the working tree to
 // another commit, the revisions of `git diff` that give the change it
-// writes: HEAD and the commit for a rebase, a checkout or switch of a
-// branch, reset --hard and pull, whose target before it fetches is what
-// is compared, and HEAD...COMMIT for each commit a merge brings in.
+// writes, one set per commit it writes.
 func rewrites(ctx context.Context, sub string, rest []string, g gitState) [][]string {
-	target := func(rev string) []string {
-		if rev == "-" {
-			rev = "@{-1}"
-		}
-		return []string{"HEAD", rev}
-	}
 	switch sub {
 	case "rebase":
-		if hasFlag(rest, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch") {
-			return nil
-		}
-		if onto := flagValue(rest, "--onto"); onto != "" {
-			return [][]string{target(onto)}
-		}
-		if p := positionals(sub, rest); len(p) > 0 {
-			return [][]string{target(p[0])}
-		}
-		if hasFlag(rest, "--root") {
-			return nil
-		}
-		return [][]string{target("@{upstream}")}
+		return rebaseRewrites(rest)
 	case "checkout", "switch":
-		if !changesBranch(ctx, sub, rest, g) || hasFlag(rest, "--orphan") {
+		// The branch or commit, or a new branch's start point after its
+		// name, which subValueFlags skips; a new branch without one, and
+		// switch --orphan, which takes none, write nothing.
+		if !changesBranch(ctx, sub, rest, g) {
 			return nil
 		}
-		// The branch or commit, or a new branch's start point after its
-		// name; a new branch without one starts at HEAD.
-		if p := positionals(sub, rest); len(p) > 0 {
-			return [][]string{target(p[0])}
-		}
-		return nil
+		return firstRewrite(sub, rest)
 	case "reset":
 		if !hasFlag(rest, "--hard") {
 			return nil
 		}
-		if p := positionals(sub, rest); len(p) > 0 {
-			return [][]string{target(p[0])}
-		}
-		return nil
+		return firstRewrite(sub, rest)
 	case "merge":
-		if hasFlag(rest, "--abort", "--continue", "--quit") {
-			return nil
-		}
-		p := positionals(sub, rest)
-		if len(p) == 0 {
-			p = []string{"@{upstream}"}
-		}
-		var revs [][]string
-		for _, rev := range p {
-			if rev == "-" {
-				rev = "@{-1}"
-			}
-			revs = append(revs, []string{"HEAD..." + rev})
-		}
-		return revs
+		return mergeRewrites(rest)
 	case "pull":
-		p := positionals(sub, rest)
-		if len(p) >= 2 {
-			src, _, _ := strings.Cut(strings.TrimPrefix(p[1], "+"), ":")
-			return [][]string{target("refs/remotes/" + p[0] + "/" + strings.TrimPrefix(src, "refs/heads/"))}
-		}
-		return [][]string{target("@{upstream}")}
+		return pullRewrites(rest)
 	}
 	return nil
+}
+
+// against is the revisions that compare HEAD with rev, - being the branch
+// checked out before.
+func against(rev string) []string {
+	if rev == "-" {
+		rev = "@{-1}"
+	}
+	return []string{"HEAD", rev}
+}
+
+// firstRewrite compares HEAD with the first positional word of args, if
+// any.
+func firstRewrite(sub string, args []string) [][]string {
+	if p := positionals(sub, args); len(p) > 0 {
+		return [][]string{against(p[0])}
+	}
+	return nil
+}
+
+// rebaseRewrites compares HEAD with what a rebase replays onto: --onto's
+// value, else the upstream, else @{upstream}; --root alone, and a rebase
+// in progress continued, skipped or aborted, compare nothing.
+func rebaseRewrites(rest []string) [][]string {
+	if hasFlag(rest, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch") {
+		return nil
+	}
+	if onto := flagValue(rest, "--onto"); onto != "" {
+		return [][]string{against(onto)}
+	}
+	if r := firstRewrite("rebase", rest); r != nil {
+		return r
+	}
+	if hasFlag(rest, "--root") {
+		return nil
+	}
+	return [][]string{against("@{upstream}")}
+}
+
+// mergeRewrites compares, for each commit a merge brings in (else
+// @{upstream}), its merge base with it: HEAD...COMMIT. With
+// --allow-unrelated-histories there may be no merge base, so it compares
+// HEAD's tree with the commit's, leaving out the paths only HEAD has,
+// which the merge keeps.
+func mergeRewrites(rest []string) [][]string {
+	if hasFlag(rest, "--abort", "--continue", "--quit") {
+		return nil
+	}
+	p := positionals("merge", rest)
+	if len(p) == 0 {
+		p = []string{"@{upstream}"}
+	}
+	unrelated := hasFlag(rest, "--allow-unrelated-histories")
+	var revs [][]string
+	for _, rev := range p {
+		r := against(rev)
+		if unrelated {
+			revs = append(revs, append([]string{"--diff-filter=d"}, r...))
+		} else {
+			revs = append(revs, []string{r[0] + "..." + r[1]})
+		}
+	}
+	return revs
+}
+
+// pullRewrites compares HEAD with the remote-tracking ref of the branch a
+// pull merges, refs/remotes/REMOTE/BRANCH or @{upstream}; a dry run
+// writes nothing.
+func pullRewrites(rest []string) [][]string {
+	if hasFlag(rest, "--dry-run") {
+		return nil
+	}
+	p := positionals("pull", rest)
+	if len(p) >= 2 {
+		src, _, _ := strings.Cut(strings.TrimPrefix(p[1], "+"), ":")
+		return [][]string{against("refs/remotes/" + p[0] + "/" + strings.TrimPrefix(src, "refs/heads/"))}
+	}
+	return [][]string{against("@{upstream}")}
 }
 
 // flagValue is the value of the last flag in args, given as --flag=VALUE

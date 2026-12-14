@@ -2645,7 +2645,8 @@ func masterHost(host string) bool {
 // tree, whose value is the next word, which is therefore not a repository
 // or a revision.
 var subValueFlags = map[string]map[string]bool{
-	"rebase":   set("--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"),
+	"rebase": set("--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec", "-C", "--whitespace",
+		"--trailer", "--empty"),
 	"checkout": set("-b", "-B", "--orphan"),
 	"switch":   set("-c", "-C", "--create", "--force-create", "--orphan"),
 	"merge":    set("-m", "-s", "--strategy", "-X", "--strategy-option", "-F", "--file", "--into-name"),

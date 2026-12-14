@@ -1432,7 +1432,6 @@ func branchWrites(args []string) bool {
 // that xargs adds more, and staged what a git add earlier on the line
 // stages (stagedPaths).
 func checkGit(ctx context.Context, words []string, expands []bool, env []string, who role, dir, checkout string, fed bool, staged []string) string {
-	cwd := dir
 	i, config, located, dir, physical, reason := gitInvocationOptions(ctx, words, expands, dir)
 	if reason != "" {
 		return reason
@@ -1465,7 +1464,7 @@ func checkGit(ctx context.Context, words []string, expands []bool, env []string,
 	if reason := checkGitOperation(ctx, sub, rest, expands[min(i+1, len(expands)):], gitState{dir: dir, config: config, env: env}, fed, staged); reason != "" {
 		return reason
 	}
-	return checkSandboxDenied(ctx, words, cwd, sub, rest, gitState{dir: dir})
+	return checkSandboxDenied(ctx, words, expands, sub, rest, gitState{dir: dir})
 }
 
 func gitInvocationOptions(ctx context.Context, words []string, expands []bool, dir string) (i int, config []string, located bool, logical, physical, reason string) {
