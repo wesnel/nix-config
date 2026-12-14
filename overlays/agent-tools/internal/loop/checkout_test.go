@@ -66,6 +66,9 @@ type checkout struct {
 	// pruned are linked worktrees whose directory is gone, which `git
 	// worktree list` still names, marked prunable.
 	pruned map[string]bool
+	// locked are linked worktrees git lists as locked, which it never
+	// marks prunable even once their directory is gone.
+	locked map[string]bool
 	// listings counts the `git worktree list` commands run.
 	listings int
 	// elsewhere are directories, with no symlinks, that outside put
@@ -103,13 +106,14 @@ func newCheckout(t *testing.T, branch string) *checkout {
 	}
 	return &checkout{t: t, dir: dir, gitDir: filepath.Join(dir, ".git"), branch: branch,
 		refs: map[string]string{"refs/heads/" + branch: baseID}, remotes: map[string]string{},
-		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}, worktrees: map[string]string{}, pruned: map[string]bool{}}
+		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}, worktrees: map[string]string{}, pruned: map[string]bool{}, locked: map[string]bool{}}
 }
 
 // worktree adds a linked worktree with branch checked out, as `git
 // worktree add DIR BRANCH` does, in a directory of the test's own, and
-// returns that directory. Like git, it needs the branch: one the
-// repository lacks starts at base.
+// returns that directory. Its listing needs a commit for the branch's
+// HEAD line, so a branch the test has not made is made at base, which
+// is the fake's shortcut, not what git does.
 func (c *checkout) worktree(branch string) string {
 	c.t.Helper()
 	dir := resolved(c.t.TempDir())
@@ -128,6 +132,19 @@ func (c *checkout) prune(dir string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pruned[dir] = true
+}
+
+// unmount locks the linked worktree dir and deletes its directory, as a
+// worktree on a volume no longer mounted is: git lists it, locked and not
+// prunable.
+func (c *checkout) unmount(dir string) {
+	c.t.Helper()
+	if err := os.RemoveAll(dir); err != nil {
+		c.t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.locked[dir] = true
 }
 
 // listed is how many `git worktree list` commands have run.
@@ -333,6 +350,9 @@ func (c *checkout) usual(where string, args []string) []gittest.Reply {
 		}
 		if c.pruned[dir] {
 			worktrees.WriteString("prunable gitdir file points to non-existent location\n")
+		}
+		if c.locked[dir] {
+			worktrees.WriteString("locked\n")
 		}
 		worktrees.WriteString("\n")
 	}

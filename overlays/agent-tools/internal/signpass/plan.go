@@ -142,10 +142,7 @@ func (pl *plan) prepareSteps(ctx context.Context, base string, tips []string, be
 	if err != nil {
 		return nil, nil, 0, 0, err
 	}
-	where := map[string]checkout{}
-	for _, c := range all {
-		where[c.branch] = c
-	}
+	where := held(all)
 	for _, t := range tips {
 		prepared, signs, err := prepareStep(ctx, t, base, before, pl.Steps)
 		if err != nil {
@@ -526,7 +523,9 @@ func (s *step) findFork(ctx context.Context, previous []step) {
 }
 
 func (s *step) checkWorktrees(ctx context.Context, stacked []string, where map[string]checkout) error {
-	if c, ok := where[s.Branch]; ok {
+	// A branch whose only worktree is gone runs in the main checkout, as
+	// Worktrees.Of names it.
+	if c, ok := where[s.Branch]; ok && !c.gone {
 		if err := checkClean(ctx, c, true); err != nil {
 			return err
 		}

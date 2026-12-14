@@ -107,7 +107,7 @@ func FormatNext(steps []NextStep) string {
 // the guard runs it as a read: where the branch starts and what is left to
 // sign come from the signing pass (signpass.DefaultBase,
 // signpass.RangeStart), where a pass pushes it from signpass.DestinationOf,
-// the worktree the pass runs in from signpass.WorktreeOf, GitHub's branch and pull request from viewRemote, and whether open would
+// the worktree the pass runs in from worktrees, GitHub's branch and pull request from viewRemote, and whether open would
 // take it from planOpen, Open's dry run. It runs no signature verifier,
 // which writes in its home: a push it proposes is checked by the pass
 // (signpass.OperatorSigned), and a branch already on GitHub it opens only
@@ -133,10 +133,21 @@ func nextSteps(ctx context.Context, branches []string, read approvalsReader) ([]
 		branches = []string{b}
 	}
 	run := &stackReads{read: read, approved: map[int]prApproval{}, prs: map[string]int{}}
+	// worktrees reads git's worktree list once per call, and only when a
+	// step needs it.
+	var list *signpass.Worktrees
+	worktrees := func() (*signpass.Worktrees, error) {
+		if list != nil {
+			return list, nil
+		}
+		var err error
+		list, err = signpass.ListWorktrees(ctx)
+		return list, err
+	}
 	var steps []NextStep
 	for _, b := range branches {
 		run.row = len(steps)
-		step, err := next(ctx, repo, run, b)
+		step, err := next(ctx, repo, run, b, worktrees)
 		var r Refusal
 		if errors.As(err, &r) {
 			step, err = Blocked{Kind: "blocked", Branch: b, Why: r.Error()}, nil
@@ -157,7 +168,7 @@ func nextSteps(ctx context.Context, branches []string, read approvalsReader) ([]
 }
 
 // next is branch's step, or the refusal that blocks it.
-func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (NextStep, error) {
+func next(ctx context.Context, repo *Repo, run *stackReads, branch string, worktrees func() (*signpass.Worktrees, error)) (NextStep, error) {
 	tip, err := git.In(ctx).Run("rev-parse", "--verify", "-q", "refs/heads/"+branch)
 	if err != nil {
 		return nil, refuse("no local branch %s; name a branch that `git branch --list` shows", branch)
@@ -209,10 +220,11 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	if !unsigned && onGitHub == tip && !folds {
 		return Done{Kind: "complete", Branch: branch, Why: fmt.Sprintf("GitHub has its signed tip, in #%d", pr), PR: pr}, nil
 	}
-	where, err := signpass.WorktreeOf(ctx, branch)
+	list, err := worktrees()
 	if err != nil {
 		return nil, err
 	}
+	where := list.Of(branch)
 	pass := fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {

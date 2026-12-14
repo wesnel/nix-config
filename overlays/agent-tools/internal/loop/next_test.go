@@ -252,6 +252,11 @@ func TestNext(t *testing.T) {
 				r.prune(r.worktree("feat"))
 				return r.dir
 			}, false},
+		{"only a locked worktree whose directory is gone has the branch: the pass names the main checkout",
+			func(r *checkout) string {
+				r.unmount(r.worktree("feat"))
+				return r.dir
+			}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -275,6 +280,26 @@ func TestNext(t *testing.T) {
 			}
 		})
 	}
+
+	// The scripted git knows one branch, so the call names it twice: two
+	// sign steps all the same.
+	t.Run("two sign steps in one call: one git worktree list for both", func(t *testing.T) {
+		t.Parallel()
+		f := pushedBranch(t)
+		f.prs["feat"] = 7
+		steps, err := Next(f.ctx(t), []string{"feat", "feat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range steps {
+			if _, ok := s.(ToSign); !ok {
+				t.Errorf("want a sign step: %#v", s)
+			}
+		}
+		if n := f.repo.listed(); n != 1 {
+			t.Errorf("git worktree list ran %d times, want once", n)
+		}
+	})
 
 	t.Run("a pull request at the signed tip: nothing", func(t *testing.T) {
 		t.Parallel()
