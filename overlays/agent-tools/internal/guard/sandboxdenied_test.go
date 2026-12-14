@@ -52,6 +52,10 @@ func TestSandboxDenied(t *testing.T) {
 		diff("", 128, "HEAD", "1"),
 		diff("", 128, "HEAD", "drop"),
 		diff("", 128, "HEAD", "Signed-off-by: x"),
+		// A word shaped like an option, read as a revision, reaches git
+		// diff as that option: --output writes the file it names. Its
+		// reply names a denied path, so a guard that runs it refuses.
+		diff(skill+"\x00", 0, "HEAD", "--output=x"),
 		gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "clean^{commit}"}, Stdout: commitID + "\n"},
 		gittest.Reply{Args: []string{"rev-parse", "--verify", "-q", "main^{commit}"}, Stdout: commitID + "\n"},
 	)
@@ -91,6 +95,9 @@ func TestSandboxDenied(t *testing.T) {
 		{name: "checkout of a change to no denied path", command: "git checkout clean"},
 		{name: "rebase onto a target git cannot resolve", command: "git rebase nosuch"},
 		{name: "reset --hard to a target git cannot resolve", command: "git reset --hard nosuch"},
+		{name: "rebase onto a word shaped like an option, never given to diff", command: "git rebase --onto=--output=x main"},
+		{name: "rebase onto a separate word shaped like an option, never given to diff", command: "git rebase --onto --output=x main"},
+		{name: "reset --hard to a word after -- shaped like an option, never given to diff", command: "git reset --hard -- --output=x"},
 		{name: "status", command: "git status"},
 		{name: "rebase continued", command: "git rebase --continue"},
 		{name: "rebase onto a change to a denied path in Codex", command: "git rebase main", codex: true},

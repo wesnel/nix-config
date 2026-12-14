@@ -58,6 +58,12 @@ func checkSandboxDenied(ctx context.Context, words []string, expands []bool, sub
 	}
 	var touched []string
 	for _, revs := range rewrites(ctx, sub, rest, g) {
+		// The guard runs outside the sandbox: a revision git diff read as
+		// an option, such as --output=FILE, would write where the
+		// sandbox forbids. The command itself fails on such a revision.
+		if slices.ContainsFunc(revs, func(r string) bool { return strings.HasPrefix(r, "-") && r != headOnlyKept }) {
+			continue
+		}
 		args := append(append([]string{"diff", "--name-only", "-z"}, revs...), "--")
 		for _, p := range sandboxDenied {
 			args = append(args, ":(top)"+p)
@@ -174,6 +180,10 @@ func rebaseRewrites(rest []string) [][]string {
 	return [][]string{against("@{upstream}")}
 }
 
+// headOnlyKept is the one option a rewrite's revisions may hold: it leaves
+// out of a diff the paths only HEAD has.
+const headOnlyKept = "--diff-filter=d"
+
 // mergeRewrites compares, for each commit a merge brings in (else
 // @{upstream}), its merge base with it: HEAD...COMMIT. With
 // --allow-unrelated-histories there may be no merge base, so it compares
@@ -192,7 +202,7 @@ func mergeRewrites(rest []string) [][]string {
 	for _, rev := range p {
 		r := against(rev)
 		if unrelated {
-			revs = append(revs, append([]string{"--diff-filter=d"}, r...))
+			revs = append(revs, append([]string{headOnlyKept}, r...))
 		} else {
 			revs = append(revs, []string{r[0] + "..." + r[1]})
 		}
