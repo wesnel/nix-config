@@ -255,7 +255,11 @@ func TestClaudeSessions(t *testing.T) {
 	// A process that has exited and been reaped no longer exists. The
 	// child is this test binary, running no test, given an environment
 	// and directory of its own rather than the runner's PATH.
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
+	exe, err := os.Executable() // os.Args[0] may be relative to the runner's directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^$")
 	cmd.Env = []string{"HOME=" + home}
 	cmd.Dir = home
 	if err := cmd.Run(); err != nil {
