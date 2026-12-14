@@ -1241,6 +1241,52 @@
           touch $out
         '';
 
+      # Native installers (Claude Code's, Codex's) put programs in
+      # ~/.local/bin, and agents run them from shells that are not
+      # interactive: `ssh devbox CMD`, a hook, `curl ... | bash`. A login
+      # bash, and one that reads only ~/.bashrc as sshd's command does, each
+      # given the devbox's generated dotfiles as its home, has it on PATH.
+      # The files' text has its string context dropped, so the check builds
+      # nothing for Linux.
+      checks.devbox-local-bin = let
+        devbox = self.homeConfigurations.devbox.config;
+        text = s: builtins.unsafeDiscardStringContext s;
+        vars = text "${devbox.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh";
+        dotfile = name: builtins.replaceStrings [vars] ["@vars@"] (text devbox.home.file.${name}.source.text);
+      in
+        pkgs.runCommand "devbox-local-bin" {
+          vars = text devbox.home.sessionVariablesPackage.text;
+          bashProfile = dotfile ".bash_profile";
+          profile = dotfile ".profile";
+          bashrc = dotfile ".bashrc";
+          local = text "${devbox.home.homeDirectory}/.local/bin";
+          passAsFile = ["vars" "bashProfile" "profile" "bashrc"];
+        } ''
+          home=$PWD/home
+          mkdir "$home"
+          cp "$varsPath" vars.sh
+          sed "s|@vars@|$PWD/vars.sh|g" "$bashProfilePath" >"$home/.bash_profile"
+          sed "s|@vars@|$PWD/vars.sh|g" "$profilePath" >"$home/.profile"
+          sed "s|@vars@|$PWD/vars.sh|g" "$bashrcPath" >"$home/.bashrc"
+          fail=0
+          shell() {
+            local kind=$1 file=$2 path
+            shift 2
+            path=$(env -i HOME="$home" PATH=/usr/bin:/bin ${pkgs.lib.getExe pkgs.bash} "$@" --noprofile --norc \
+              -c ". ~/$file; printf %s \"\$PATH\"" 2>/dev/null)
+            case ":$path:" in
+              *":$local:"*) ;;
+              *) echo "devbox-local-bin: a $kind bash lacks $local: PATH=$path" >&2; fail=1 ;;
+            esac
+          }
+          # Each sources only the file it reads from HOME, so the builder's
+          # /etc/profile cannot put the directory on PATH.
+          shell login .bash_profile --login
+          shell non-interactive .bashrc
+          [ "$fail" = 0 ] || exit 1
+          touch $out
+        '';
+
       # No Home Manager launchd agent of any Mac sets
       # LimitLoadToSessionType, which Home Manager sets to Background for an
       # agent in the user domain. There launchd did not load mcp-proxy after
