@@ -218,18 +218,18 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(ctx, shell.text) {
 		return readsTerminal, ""
 	}
-	// A reviewer's file-tool edits are held to its review checkout, which
-	// is detached and owned by no plan, in place of the worktree checks.
-	if who == reviewer && fileToolEdit(in.ToolName) {
-		return checkReviewerEdit(ctx, in), ""
-	}
-	return judgeEdits(ctx, in)
+	return judgeEdits(ctx, in, who)
 }
 
 // judgeEdits is judgeInput's checks of a call's edits, which share its
 // paths and this host's plans: why the call is denied, or the branch
 // hint for a file edit.
-func judgeEdits(ctx context.Context, in input) (string, string) {
+func judgeEdits(ctx context.Context, in input, who role) (string, string) {
+	// A reviewer's file-tool edits are held to its review checkout, which
+	// is detached and owned by no plan, in place of the worktree checks.
+	if who == reviewer && fileToolEdit(in.ToolName) {
+		return checkReviewerEdit(ctx, in), ""
+	}
 	edits, runs, reason := editPaths(ctx, in)
 	if reason != "" {
 		return reason, ""
