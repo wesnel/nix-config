@@ -74,7 +74,8 @@ printed on stderr and fails nothing.
                               lacks, or has at its tip with no PR and verified operator
                               signatures); sign
                               (the operator's git sign-pass --push or --set-upstream,
-                              with the agent-plan sign-id that mints its --notify ID);
+                              with the agent-plan sign-id that mints its --notify ID,
+                              warning of each fixup! it signs with no body);
                               push (a signed branch GitHub is behind); or blocked,
                               including divergent histories, saying what to fix
   merge-preview [PR|BRANCH]   read the PR and its open downstack PRs, destination, heads,

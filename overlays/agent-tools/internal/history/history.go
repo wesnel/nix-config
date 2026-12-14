@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -157,6 +158,25 @@ var (
 	attribution = regexp.MustCompile(`(?i)^\s*co-authored-by:|generated (with|by) \[?(claude|codex|eca|chatgpt)|https?://(claude\.ai/code|chatgpt\.com/codex)`)
 	trailer     = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9-]*):\s`)
 )
+
+// trailerKey starts a trailer line as git 2.56's interpret-trailers --parse
+// was seen to take one: letters, digits and dashes, then any spaces or tabs,
+// then a colon that "//" does not follow, as it does in a URL.
+var trailerKey = regexp.MustCompile(`^[A-Za-z0-9-]+[ \t]*:([^/]|/[^/]|/?$)`)
+
+// Body is message less its subject and any closing paragraph of trailers:
+// what the message says beyond its subject, "" when nothing.
+func Body(message string) string {
+	paragraphs := strings.Split(strings.TrimSpace(strings.TrimPrefix(message, Subject(message))), "\n\n")
+	last := strings.Split(paragraphs[len(paragraphs)-1], "\n")
+	if trailerKey.MatchString(last[0]) && !slices.ContainsFunc(last[1:], func(line string) bool {
+		// An indented line continues the trailer above it.
+		return !trailerKey.MatchString(line) && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t")
+	}) {
+		paragraphs = paragraphs[:len(paragraphs)-1]
+	}
+	return strings.TrimSpace(strings.Join(paragraphs, "\n\n"))
+}
 
 // LintMessage lists what is wrong with a commit message, each as a phrase
 // naming the problem; nil when nothing is. A kept commit's subject is at most

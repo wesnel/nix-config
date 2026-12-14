@@ -127,6 +127,7 @@ var pushedHistory = []gittest.Reply{
 	{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + signedLocalID}, Stdout: signedFeatID + "\x00Add feat\n" + signedLocalID + "\x00Add local work\n"},
 	{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + freshID}, Stdout: freshID + "\x00Add fresh\n"},
 	{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + quotedID}, Stdout: quotedID + "\x00Add quoted branch\n"},
+	{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", featID + "^.." + featID}, Stdout: "Add feat\n\x00T <t@e>\x01\n"},
 	{Args: []string{"rev-list", startID + ".." + featID}, Stdout: featID + "\n"},
 	{Args: []string{"rev-list", startID + ".." + signedFeatID}, Stdout: signedFeatID + "\n"},
 
