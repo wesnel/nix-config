@@ -329,6 +329,9 @@ type Codex struct {
 // Codex's JSON events do not report its automatically selected model.
 type CodexReply struct {
 	Text, Model string
+	// Refused is each call the harness refused the reviewer, as
+	// refusalLine writes it.
+	Refused []string
 }
 
 // CodexRun runs Codex with c's prompt in c's checkout, confined as

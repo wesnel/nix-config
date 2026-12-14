@@ -274,6 +274,7 @@ func drawDiagrams(ctx context.Context, s *source, r *span, run *typeRun, out *Ou
 		c.Checkout, c.Prompt, c.Schema = wt, prompt, drawSchema()
 		reply, err := ClaudeRun(ctx, c)
 		remove()
+		run.refusedIn(reply)
 		var bad badReply
 		switch {
 		case errors.As(err, &bad):

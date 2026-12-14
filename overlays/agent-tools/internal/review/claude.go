@@ -20,6 +20,8 @@ import (
 	shared "github.com/wesnel/agent-tools/internal/availability"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/record"
+	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/repos"
 )
 
@@ -89,7 +91,9 @@ type Claude struct {
 
 // ClaudeRun runs c's agent headless and returns its reply's JSON, from the
 // first of: the structured output --json-schema asks for, the last fenced
-// json block of its result, and the last JSON object in that result.
+// json block of its result, and the last JSON object in that result. The
+// reply comes back beside an error too, wherever claude printed one,
+// holding the calls Claude Code refused the agent.
 //
 // Nothing of the user's or the reviewed project's reaches it: no settings
 // file (--setting-sources "", with reviewer-settings.json as --settings, so
@@ -146,14 +150,36 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	if models := slices.Sorted(maps.Keys(result.ModelUsage)); len(models) > 0 {
 		reply.Model = strings.Join(models, ", ")
 	}
+	for _, d := range result.Denials {
+		reply.Refused = append(reply.Refused, refusalLine(d.Tool, d.Input))
+	}
 	if err := result.check(runErr, a); err != nil {
-		return nil, err
+		return reply, err
 	}
 	reply.Text, err = replyJSON(result.Structured, result.Result)
-	if err != nil {
-		return nil, err
+	return reply, err
+}
+
+// refusalMax bounds a refusal's line in the record.
+const refusalMax = 512
+
+// refusalLine says Claude Code refused tool given input: a command or file
+// path where the input has one, else the input's JSON, redacted and capped.
+func refusalLine(tool string, input json.RawMessage) string {
+	var fields struct {
+		Command  string `json:"command"`
+		FilePath string `json:"file_path"`
 	}
-	return reply, nil
+	said := strings.TrimSpace(string(input))
+	if json.Unmarshal(input, &fields) == nil {
+		switch {
+		case fields.Command != "":
+			said = fields.Command
+		case fields.FilePath != "":
+			said = fields.FilePath
+		}
+	}
+	return record.Cap("Claude Code refused "+tool+": "+redact.Secrets(said), refusalMax)
 }
 
 type claudeResponse struct {
@@ -165,7 +191,15 @@ type claudeResponse struct {
 	IsError        bool                       `json:"is_error"`
 	Subtype        string                     `json:"subtype"`
 	ModelUsage     map[string]json.RawMessage `json:"modelUsage"`
+	Denials        []struct {
+		Tool  string          `json:"tool_name"`
+		Input json.RawMessage `json:"tool_input"`
+	} `json:"permission_denials"`
 }
+
+// claudeMaxTurnsEnd is the subtype of a run claudeMaxTurns stopped, whose
+// reply asking again would only stop the same way.
+const claudeMaxTurnsEnd = "error_max_turns"
 
 func (result claudeResponse) check(runErr error, a *availability) error {
 	if result.IsError || runErr != nil {
@@ -182,6 +216,9 @@ func (result claudeResponse) check(runErr error, a *availability) error {
 			}
 			if why != "" {
 				return a.failed(shared.Claude, why)
+			}
+			if result.Subtype == claudeMaxTurnsEnd {
+				return fmt.Errorf("the reviewer ran out of turns: %s", strings.Join(result.Errors, "; "))
 			}
 		}
 		return badReply(fmt.Sprintf("the reviewer ended with %q (%v): %s", result.Subtype, runErr,

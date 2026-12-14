@@ -564,7 +564,7 @@ func runChosen(ctx context.Context, s *source, base inputs, tests *adequacy, opt
 			run = runType(ctx, s, r, base, t, tests, opts.model, opts.timeout, stderr)
 		}
 		if run.out == nil {
-			if run.failures != nil {
+			if run.failures != nil || run.denials != nil {
 				runs = append(runs, run)
 			}
 			result.NotRun = append(result.NotRun, NotRun{Reviewer: t, Why: run.why})
@@ -800,6 +800,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		var reply *CodexReply
 		if ty.claude {
 			reply, err = ClaudeRun(ctx, Claude{Checkout: wt, Agent: ty.agent, Prompt: text, Schema: schema, Timeout: timeout, Log: log, availability: base.availability})
+			run.refusedIn(reply)
 		} else {
 			reply, err = CodexRun(ctx, Codex{Checkout: wt, Prompt: text, Schema: schema, Model: model, Timeout: timeout,
 				Log: log, Git: worktreeGit(ctx, wt), availability: base.availability})
