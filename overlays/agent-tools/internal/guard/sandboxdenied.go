@@ -73,9 +73,12 @@ func checkSandboxDenied(ctx context.Context, words []string, expands []bool, sub
 			continue
 		}
 		for p := range strings.SplitSeq(out, "\x00") {
-			if p != "" && !slices.Contains(touched, p) {
+			if p != "" {
 				touched = append(touched, p)
 			}
+		}
+		if len(touched) > 0 {
+			break
 		}
 	}
 	if len(touched) == 0 {
@@ -94,7 +97,7 @@ func checkSandboxDenied(ctx context.Context, words []string, expands []bool, sub
 // pasted in fish, zsh and bash: `git -C DIR`, then its options before sub
 // (at words[sub]) but -C, then sub and the rest. A word the shell expands
 // is spelled out where shellPath can, as its HOME or TMPDIR; false when one
-// holds an expansion it cannot.
+// holds an expansion it cannot, or a backslash.
 func operatorLine(ctx context.Context, words []string, expands []bool, sub int, dir string) (string, bool) {
 	line := []string{"git", "-C", shellWord(dir)}
 	for i := 1; i < len(words); i++ {
@@ -103,6 +106,11 @@ func operatorLine(ctx context.Context, words []string, expands []bool, sub int, 
 			continue
 		}
 		w := words[i]
+		// fish reads a backslash inside single quotes as an escape, zsh
+		// and bash as itself.
+		if strings.Contains(w, `\`) {
+			return "", false
+		}
 		if i < len(expands) && expands[i] {
 			if w = shellPath(ctx, w, true); strings.ContainsAny(w, "$`") {
 				return "", false
@@ -124,9 +132,12 @@ func rewrites(ctx context.Context, sub string, rest []string, g gitState) [][]st
 		return rebaseRewrites(rest)
 	case "checkout", "switch":
 		// The branch or commit, or a new branch's start point after its
-		// name, which subValueFlags skips; a new branch without one, and
-		// switch --orphan, which takes none, write nothing.
-		if !changesBranch(ctx, sub, rest, g) {
+		// name, which subValueFlags skips; a new branch without one writes
+		// nothing. switch --orphan, which takes no start point and removes
+		// every tracked file, goes unjudged. checkout of one word that
+		// names no commit restores a path; its diff then fails, comparing
+		// nothing.
+		if changes, word := branchWords(sub, rest); !changes && word == "" {
 			return nil
 		}
 		return firstRewrite(sub, rest)
@@ -162,11 +173,20 @@ func firstRewrite(sub string, args []string) [][]string {
 }
 
 // rebaseRewrites compares HEAD with what a rebase replays onto: --onto's
-// value, else the upstream, else @{upstream}; --root alone, and a rebase
-// in progress continued, skipped or aborted, compare nothing.
+// value, else the upstream, else @{upstream}; with --keep-base, HEAD's
+// merge base with the upstream, from which it replays HEAD's own change.
+// --root alone, and a rebase in progress continued, skipped or aborted,
+// compare nothing.
 func rebaseRewrites(rest []string) [][]string {
 	if hasFlag(rest, "--continue", "--abort", "--skip", "--quit", "--edit-todo", "--show-current-patch") {
 		return nil
+	}
+	if hasFlag(rest, "--keep-base") {
+		upstream := "@{upstream}"
+		if p := positionals("rebase", rest); len(p) > 0 {
+			upstream = p[0]
+		}
+		return [][]string{{upstream + "...HEAD"}}
 	}
 	if onto := flagValue(rest, "--onto"); onto != "" {
 		return [][]string{against(onto)}
@@ -186,9 +206,9 @@ const headOnlyKept = "--diff-filter=d"
 
 // mergeRewrites compares, for each commit a merge brings in (else
 // @{upstream}), its merge base with it: HEAD...COMMIT. With
-// --allow-unrelated-histories there may be no merge base, so it compares
-// HEAD's tree with the commit's, leaving out the paths only HEAD has,
-// which the merge keeps.
+// --allow-unrelated-histories there may be no merge base, so it also
+// compares HEAD's tree with the commit's, leaving out the paths only HEAD
+// has, which the merge keeps; HEAD...COMMIT fails where there is none.
 func mergeRewrites(rest []string) [][]string {
 	if hasFlag(rest, "--abort", "--continue", "--quit") {
 		return nil
@@ -201,10 +221,9 @@ func mergeRewrites(rest []string) [][]string {
 	var revs [][]string
 	for _, rev := range p {
 		r := against(rev)
+		revs = append(revs, []string{r[0] + "..." + r[1]})
 		if unrelated {
 			revs = append(revs, append([]string{headOnlyKept}, r...))
-		} else {
-			revs = append(revs, []string{r[0] + "..." + r[1]})
 		}
 	}
 	return revs

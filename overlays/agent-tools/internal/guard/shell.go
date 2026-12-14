@@ -594,6 +594,10 @@ func unwrapRebase(rest []string, v visitor) string {
 			if reason := v.script(strings.TrimPrefix(w, "--exec=")); reason != "" {
 				return reason
 			}
+		case strings.HasPrefix(w, "-x") && len(w) > 2:
+			if reason := v.script(w[2:]); reason != "" {
+				return reason
+			}
 		}
 	}
 	return ""

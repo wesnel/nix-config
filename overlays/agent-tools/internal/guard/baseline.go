@@ -2647,8 +2647,8 @@ func masterHost(host string) bool {
 var subValueFlags = map[string]map[string]bool{
 	"rebase": set("--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec", "-C", "--whitespace",
 		"--trailer", "--empty"),
-	"checkout": set("-b", "-B", "--orphan"),
-	"switch":   set("-c", "-C", "--create", "--force-create", "--orphan"),
+	"checkout": set("-b", "-B", "--orphan", "--conflict"),
+	"switch":   set("-c", "-C", "--create", "--force-create", "--orphan", "--conflict"),
 	"merge":    set("-m", "-s", "--strategy", "-X", "--strategy-option", "-F", "--file", "--into-name"),
 	"reset":    set(),
 	"fetch": set("--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--upload-pack",
@@ -3567,28 +3567,41 @@ func untaggedStash(args []string) bool {
 // arguments moves the worktree to another branch or commit, rather than
 // detaching where it is or checking out files.
 func changesBranch(ctx context.Context, sub string, args []string, g gitState) bool {
+	changes, word := branchWords(sub, args)
+	if word == "" {
+		return changes
+	}
+	_, commit := g.run(ctx, "rev-parse", "--verify", "-q", word+"^{commit}")
+	return commit
+}
+
+// branchWords is changesBranch read from the words alone: whether they
+// change branch, or, for checkout of one word that may be a commit or a
+// path, that word, which changes branch only where it names a commit.
+func branchWords(sub string, args []string) (changes bool, word string) {
 	var positional []string
-	for _, a := range args {
-		switch {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
 		case a == "-h" || a == "--help" || a == "--":
-			return false
+			return false, ""
 		case a == "-" || !strings.HasPrefix(a, "-"):
 			positional = append(positional, a)
 		case set("-c", "-C", "--create", "--force-create", "-b", "-B", "--orphan")[strings.SplitN(a, "=", 2)[0]]:
-			return true
+			return true, ""
+		case subValueFlags[sub][a]:
+			i++
 		}
 	}
 	if sub == "switch" {
-		return len(positional) > 0
+		return len(positional) > 0, ""
 	}
 	if len(positional) != 1 {
-		return false
+		return false, ""
 	}
 	if positional[0] == "-" {
-		return true
+		return true, ""
 	}
-	_, commit := g.run(ctx, "rev-parse", "--verify", "-q", positional[0]+"^{commit}")
-	return commit
+	return false, positional[0]
 }
 
 // sharedKeys are the git config keys whose shared value is the operator's.

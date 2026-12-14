@@ -45,6 +45,18 @@ func TestSandboxDenied(t *testing.T) {
 		diff(skill+"\x00", 0, "--diff-filter=d", "HEAD", "lone"),
 		gittest.Reply{Args: []string{"diff", "--name-only", "-z", "HEAD...lone"}, Code: 128,
 			Stderr: "fatal: HEAD...lone: no merge base\n"},
+		// rel descends from HEAD and deletes the denied path, which a diff
+		// leaving out the paths only HEAD has does not show.
+		diff(skill+"\x00", 0, "HEAD...rel"),
+		diff("", 0, "--diff-filter=d", "HEAD", "rel"),
+		// HEAD has moved on from kept, its merge base with HEAD, since
+		// changing the denied path, which a diff of their tips misses.
+		diff("", 0, "HEAD", "kept"),
+		diff(skill+"\x00", 0, "kept...HEAD"),
+		diff(skill+"\x00", 0, "HEAD", "refs/remotes/origin/main"),
+		diff(".claude/hooks/later\x00", 0, "HEAD...later"),
+		// What git says of an option's value read as the target.
+		diff("", 128, "HEAD", "merge"),
 		diff("", 0, "HEAD", "clean"),
 		diff("", 128, "HEAD", "nosuch"),
 		// What git says of an option's value read as the upstream.
@@ -95,6 +107,19 @@ func TestSandboxDenied(t *testing.T) {
 		{name: "checkout of a change to no denied path", command: "git checkout clean"},
 		{name: "rebase onto a target git cannot resolve", command: "git rebase nosuch"},
 		{name: "reset --hard to a target git cannot resolve", command: "git reset --hard nosuch"},
+		{name: "rebase --keep-base, from a merge base whose change to HEAD touches a denied path", command: "git rebase --keep-base kept", deny: true},
+		{name: "rebase with an attached exec script the guard refuses, for the script", command: "git rebase -xgit-sign-pass main", deny: true,
+			want: []string{keyTouch}, not: "sandbox denies"},
+		{name: "rebase with a backslash fish reads otherwise, handed over without a line", command: `git rebase -x 'echo a\\b' main`, deny: true,
+			want: []string{skill, "spelled out"}, not: "`! git"},
+		{name: "checkout --conflict with its value as a word, to a change to a denied path", command: "git checkout --conflict merge main", deny: true},
+		{name: "switch --conflict with its value as a word, to a change to a denied path", command: "git switch --conflict merge main", deny: true},
+		{name: "merge of a descendant deleting a denied path, unrelated histories allowed", command: "git merge --allow-unrelated-histories rel", deny: true},
+		// A guard that went on diffing after the first head would name
+		// the second's path too.
+		{name: "merge of several heads, judged by the first that changes a denied path", command: "git merge main later", deny: true,
+			not: ".claude/hooks/later"},
+		{name: "pull of a named remote and branch changing a denied path", command: "git pull origin main", deny: true},
 		{name: "rebase onto a word shaped like an option, never given to diff", command: "git rebase --onto=--output=x main"},
 		{name: "rebase onto a separate word shaped like an option, never given to diff", command: "git rebase --onto --output=x main"},
 		{name: "reset --hard to a word after -- shaped like an option, never given to diff", command: "git reset --hard -- --output=x"},
