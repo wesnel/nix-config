@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -358,6 +359,9 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 		name string
 		// otherStatus is the STATUS of the session's second plan.
 		otherStatus string
+		// otherCarried gives the second plan a CARRIED_TO, as a carried
+		// plan has.
+		otherCarried bool
 		// named is a branch the plan names before the call, "" for none.
 		named string
 		// fromStranger runs the command in a worktree of a plan that does
@@ -379,7 +383,16 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 		{name: "in the worktree's plan where it names the branch", otherStatus: "working", named: "main..next",
 			command: "git worktree add ../next next", existing: "next",
 			part: [2]string{"LINKED NEXT", "main..part"}, plan: [2]string{"MAIN", "main..loop main..next"}},
+		{name: "in the worktree's plan where it names a branch the command spells with a variable", otherStatus: "working",
+			named: "main..next", command: `topic=next; git worktree add -b "$topic" ../next`,
+			part: [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop main..next"}},
 		{name: "in the worktree's plan where it is the session's only plan in progress", otherStatus: "handed-back",
+			command: "git worktree add -b next ../next",
+			part:    [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop"}},
+		{name: "in the worktree's plan where the session's other plan is halted", otherStatus: "halted",
+			command: "git worktree add -b next ../next",
+			part:    [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop"}},
+		{name: "in the worktree's plan where the session's other plan is carried", otherStatus: "working", otherCarried: true,
 			command: "git worktree add -b next ../next",
 			part:    [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop"}},
 		{name: "in the session's own plan from another plan's worktree", otherStatus: "working", fromStranger: true,
@@ -398,6 +411,9 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 				Status: c.otherStatus}, now)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if c.otherCarried {
+				carryTo(t, other.Plan)
 			}
 			if c.named != "" {
 				if _, err := p.AddToProperty("", "BRANCHES", c.named, now); err != nil {
@@ -445,6 +461,24 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// carryTo gives the plan whose own file is file the CARRIED_TO a carried
+// plan has, beside its STATUS.
+func carryTo(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`(?m)^(\s*):STATUS:.*$`)
+	if !re.Match(data) {
+		t.Fatalf("no STATUS in %s", file)
+	}
+	data = re.ReplaceAll(data, []byte("$0\n${1}:CARRIED_TO: 20261214000000-next.test.org"))
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

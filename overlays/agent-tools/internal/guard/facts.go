@@ -330,52 +330,76 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	if (made == "" && name == "") || inScratchRepo(ctx, g.dir) {
 		return
 	}
-	p, part, ok := factPlan(ctx, c, session, g.dir, name, made)
+	checkedOut := name
+	if made != "" {
+		// The new worktree's HEAD is the branch as git made it: the
+		// command's words keep a variable such as "$topic" unexpanded.
+		if head, _ := (gitState{dir: made}).run(ctx, "branch", "--show-current"); head != "" {
+			checkedOut = head
+			if name != "" {
+				name = head
+			}
+		}
+	}
+	// A branch git does not show is checked before any plan is read, so a
+	// call that made none costs the hook no scan of the plans.
+	value := branchValue(ctx, gitState{dir: g.dir}, name, start, switched)
+	if made == "" && value == "" {
+		return
+	}
+	p, part, ok := factPlan(ctx, c, session, g.dir, checkedOut, made)
 	if !ok {
 		return
 	}
-	state := gitState{dir: g.dir}
 	recordWorktreeFact(ctx, p, part, made, now)
-	if name == "" {
+	if value == "" {
 		return
-	}
-	if switched {
-		if current, _ := state.run(ctx, "branch", "--show-current"); current != name {
-			return
-		}
-		if start == "" {
-			start, _ = state.run(ctx, "rev-parse", "--abbrev-ref", "@{-1}")
-		}
-	} else {
-		if _, ok := state.run(ctx, "rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
-			return
-		}
-		if start == "" {
-			start, _ = state.run(ctx, "branch", "--show-current")
-		}
-	}
-	value := name
-	if start != "" {
-		value = start + ".." + name
 	}
 	if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
 		c.LinkEvidence(ctx, p.File(), now)
 	}
 }
 
-// factPlan is the plan and part a branch name, or a worktree made at path
-// made, that a git call in dir made, is filed in: for a worktree, the one
-// plans.Config.LocateMade gives for the branch it has checked out, which
-// keeps a new worktree out of the plan of the task worktree the command
-// ran in; else the plan of the session or of dir's worktree.
-func factPlan(ctx context.Context, c plans.Config, session, dir, name, made string) (plans.Plan, string, bool) {
+// branchValue is the BRANCHES value, start..name, for the branch name a
+// call in state's directory made, or "" where it made none git shows:
+// name is "", or a switching call left another branch checked out.
+func branchValue(ctx context.Context, state gitState, name, start string, switched bool) string {
+	if name == "" {
+		return ""
+	}
+	if switched {
+		if current, _ := state.run(ctx, "branch", "--show-current"); current != name {
+			return ""
+		}
+		if start == "" {
+			start, _ = state.run(ctx, "rev-parse", "--abbrev-ref", "@{-1}")
+		}
+	} else {
+		if _, ok := state.run(ctx, "rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
+			return ""
+		}
+		if start == "" {
+			start, _ = state.run(ctx, "branch", "--show-current")
+		}
+	}
+	if start == "" {
+		return name
+	}
+	return start + ".." + name
+}
+
+// factPlan is the plan and part a git call in dir files what it made in.
+// For a worktree made at path made, with branch checked out, it is the
+// one plans.Config.LocateMade gives: the plan Locate finds for the session
+// and dir's worktree, except that a plan found through dir's worktree
+// takes it only where that plan names branch already or is the session's
+// one plan in progress, and otherwise it goes nowhere. For a branch alone
+// it is the plan of the session or of dir's worktree.
+func factPlan(ctx context.Context, c plans.Config, session, dir, branch, made string) (plans.Plan, string, bool) {
 	if made == "" {
 		return locateFactPlan(ctx, c, session, dir)
 	}
-	if name == "" {
-		name, _ = gitState{dir: made}.run(ctx, "branch", "--show-current")
-	}
-	return c.LocateMade(ctx, session, toplevel(ctx, dir), name)
+	return c.LocateMade(ctx, session, toplevel(ctx, dir), branch)
 }
 
 // recordWorktreeFact files the worktree a `git worktree add` made at path,
