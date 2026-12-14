@@ -206,6 +206,9 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	if empty {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
+	if !unsigned && onGitHub == tip && !folds {
+		return Done{Kind: "complete", Branch: branch, Why: fmt.Sprintf("GitHub has its signed tip, in #%d", pr), PR: pr}, nil
+	}
 	where, err := signpass.WorktreeOf(ctx, branch)
 	if err != nil {
 		return nil, err
@@ -215,10 +218,8 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	switch {
 	case unsigned:
 		return nextSign(ctx, ToSign{Kind: "sign", Branch: branch, Why: "it has commits to sign", Command: pass, Notify: notify, PR: pr}, start, tip)
-	case onGitHub == tip && folds:
-		return nextSquash(ctx, repo, run, branch, pr, dest, top)
 	case onGitHub == tip:
-		return Done{Kind: "complete", Branch: branch, Why: fmt.Sprintf("GitHub has its signed tip, in #%d", pr), PR: pr}, nil
+		return nextSquash(ctx, repo, run, branch, pr, dest, where)
 	default:
 		return ToPush{Kind: "push", Branch: branch, Why: "GitHub is behind its signed tip", Command: pass, Notify: notify, PR: pr}, nil
 	}

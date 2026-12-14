@@ -415,22 +415,11 @@ func (pl *plan) record(ctx context.Context, s *step, result map[string]any, move
 // mainWorktree is ctx with git aimed at the repository's main worktree, so
 // nothing runs in a throwaway worktree once it is gone.
 func mainWorktree(ctx context.Context) (context.Context, error) {
-	main, err := mainWorktreePath(ctx)
+	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")
 	if err != nil {
 		return ctx, err
 	}
-	return git.At(ctx, main), nil
-}
-
-// mainWorktreePath is the repository's main worktree, which `git worktree
-// list` names first.
-func mainWorktreePath(ctx context.Context) (string, error) {
-	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")
-	if err != nil {
-		return "", err
-	}
-	first, _, _ := strings.Cut(list, "\n")
-	return strings.TrimPrefix(first, "worktree "), nil
+	return git.At(ctx, firstWorktree(list)), nil
 }
 
 func (s *step) prepareFork(ctx context.Context, e step) (*pending, error) {

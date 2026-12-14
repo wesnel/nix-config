@@ -63,6 +63,11 @@ type checkout struct {
 	// as in the checkout, but for its branch and its top level, and `git
 	// worktree list` names them after the checkout.
 	worktrees map[string]string
+	// pruned are linked worktrees whose directory is gone, which `git
+	// worktree list` still names, marked prunable.
+	pruned map[string]bool
+	// listings counts the `git worktree list` commands run.
+	listings int
 	// elsewhere are directories, with no symlinks, that outside put
 	// outside any repository.
 	elsewhere []string
@@ -98,18 +103,38 @@ func newCheckout(t *testing.T, branch string) *checkout {
 	}
 	return &checkout{t: t, dir: dir, gitDir: filepath.Join(dir, ".git"), branch: branch,
 		refs: map[string]string{"refs/heads/" + branch: baseID}, remotes: map[string]string{},
-		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}, worktrees: map[string]string{}}
+		config: map[string]string{}, objects: map[string]bool{}, views: map[string]bool{}, worktrees: map[string]string{}, pruned: map[string]bool{}}
 }
 
 // worktree adds a linked worktree with branch checked out, as `git
 // worktree add DIR BRANCH` does, in a directory of the test's own, and
-// returns that directory.
+// returns that directory. Like git, it needs the branch: one the
+// repository lacks starts at base.
 func (c *checkout) worktree(branch string) string {
+	c.t.Helper()
 	dir := resolved(c.t.TempDir())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.worktrees[dir] = branch
+	if _, ok := c.refs["refs/heads/"+branch]; !ok {
+		c.refs["refs/heads/"+branch] = baseID
+	}
 	return dir
+}
+
+// prune marks the linked worktree dir as deleted without `git worktree
+// remove`, so git lists it as prunable.
+func (c *checkout) prune(dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruned[dir] = true
+}
+
+// listed is how many `git worktree list` commands have run.
+func (c *checkout) listed() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listings
 }
 
 // inRepo is the test's context with an Env of its own, this process's as
@@ -218,6 +243,9 @@ func (c *checkout) answer(dir string, environ []string, stdin []byte, args []str
 		}
 		return nil, notARepo, 128
 	}
+	if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		c.listings++
+	}
 	for _, r := range c.reads {
 		if slices.Equal(args, r.args) && string(stdin) == r.stdin {
 			return []byte(r.stdout), "", 0
@@ -299,10 +327,14 @@ func (c *checkout) usual(where string, args []string) []gittest.Reply {
 	entry := func(dir, branch string) {
 		fmt.Fprintf(&worktrees, "worktree %s\nHEAD %s\n", dir, c.refs["refs/heads/"+branch])
 		if branch == "" {
-			worktrees.WriteString("detached\n\n")
+			worktrees.WriteString("detached\n")
 		} else {
-			fmt.Fprintf(&worktrees, "branch refs/heads/%s\n\n", branch)
+			fmt.Fprintf(&worktrees, "branch refs/heads/%s\n", branch)
 		}
+		if c.pruned[dir] {
+			worktrees.WriteString("prunable gitdir file points to non-existent location\n")
+		}
+		worktrees.WriteString("\n")
 	}
 	entry(c.dir, c.branch)
 	for _, dir := range slices.Sorted(maps.Keys(c.worktrees)) {

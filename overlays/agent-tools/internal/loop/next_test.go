@@ -224,27 +224,41 @@ func TestNext(t *testing.T) {
 	})
 
 	// The pass names the worktree that has the branch checked out, or the
-	// main checkout when none has, wherever publication-status runs.
+	// main checkout when none has, wherever publication-status runs, from
+	// one `git worktree list`.
 	for _, c := range []struct {
 		name string
-		// held is whether a linked worktree has feat checked out, and
-		// fromLinked whether Next runs in another linked worktree rather
-		// than the main checkout.
-		held, fromLinked bool
+		// hold checks feat out where the case needs it and returns the
+		// worktree the pass should name; fromLinked is whether Next runs
+		// in another linked worktree rather than the main checkout.
+		hold       func(r *checkout) string
+		fromLinked bool
 	}{
-		{"a linked worktree has the branch: the pass names it, run from the main checkout", true, false},
-		{"a linked worktree has the branch: the pass names it, run from another linked worktree", true, true},
-		{"no worktree has the branch: the pass names the main checkout, run from a linked worktree", false, true},
+		{"a linked worktree has the branch: the pass names it, run from the main checkout",
+			func(r *checkout) string { return r.worktree("feat") }, false},
+		{"a linked worktree has the branch: the pass names it, run from another linked worktree",
+			func(r *checkout) string { return r.worktree("feat") }, true},
+		{"no worktree has the branch: the pass names the main checkout, run from a linked worktree",
+			func(r *checkout) string { return r.dir }, true},
+		// git worktree add --force checks one branch out twice; the pass
+		// runs it in the one git lists last.
+		{"two worktrees have the branch: the pass names the one git lists last",
+			func(r *checkout) string {
+				a, b := r.worktree("feat"), r.worktree("feat")
+				return max(a, b)
+			}, false},
+		{"only a deleted worktree has the branch: the pass names the main checkout",
+			func(r *checkout) string {
+				r.prune(r.worktree("feat"))
+				return r.dir
+			}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			f := pushedBranch(t)
 			f.prs["feat"] = 7
 			f.repo.switchTo("main", "")
-			want := f.repo.dir
-			if c.held {
-				want = f.repo.worktree("feat")
-			}
+			want := c.hold(f.repo)
 			ctx := f.ctx(t)
 			if c.fromLinked {
 				ctx = git.At(ctx, f.repo.worktree("other"))
@@ -255,6 +269,9 @@ func TestNext(t *testing.T) {
 			}
 			if step, ok := steps[0].(ToSign); !ok || step.Command != "git sign-pass -C "+shellQuote(want)+" --push --notify ID feat" {
 				t.Errorf("want the pass in %s: %#v", want, steps[0])
+			}
+			if n := f.repo.listed(); n != 1 {
+				t.Errorf("git worktree list ran %d times, want once", n)
 			}
 		})
 	}
@@ -267,6 +284,10 @@ func TestNext(t *testing.T) {
 		published(f, "feat")
 		if step, ok := nextStep(t, f, "feat").(Done); !ok || step.PR != 7 || step.Kind != "complete" || !strings.Contains(step.text(), "publication complete") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
+		}
+		// A complete step prints no command, so needs no worktree.
+		if n := f.repo.listed(); n != 0 {
+			t.Errorf("git worktree list ran %d times, want none", n)
 		}
 	})
 

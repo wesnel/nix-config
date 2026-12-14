@@ -95,6 +95,9 @@ func (p *pending) resume(ctx context.Context) string {
 type checkout struct {
 	path, branch string
 	busy         bool
+	// prunable is a worktree whose directory is gone, which git lists
+	// until `git worktree prune`.
+	prunable bool
 }
 
 // otherCheckouts lists the branches every worktree but this one holds.
@@ -115,17 +118,28 @@ func otherCheckouts(ctx context.Context) ([]checkout, error) {
 }
 
 // WorktreeOf is the worktree a pass of branch runs in, for the `-C` of a
-// command handed to the operator: the one that has branch checked out, and
-// the repository's main worktree when none has.
+// command handed to the operator: the one that has branch checked out, the
+// last git lists as Plan's map of checkouts keeps, and the repository's
+// main worktree when none whose directory still exists has.
 func WorktreeOf(ctx context.Context, branch string) (string, error) {
-	all, err := checkouts(ctx)
+	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")
 	if err != nil {
 		return "", err
 	}
-	if i := slices.IndexFunc(all, func(c checkout) bool { return c.branch == branch }); i >= 0 {
-		return all[i].path, nil
+	where := firstWorktree(list)
+	for _, c := range parseCheckouts(ctx, list) {
+		if c.branch == branch && !c.prunable {
+			where = c.path
+		}
 	}
-	return mainWorktreePath(ctx)
+	return where, nil
+}
+
+// firstWorktree is the repository's main worktree, which list, `git
+// worktree list --porcelain`'s output, names first.
+func firstWorktree(list string) string {
+	first, _, _ := strings.Cut(list, "\n")
+	return strings.TrimPrefix(first, "worktree ")
 }
 
 // checkouts lists the branches every worktree holds.
@@ -134,6 +148,11 @@ func checkouts(ctx context.Context) ([]checkout, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseCheckouts(ctx, list), nil
+}
+
+// parseCheckouts reads list, `git worktree list --porcelain`'s output.
+func parseCheckouts(ctx context.Context, list string) []checkout {
 	var found []checkout
 	for _, block := range strings.Split(list, "\n\n") {
 		var c checkout
@@ -146,6 +165,7 @@ func checkouts(ctx context.Context) ([]checkout, error) {
 				c.branch = v
 			}
 			detached = detached || line == "detached"
+			c.prunable = c.prunable || strings.HasPrefix(line, "prunable")
 		}
 		if c.path == "" {
 			continue
@@ -157,7 +177,7 @@ func checkouts(ctx context.Context) ([]checkout, error) {
 			found = append(found, c)
 		}
 	}
-	return found, nil
+	return found
 }
 
 // busyBranch is the branch a detached worktree is rebasing or bisecting, if
