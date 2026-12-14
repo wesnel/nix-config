@@ -46,7 +46,7 @@ type Result struct {
 // worktree, and a sub-agent cannot enter it itself.
 func (r Result) NextSteps() string {
 	return fmt.Sprintf("Next, in Claude Code:\n"+
-		"1. From the repository's main checkout, %s, run EnterWorktree with `path` %s, then ExitWorktree "+
+		"1. `cd` to the repository's main checkout, %s, as a command of its own; there run EnterWorktree with `path` %s, then ExitWorktree "+
 		"with `action` `keep`, before spawning a sub-agent there: that lets this session's sandbox write the "+
 		"worktree's git data.\n"+
 		"2. Record the worktree in the plan with `agent-plan set PLAN WORKTREES CURRENT... %s` (add `--part ID` "+
@@ -142,8 +142,8 @@ func checkedOut(b branch, path string, sessions []session) error {
 				"which `ListAgents` lists by its name", s.pid, s.id))
 		}
 	}
-	return refusal.New("branch %s is already checked out in %s, where %s works. Where that session made "+
-		"your plan's commits (`agent-plan commits`) or you started it with `agent-spawn`, hand the work to it "+
+	return refusal.New("branch %s is already checked out in %s, where %s works. Where that is a top-level session that "+
+		"made your plan's pull requests' commits (`agent-plan commits`) or that you started with `agent-spawn`, hand the work to it "+
 		"with `SendMessage`, its `to` the name `ListAgents` gives it, rather than open a second session in the "+
 		"same worktree; otherwise name another branch", b, path, strings.Join(named, " and "))
 }

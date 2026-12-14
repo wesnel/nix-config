@@ -34,7 +34,7 @@ const localConfig = "local\x00core.repositoryformatversion\n0\x00local\x00core.f
 // branchNames is git's `check-ref-format --branch` of each name the tests
 // give: the name back where git takes it, and its error otherwise.
 var branchNames = map[string]bool{
-	"topic/one": true, "topic": true, "x/y": true, "topic/$draft": true,
+	"topic/one": true, "topic": true, "x/y": true, "topic/$draft": true, "topic/it's": true,
 	"-f": false, "a..b": false, "@{-1}": false, "../out": false, "": false,
 }
 
@@ -252,8 +252,12 @@ func TestClaudeSessions(t *testing.T) {
 	if !s.Alive(os.Getpid()) {
 		t.Errorf("this test's process %d is not alive", os.Getpid())
 	}
-	// A process that has exited and been reaped no longer exists.
-	cmd := exec.CommandContext(t.Context(), "true")
+	// A process that has exited and been reaped no longer exists. The
+	// child is this test binary, running no test, given an environment
+	// and directory of its own rather than the runner's PATH.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")
+	cmd.Env = []string{"HOME=" + home}
+	cmd.Dir = home
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +300,7 @@ func TestCreate(t *testing.T) {
 		// what lets a sandboxed Claude Code session write the worktree's
 		// git data; set replaces WORKTREES, so the command keeps the list.
 		for _, want := range []string{
-			"main checkout, " + top, "EnterWorktree", "`path` " + got.Worktree,
+			"`cd` to the repository's main checkout, " + top + ", as a command of its own", "EnterWorktree", "`path` " + got.Worktree,
 			"ExitWorktree", "`action` `keep`", "before spawning a sub-agent",
 			"`agent-plan set PLAN WORKTREES CURRENT... '" + got.Worktree + "'`", "replaces",
 		} {
@@ -308,15 +312,21 @@ func TestCreate(t *testing.T) {
 
 	t.Run("quotes the worktree in the command it prints", func(t *testing.T) {
 		t.Parallel()
-		// git takes $ in a branch name, and the shell the command is
-		// pasted into would expand it.
-		f := newFixture(t, "src/repo")
-		got, err := f.create(t, "topic/$draft", "origin/main")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := "`agent-plan set PLAN WORKTREES CURRENT... '" + got.Worktree + "'`"; !strings.Contains(got.NextSteps(), want) {
-			t.Errorf("next steps %q do not name %q", got.NextSteps(), want)
+		// git takes $ and ' in a branch name: the shell the command is
+		// pasted into would expand the one and end the quote at the other.
+		for _, c := range []struct{ branch, quoted string }{
+			{"topic/$draft", "topic/$draft"},
+			{"topic/it's", `topic/it'\''s`},
+		} {
+			f := newFixture(t, "src/repo")
+			got, err := f.create(t, c.branch, "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "`agent-plan set PLAN WORKTREES CURRENT... '" + filepath.Join(f.root, "repo", c.quoted) + "'`"
+			if !strings.Contains(got.NextSteps(), want) {
+				t.Errorf("next steps %q do not name %q", got.NextSteps(), want)
+			}
 		}
 	})
 
@@ -452,7 +462,11 @@ func TestCreate(t *testing.T) {
 		_, err := f.create(t, "topic", "origin/main")
 		// AGENTS.md lets a session message only the sessions that made its
 		// plan's commits or that it started.
-		wantRefusal(t, err, linked, "`builder-one`", "SendMessage", "second session", "`agent-plan commits`", "`agent-spawn`")
+		// The handoff holds only under AGENTS.md's rule for messaging
+		// another session: top-level, and either it made the plan's pull
+		// requests' commits or this session started it.
+		wantRefusal(t, err, linked, "`builder-one`", "SendMessage", "second session", "top-level session",
+			"your plan's pull requests' commits (`agent-plan commits`)", "`agent-spawn`")
 		for _, other := range []string{"exited-one", "elsewhere"} {
 			if strings.Contains(err.Error(), other) {
 				t.Errorf("refusal %q names session %s, which does not work in %s", err, other, linked)
