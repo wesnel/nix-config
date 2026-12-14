@@ -22,8 +22,14 @@ func TestSandboxDenied(t *testing.T) {
 	r := newRepo(t, filepath.Join(h, "work", "repo"), "main")
 	top := r.add(filepath.Join(h, "work", "task"), "task").top
 	const skill = ".claude/skills/e2e-case/SKILL.md"
+	// The scripted diff is answered only when the guard limits it to the
+	// paths the sandbox denies, written out here; a diff of every path
+	// would also name what the sandbox lets git write.
 	diff := func(stdout string, code int, revs ...string) gittest.Reply {
-		reply := gittest.Reply{Args: append([]string{"diff", "--name-only", "-z"}, revs...), Stdout: stdout, Code: code}
+		args := append([]string{"diff", "--name-only", "-z"}, revs...)
+		args = append(args, "--", ":(top).claude/settings.json", ":(top).claude/settings.local.json",
+			":(top).claude/skills", ":(top).claude/hooks", ":(top).claude/.cc-writes")
+		reply := gittest.Reply{Args: args, Stdout: stdout, Code: code}
 		if code != 0 {
 			reply.Stderr = "fatal: bad revision '" + revs[len(revs)-1] + "'\n"
 		}
