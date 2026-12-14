@@ -8,10 +8,15 @@ import (
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
+// pickupLine is the command that picks up the plan named name. It names the
+// plan alone, never a path, since every host's plans directory resolves the
+// name and the operator may paste the line on another host.
+func pickupLine(name string) string { return "`agent-plan pickup " + name + "`" }
+
 // pickupPrompt is the line carry prints for the operator to paste into a
 // fresh session, which picks the plan up from it.
 func pickupPrompt(p Plan) string {
-	return fmt.Sprintf("Pick up the plan %s: run `agent-plan pickup %s`, and go on from what it prints.", p.Name, p.file(""))
+	return fmt.Sprintf("Pick up the plan %s: run %s, and go on from what it prints.", p.Name, pickupLine(p.Name))
 }
 
 // Pickup adds session, as harness:id, to the plan's SESSIONS, sets its
@@ -32,7 +37,7 @@ func (p Plan) Pickup(session string, now time.Time) (string, error) {
 		return "", err
 	}
 	if to := props[propCarriedTo]; to != "" {
-		return "", refusal.New("%s's work was carried to %s. Pick that one up: `agent-plan pickup %s`", p.Name, to, p.carriedToFile(to))
+		return "", refusal.New("%s's work was carried to %s. Pick that one up: %s", p.Name, to, pickupLine(to))
 	}
 	if _, err := p.AddToProperty("", "SESSIONS", session, now); err != nil {
 		return "", err

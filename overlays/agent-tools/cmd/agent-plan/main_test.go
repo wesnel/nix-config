@@ -561,13 +561,15 @@ func TestCommands(t *testing.T) {
 		if code != 0 || again.Plan != carried.Plan {
 			t.Errorf("carry again: %d %s %s", code, out, errs)
 		}
-		// The line carry prints is what a fresh session runs.
-		code, out, errs = agentPlan(ctx, t, "", "pickup", carried.Plan, "--session", "claude:fresh")
+		// The line carry prints is what a fresh session runs, naming the
+		// plan by its name.
+		name := strings.TrimSuffix(filepath.Base(carried.Plan), ".org")
+		if !strings.Contains(carried.Prompt, "`agent-plan pickup "+name+"`") {
+			t.Errorf("carry's prompt %q", carried.Prompt)
+		}
+		code, out, errs = agentPlan(ctx, t, "", "pickup", name, "--session", "claude:fresh")
 		if code != 0 || !strings.HasPrefix(out, "Picked up plan "+carried.Plan+" in session claude:fresh.\n") {
 			t.Errorf("pickup: %d %q %s", code, out, errs)
-		}
-		if !strings.Contains(carried.Prompt, "agent-plan pickup "+carried.Plan) {
-			t.Errorf("carry's prompt %q", carried.Prompt)
 		}
 	})
 

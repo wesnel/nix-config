@@ -25,10 +25,15 @@ func TestPickup(t *testing.T) {
 		return p, n, got
 	}
 
+	// The line names the plan by its name, which every host resolves, so it
+	// works pasted on a host other than the one that printed it.
 	t.Run("carry prints the line to paste", func(t *testing.T) {
-		_, _, got := carried(t)
-		if !strings.Contains(got.Prompt, "`agent-plan pickup "+got.Plan+"`") {
-			t.Errorf("prompt %q does not run pickup on %s", got.Prompt, got.Plan)
+		_, n, got := carried(t)
+		if !strings.Contains(got.Prompt, "`agent-plan pickup "+n.Name+"`") {
+			t.Errorf("prompt %q does not run pickup on %s", got.Prompt, n.Name)
+		}
+		if strings.Contains(got.Prompt, n.Dir) {
+			t.Errorf("prompt %q names this host's plans directory", got.Prompt)
 		}
 	})
 
@@ -78,8 +83,8 @@ func TestPickup(t *testing.T) {
 		p, n, _ := carried(t)
 		_, err := p.Pickup("claude:fresh", later)
 		isRefusal(t, "a pickup of the plan carried from", err)
-		if err != nil && !strings.Contains(err.Error(), n.File()) {
-			t.Errorf("the refusal does not name the plan to pick up: %v", err)
+		if err != nil && (!strings.Contains(err.Error(), "`agent-plan pickup "+n.Name+"`") || strings.Contains(err.Error(), n.Dir)) {
+			t.Errorf("the refusal does not name the plan to pick up by its name alone: %v", err)
 		}
 	})
 
