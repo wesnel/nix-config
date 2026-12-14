@@ -35,7 +35,9 @@ It refuses a worktree path inside the main checkout, one that exists, one
 reached through a symbolic link under WORKTREES, and a BRANCH checked out
 elsewhere or at another commit. Refusing a BRANCH checked out in another
 worktree, it names each live Claude Code session working there, from the
-records in ~/.claude/sessions, to hand the work to. Git runs without the repository's hooks or
+records in ~/.claude/sessions, and says to hand the work to one that
+made the plan's pull requests' commits or was started with agent-spawn,
+and otherwise to name another branch. Git runs without the repository's hooks or
 fsmonitor, and not at all where the repository's own config names a
 program. LFS files stay pointers (GIT_LFS_SKIP_SMUDGE=1).
 
