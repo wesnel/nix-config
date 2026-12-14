@@ -5,20 +5,16 @@
 }:
 buildGoModule rec {
   pname = "mcp-proxy";
-  version = "1.1.0";
+  version = "1.8.0";
 
   src = fetchFromGitHub {
     owner = "TBXark";
     repo = "mcp-proxy";
     tag = "v${version}";
-    hash = "sha256-g3up2T63z6sbswtXryfgmO7j3QrjfRICqJmFayQoi7g=";
+    hash = "sha256-uY4AMgiGIs1cFDK6LhyGiCApJzgbhw3gJuQe4GTWFWE=";
   };
 
-  # TBXark/mcp-proxy#83: the caller's per-connection _meta must not reach
-  # downstream servers. Carries its own e2e test, run in checkPhase.
-  patches = [./strip-connection-meta.patch];
-
-  vendorHash = "sha256-yLJrc9gbnzNEdjYg8XhXwRGKmc+p7xTjX1eZfWMKc2Q=";
+  vendorHash = "sha256-zenIHKflKmBnzavE0c4y33X6HC+swOUDFo/VKJn5RXw=";
   env.CGO_ENABLED = "0";
   ldflags = ["-s" "-w" "-X main.BuildVersion=${version}"];
 
