@@ -55,7 +55,7 @@ func TestSessionEdits(t *testing.T) {
 			reasons: []string{"`agent-plan set 'PLANS/", "task.box.org' SESSIONS CURRENT... claude:s2`", "replaces"}},
 		{name: "missing session", deny: true},
 		{name: "no plan", session: "s1", noPlan: true, deny: true,
-			reasons: []string{"`agent-plan new --title TITLE --worktree 'LINKED' --session claude:s1`"}},
+			reasons: []string{"`agent-plan new --title TITLE --slug SLUG --worktree 'LINKED' --session claude:s1`"}},
 		// The session's plan names another worktree, so the worktree goes
 		// into that plan's WORKTREES.
 		{name: "worktree missing from the session's plan", session: "s1", association: "MAIN", deny: true,

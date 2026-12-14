@@ -243,7 +243,7 @@ func unassociatedRefusal(c plans.Config, in input, top string, association *plan
 			"list. Or work in your own task worktree.", shellQuote(own.Plan), shellQuote(top), partFlag(*own))
 	}
 	return unassociated + fmt.Sprintf("Record this session and the worktree in a plan of their own with "+
-		"`agent-plan new --title TITLE --worktree %s --session %s`, or work in your own task worktree.", shellQuote(top), session)
+		"`agent-plan new --title TITLE --slug SLUG --worktree %s --session %s`, or work in your own task worktree.", shellQuote(top), session)
 }
 
 // sessionPlan is the newest plan file naming session, or nil.
