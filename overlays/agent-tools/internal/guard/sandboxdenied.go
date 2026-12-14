@@ -60,7 +60,9 @@ func checkSandboxDenied(ctx context.Context, words []string, expands []bool, sub
 	for _, revs := range rewrites(ctx, sub, rest, g) {
 		// The guard runs outside the sandbox: a revision git diff read as
 		// an option, such as --output=FILE, would write where the
-		// sandbox forbids. The command itself fails on such a revision.
+		// sandbox forbids, so a revision beginning with - goes unjudged.
+		// Git rejects most such targets itself, but --onto takes a ref
+		// whose name begins with -, and that rebase runs unjudged.
 		if slices.ContainsFunc(revs, func(r string) bool { return strings.HasPrefix(r, "-") && r != headOnlyKept }) {
 			continue
 		}
@@ -135,8 +137,9 @@ func rewrites(ctx context.Context, sub string, rest []string, g gitState) [][]st
 		// name, which subValueFlags skips; a new branch without one writes
 		// nothing. switch --orphan, which takes no start point and removes
 		// every tracked file, goes unjudged. checkout of one word that
-		// names no commit restores a path; its diff then fails, comparing
-		// nothing.
+		// names no commit restores a path, and its diff fails; one naming
+		// a tree but no commit is compared all the same, though git then
+		// refuses to switch to it.
 		if changes, word := branchWords(sub, rest); !changes && word == "" {
 			return nil
 		}
