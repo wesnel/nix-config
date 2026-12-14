@@ -51,8 +51,12 @@ func (r Result) NextSteps() string {
 		"worktree's git data.\n"+
 		"2. Record the worktree in the plan with `agent-plan set PLAN WORKTREES CURRENT... %s` (add `--part ID` "+
 		"for a part's file), CURRENT being the worktrees its WORKTREES names now: set replaces the whole list.\n",
-		r.main, r.Worktree, r.Worktree)
+		r.main, r.Worktree, shellQuote(r.Worktree))
 }
+
+// shellQuote is s as one word to the shell, which git's branch names, and
+// so worktree paths, can need: git takes `$` in one.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // Sessions are the Claude Code sessions running on this host, which Create
 // names when the branch it is asked for is checked out where one works.
@@ -138,9 +142,10 @@ func checkedOut(b branch, path string, sessions []session) error {
 				"which `ListAgents` lists by its name", s.pid, s.id))
 		}
 	}
-	return refusal.New("branch %s is already checked out in %s, where %s works. Hand the work to that "+
-		"session with `SendMessage`, its `to` the name `ListAgents` gives it, rather than open a second "+
-		"session in the same worktree; or name another branch", b, path, strings.Join(named, " and "))
+	return refusal.New("branch %s is already checked out in %s, where %s works. Where that session made "+
+		"your plan's commits (`agent-plan commits`) or you started it with `agent-spawn`, hand the work to it "+
+		"with `SendMessage`, its `to` the name `ListAgents` gives it, rather than open a second session in the "+
+		"same worktree; otherwise name another branch", b, path, strings.Join(named, " and "))
 }
 
 // repo is a directory in the repository git acts on, and where git runs.

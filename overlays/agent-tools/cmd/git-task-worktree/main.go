@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/wesnel/agent-tools/internal/cli"
@@ -65,9 +66,16 @@ func main() {
 	if err == nil {
 		result, err = taskworktree.Create(ctx, dir, root, taskworktree.ClaudeSessions(e), args[0], args[1])
 	}
-	code := cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr)
+	os.Exit(report(result, err, os.Stdout, os.Stderr))
+}
+
+// report writes result's JSON, or err, and once a worktree is made the
+// coordinator's next steps on stderr, leaving stdout to the JSON scripts
+// parse; it returns the exit status.
+func report(result taskworktree.Result, err error, stdout, stderr io.Writer) int {
+	code := cli.Report("git-task-worktree", result, err, 0, stdout, stderr)
 	if code == 0 {
-		fmt.Fprint(os.Stderr, result.NextSteps())
+		fmt.Fprint(stderr, result.NextSteps())
 	}
-	os.Exit(code)
+	return code
 }

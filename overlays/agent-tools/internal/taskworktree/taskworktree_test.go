@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -32,7 +34,7 @@ const localConfig = "local\x00core.repositoryformatversion\n0\x00local\x00core.f
 // branchNames is git's `check-ref-format --branch` of each name the tests
 // give: the name back where git takes it, and its error otherwise.
 var branchNames = map[string]bool{
-	"topic/one": true, "topic": true, "x/y": true,
+	"topic/one": true, "topic": true, "x/y": true, "topic/$draft": true,
 	"-f": false, "a..b": false, "@{-1}": false, "../out": false, "": false,
 }
 
@@ -240,8 +242,30 @@ func TestRoot(t *testing.T) {
 	})
 }
 
+func TestClaudeSessions(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	s := ClaudeSessions(env.New(home, "HOME="+home))
+	if want := filepath.Join(home, ".claude", "sessions"); s.Dir != want {
+		t.Errorf("sessions dir %q, want %q, where Claude Code keeps its records", s.Dir, want)
+	}
+	if !s.Alive(os.Getpid()) {
+		t.Errorf("this test's process %d is not alive", os.Getpid())
+	}
+	// A process that has exited and been reaped no longer exists.
+	cmd := exec.CommandContext(t.Context(), "true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if s.Alive(cmd.Process.Pid) {
+		t.Errorf("exited process %d is alive", cmd.Process.Pid)
+	}
+}
+
 func TestCreate(t *testing.T) {
+	t.Parallel()
 	t.Run("makes the branch from BASE and its worktree", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		got, err := f.create(t, "topic/one", "origin/main")
 		if err != nil {
@@ -257,6 +281,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("says what a coordinator does next", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		got, err := f.create(t, "topic/one", "origin/main")
 		if err != nil {
@@ -273,7 +298,7 @@ func TestCreate(t *testing.T) {
 		for _, want := range []string{
 			"main checkout, " + top, "EnterWorktree", "`path` " + got.Worktree,
 			"ExitWorktree", "`action` `keep`", "before spawning a sub-agent",
-			"`agent-plan set PLAN WORKTREES CURRENT... " + got.Worktree + "`", "replaces",
+			"`agent-plan set PLAN WORKTREES CURRENT... '" + got.Worktree + "'`", "replaces",
 		} {
 			if !strings.Contains(steps, want) {
 				t.Errorf("next steps %q do not name %q", steps, want)
@@ -281,7 +306,22 @@ func TestCreate(t *testing.T) {
 		}
 	})
 
+	t.Run("quotes the worktree in the command it prints", func(t *testing.T) {
+		t.Parallel()
+		// git takes $ in a branch name, and the shell the command is
+		// pasted into would expand it.
+		f := newFixture(t, "src/repo")
+		got, err := f.create(t, "topic/$draft", "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "`agent-plan set PLAN WORKTREES CURRENT... '" + got.Worktree + "'`"; !strings.Contains(got.NextSteps(), want) {
+			t.Errorf("next steps %q do not name %q", got.NextSteps(), want)
+		}
+	})
+
 	t.Run("writes the JSON it wrote before", func(t *testing.T) {
+		t.Parallel()
 		// Scripts parse the JSON on stdout, so the next steps, which go
 		// to stderr, add no key to it.
 		f := newFixture(t, "src/repo")
@@ -303,6 +343,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a worktree in the main checkout", func(t *testing.T) {
+		t.Parallel()
 		// The main checkout is where the task worktrees go, so the
 		// worktree would be inside it.
 		f := newFixture(t, "worktrees/repo")
@@ -312,6 +353,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a worktree in the main checkout reached through a link", func(t *testing.T) {
+		t.Parallel()
 		// root/repo is a link to the main checkout, so the worktree's path
 		// names the main checkout only once the link is resolved.
 		f := newFixture(t, "src/repo")
@@ -327,6 +369,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a worktree whose path leads out of the root through a link", func(t *testing.T) {
+		t.Parallel()
 		// A sandboxed agent can write root, so a link there could send the
 		// worktree, made outside the sandbox, anywhere.
 		f := newFixture(t, "src/repo")
@@ -343,6 +386,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("checks out with git-lfs told to leave pointers alone", func(t *testing.T) {
+		t.Parallel()
 		// git-lfs, run as a filter by the operator's global config, reads
 		// GIT_LFS_SKIP_SMUDGE; without it, it would download outside the
 		// sandbox.
@@ -357,6 +401,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("recovers a branch an earlier attempt left without a worktree", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		// What a sandboxed `git worktree add -b` leaves: the branch, and
 		// no worktree.
@@ -373,6 +418,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a branch that exists elsewhere than BASE", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		f.refs["refs/heads/topic"] = secondID
 		_, err := f.create(t, "topic", "origin/main")
@@ -381,6 +427,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a branch checked out in another worktree", func(t *testing.T) {
+		t.Parallel()
 		// No session works there, so the refusal says to enter it.
 		f := newFixture(t, "src/repo")
 		linked := f.checkedOut(t, "", "topic")
@@ -393,6 +440,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("names the live session working in the worktree that has the branch", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		linked := f.checkedOut(t, "", "topic", 101, 103)
 		// 101 works in the worktree, 102 did and has exited, and 103 works
@@ -402,7 +450,9 @@ func TestCreate(t *testing.T) {
 		f.session(t, 103, `{"pid":103,"sessionId":"cccc","cwd":"`+linked+`-other","name":"elsewhere"}`)
 		f.session(t, 104, `not json`)
 		_, err := f.create(t, "topic", "origin/main")
-		wantRefusal(t, err, linked, "`builder-one`", "SendMessage", "second session")
+		// AGENTS.md lets a session message only the sessions that made its
+		// plan's commits or that it started.
+		wantRefusal(t, err, linked, "`builder-one`", "SendMessage", "second session", "`agent-plan commits`", "`agent-spawn`")
 		for _, other := range []string{"exited-one", "elsewhere"} {
 			if strings.Contains(err.Error(), other) {
 				t.Errorf("refusal %q names session %s, which does not work in %s", err, other, linked)
@@ -412,6 +462,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("names a live session without a name by its process", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		linked := f.checkedOut(t, "", "topic", 105)
 		f.session(t, 105, `{"pid":105,"sessionId":"dddd","cwd":"`+linked+`"}`)
@@ -421,6 +472,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("names the live session in the branch's own task worktree", func(t *testing.T) {
+		t.Parallel()
 		// The branch's worktree is where this command would put it, as
 		// when the command made it, so that path exists too.
 		f := newFixture(t, "src/repo")
@@ -432,6 +484,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a BASE that is no ref", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		for _, base := range []string{firstID, "origin/main~1", "nonesuch", "--orphan"} {
 			_, err := f.create(t, "topic", base)
@@ -441,6 +494,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("refuses a BRANCH git takes for no branch name", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, "src/repo")
 		for _, branch := range []string{"-f", "a..b", "@{-1}", "../out", ""} {
 			_, err := f.create(t, branch, "origin/main")
