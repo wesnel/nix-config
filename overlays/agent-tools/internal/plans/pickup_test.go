@@ -88,6 +88,26 @@ func TestPickup(t *testing.T) {
 		}
 	})
 
+	// Another host's plan is that host's to pick up: the refusal changes
+	// nothing and prints the line to paste there.
+	t.Run("refused/another host's plan", func(t *testing.T) {
+		c := testConfig(t)
+		made := newPlan(t, Config{Dir: c.Dir, Host: "other"}, "x")
+		p, err := c.Open(made.File())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := planFiles(t, p)
+		_, err = p.Pickup("claude:fresh", later)
+		isRefusal(t, "a pickup of another host's plan", err)
+		if err != nil && (!strings.Contains(err.Error(), "on other") || !strings.Contains(err.Error(), "`agent-plan pickup 20261014130500-x.other`") || strings.Contains(err.Error(), c.Dir)) {
+			t.Errorf("the refusal does not print the line to run on the owner host: %v", err)
+		}
+		if after := planFiles(t, p); after != before {
+			t.Errorf("the refused pickup changed the plans:\n%s\nwant\n%s", after, before)
+		}
+	})
+
 	t.Run("refused/no session", func(t *testing.T) {
 		_, n, _ := carried(t)
 		_, err := n.Pickup("", later)

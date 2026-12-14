@@ -23,11 +23,12 @@ func pickupPrompt(p Plan) string {
 // STATUS working, and returns what the session reads first: the skills
 // the plan works under, its open follow-ups, and its brief. A plan halted
 // after planning is picked up as it is; one whose work was carried on is
-// refused, naming the plan that holds it. A second run in the same
-// session changes nothing.
+// refused, naming the plan that holds it, and so is another host's plan,
+// with the line to run on that host. A second run in the same session
+// changes nothing.
 func (p Plan) Pickup(session string, now time.Time) (string, error) {
-	if err := p.checkOwn(); err != nil {
-		return "", err
+	if !p.Own {
+		return "", refusal.New("%s is %s's plan, and only agent-plan on %s writes its files. Pick it up in a session on %s: %s", p.Name, p.Host, p.Host, p.Host, pickupLine(p.Name))
 	}
 	if session == "" {
 		return "", refusal.New("pickup adds the session it runs in to %s, and none is named. Run it in a Claude Code or Codex session, or pass `--session HARNESS:ID`", p.Name)
