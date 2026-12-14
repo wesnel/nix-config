@@ -332,8 +332,7 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	}
 	checkedOut := name
 	if made != "" {
-		// Only a worktree git shows is filed, and only then are the plans
-		// read: a call that failed to make one costs the hook no scan.
+		// Only a worktree git shows is filed.
 		real, err := filepath.EvalSymlinks(made)
 		if err != nil || toplevel(ctx, real) != real {
 			made = ""
@@ -359,7 +358,7 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	if made == "" && value == "" {
 		return
 	}
-	p, part, ok := factPlan(ctx, c, session, g.dir, checkedOut, made)
+	p, part, ok := factPlan(ctx, c, session, g, checkedOut)
 	if !ok {
 		return
 	}
@@ -400,18 +399,18 @@ func branchValue(ctx context.Context, state gitState, name, start string, switch
 	return start + ".." + name
 }
 
-// factPlan is the plan and part a git call in dir files what it made in.
-// For a worktree made at path made, with branch checked out, it is the
-// one plans.Config.LocateMade gives: the plan Locate finds for the session
-// and dir's worktree, except that a plan found through dir's worktree
+// factPlan is the plan and part the git call g files what it made in. For
+// a git worktree add, whether or not its path resolved, it is the one
+// plans.Config.LocateMade gives for branch: the plan Locate finds for the
+// session and g's worktree, except that a plan found through g's worktree
 // takes it only where that plan names branch already or is the session's
-// one plan in progress, and otherwise it goes nowhere. For a branch alone
-// it is the plan of the session or of dir's worktree.
-func factPlan(ctx context.Context, c plans.Config, session, dir, branch, made string) (plans.Plan, string, bool) {
-	if made == "" {
-		return locateFactPlan(ctx, c, session, dir)
+// one plan in progress, and otherwise it goes nowhere. For a branch made
+// by any other call it is the plan of the session or of g's worktree.
+func factPlan(ctx context.Context, c plans.Config, session string, g gitCall, branch string) (plans.Plan, string, bool) {
+	if g.sub != "worktree" {
+		return locateFactPlan(ctx, c, session, g.dir)
 	}
-	return c.LocateMade(ctx, session, toplevel(ctx, dir), branch)
+	return c.LocateMade(ctx, session, toplevel(ctx, g.dir), branch)
 }
 
 // recordWorktreeFact files the worktree a `git worktree add` made at path,

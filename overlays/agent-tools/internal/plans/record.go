@@ -68,8 +68,9 @@ func (c Config) locateIn(session string, found []Found) (p Plan, part string, ok
 }
 
 // LocateMade is where a worktree made by a command session ran in the
-// worktree at top goes, with branch, the branch it has checked out ("" for
-// none): the plan and part Locate finds, unless it found them through top,
+// worktree at top goes, with branch, the branch the command named or, where
+// it named none, the one the worktree has checked out ("" for none): the
+// plan and part Locate finds, unless it found them through top,
 // a linked worktree the plan names, rather than through session alone.
 // Such a plan takes it only where one of its files names branch already
 // or it is the one plan in progress that names session. A session starting
@@ -77,8 +78,11 @@ func (c Config) locateIn(session string, found []Found) (p Plan, part string, ok
 // that worktree's plan, and the plan made for it would then be linked to
 // that one on the branch; agent-plan new files it in the plan it is for.
 //
-// It reads the plans once, as Locate does: the post hook runs it after a
-// git worktree add that succeeded and made a worktree outside scratch.
+// It reads the plans once, as Locate does. The post hook runs it for a
+// git worktree add in a repository outside scratch whose path git shows as
+// a worktree's top, or whose branch git shows. A worktree already at that
+// path when the command ran passes the same check, so a failed add can
+// still reach it.
 func (c Config) LocateMade(ctx context.Context, session, top, branch string) (p Plan, part string, ok bool) {
 	linked := linkedWorktree(ctx, top)
 	worktree := top
