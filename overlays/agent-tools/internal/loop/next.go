@@ -220,15 +220,11 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string, workt
 	if !unsigned && onGitHub == tip && !folds {
 		return Done{Kind: "complete", Branch: branch, Why: fmt.Sprintf("GitHub has its signed tip, in #%d", pr), PR: pr}, nil
 	}
-	list, err := worktrees()
+	where, err := passWorktree(worktrees, branch)
 	if err != nil {
 		return nil, err
 	}
-	where, err := list.Of(branch)
-	if err != nil {
-		return nil, err
-	}
-	pass := fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
+	pass :=fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {
 	case unsigned:
@@ -264,6 +260,16 @@ func bodilessFixups(ctx context.Context, start, tip string) ([]string, error) {
 		}
 	}
 	return bodiless, nil
+}
+
+// passWorktree is the worktree a pass of branch runs in, from the listing
+// worktrees reads (signpass.Worktrees.Of).
+func passWorktree(worktrees func() (*signpass.Worktrees, error), branch string) (string, error) {
+	list, err := worktrees()
+	if err != nil {
+		return "", err
+	}
+	return list.Of(branch)
 }
 
 // nextSquash is the step of branch, signed and on GitHub at its tip in pull
