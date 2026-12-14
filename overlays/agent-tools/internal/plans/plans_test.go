@@ -267,6 +267,14 @@ func TestOpen(t *testing.T) {
 		}, "P1"},
 		"log":  {func(_ *testing.T, p Plan) string { return p.log() }, ""},
 		"name": {func(*testing.T, Plan) string { return "20261014130500-x.box" }, ""},
+		// A line printed on another host names its plans directory, which
+		// this host lacks: the file of that name here is the plan.
+		"path printed on another host": {func(t *testing.T, p Plan) string {
+			return filepath.Join(t.TempDir(), "other-host", filepath.Base(p.file("")))
+		}, ""},
+		"part path printed on another host": {func(t *testing.T, p Plan) string {
+			return filepath.Join(t.TempDir(), "other-host", filepath.Base(p.file("P1")))
+		}, "P1"},
 	} {
 		t.Run("by "+name, func(t *testing.T) {
 			cfg, p := withPart(t)
@@ -288,6 +296,9 @@ func TestOpen(t *testing.T) {
 		"another file in the directory": func(dir, _ string) string { return filepath.Join(dir, "notes.org") },
 		"path out of the directory":     func(dir, _ string) string { return dir + "/../../elsewhere" },
 		"unknown name":                  func(string, string) string { return "2026-10-14-y.box" },
+		"missing path to no plan here": func(_, outside string) string {
+			return filepath.Join(outside, "other-host", "2026-10-14-y.box.org")
+		},
 	} {
 		t.Run("refused/"+name, func(t *testing.T) {
 			c, _ := withPart(t)
