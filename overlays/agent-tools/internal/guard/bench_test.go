@@ -34,15 +34,20 @@ func BenchmarkBaseline(b *testing.B) {
 	if !filepath.IsAbs(gitPath) {
 		b.Skipf("%s is not an absolute path to git; run as %s=/abs/path/to/git go test -run '^$' -bench BenchmarkBaseline ./internal/guard", benchGit, benchGit)
 	}
-	top := benchRepo(b, gitPath)
+	top, linked := benchRepo(b, gitPath)
 	// The guard finds git on its Env's PATH, as it does in a real run.
 	bin := b.TempDir()
 	if err := os.Symlink(gitPath, filepath.Join(bin, "git")); err != nil {
 		b.Fatal(err)
 	}
 	base := env.With(b.Context(), guardEnv().Set("PATH="+bin+string(os.PathListSeparator)+testBin))
-	for _, command := range []string{"git rebase main", "git status"} {
-		event, err := json.Marshal(map[string]any{"session_id": "s", "tool_name": "Bash", "cwd": top,
+	// checkout runs in the linked worktree: the guard refuses changing
+	// branch in the main checkout.
+	for _, p := range []struct{ command, cwd string }{
+		{"git rebase main", top}, {"git merge main", top}, {"git checkout main", linked}, {"git status", top},
+	} {
+		command := p.command
+		event, err := json.Marshal(map[string]any{"session_id": "s", "tool_name": "Bash", "cwd": p.cwd,
 			"tool_input": map[string]string{"command": command}})
 		if err != nil {
 			b.Fatal(err)
@@ -70,11 +75,16 @@ func BenchmarkBaseline(b *testing.B) {
 // benchRepo makes, under b's temporary directory, a repository whose main
 // and topic each have commits since they forked, none of them changing a
 // path the sandbox denies, though the tree holds some; topic is checked
-// out. It returns the repository's top.
-func benchRepo(b *testing.B, gitPath string) string {
+// out, and a linked worktree has branch side, at topic, checked out. It
+// returns the repository's top and the linked worktree's.
+func benchRepo(b *testing.B, gitPath string) (top, linked string) {
 	b.Helper()
-	top, err := filepath.EvalSymlinks(b.TempDir())
+	root, err := filepath.EvalSymlinks(b.TempDir())
 	if err != nil {
+		b.Fatal(err)
+	}
+	top, linked = filepath.Join(root, "repo"), filepath.Join(root, "linked")
+	if err := os.Mkdir(top, 0o755); err != nil {
 		b.Fatal(err)
 	}
 	vars := gitenv.WithoutConfig(os.Environ())
@@ -116,7 +126,8 @@ func benchRepo(b *testing.B, gitPath string) string {
 		run("commit", "-q", "-m", fmt.Sprintf("main %d", i))
 	}
 	run("switch", "-q", "topic")
-	return top
+	run("worktree", "add", "-q", "-b", "side", linked, "topic")
+	return top, linked
 }
 
 // runGit runs gitPath with args in dir, if given, under vars, nil being
