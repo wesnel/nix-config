@@ -7,6 +7,12 @@
 }:
 with lib; let
   cfg = config.wgn.home.git;
+  linux = pkgs.stdenv.hostPlatform.isLinux;
+
+  # On Linux sops-nix renders git.inc under /run/user, which the agents'
+  # sandboxes deny whole: Codex's cannot carve a read out of it there, so
+  # git reads this copy instead, rewritten each time sops-nix renders.
+  identity = "${config.xdg.stateHome}/git/identity.inc";
 in {
   options.wgn.home.git = {
     enable = mkEnableOption "Enables my Git setup for home-manager";
@@ -34,6 +40,11 @@ in {
       };
     };
 
+    # A script, so systemd parses no user path for spaces or % specifiers.
+    systemd.user.services.sops-nix.Service.ExecStartPost = mkIf linux "${pkgs.writeShellScript "git-identity" ''
+      exec ${getExe' pkgs.coreutils "install"} -D -m 0600 ${escapeShellArg config.sops.templates."git.inc".path} ${escapeShellArg identity}
+    ''}";
+
     programs.delta = {
       enable = true;
       enableGitIntegration = true;
@@ -46,7 +57,10 @@ in {
       includes =
         [
           {
-            path = config.sops.templates."git.inc".path;
+            path =
+              if linux
+              then identity
+              else config.sops.templates."git.inc".path;
           }
           # TODO: Add work-specific git config using includes.*.condition
         ]

@@ -133,13 +133,9 @@ with lib; let
   # The shared denies Codex leaves out, which the assertion names so that
   # no other goes missing.
   omittedDenies =
-    # They hold the git.inc template, which git must read; deniedPaths
-    # denies everything else under them instead.
-    optional (sandboxLists.allowedReads != []) (
-      if darwin
-      then "/private/var/folders/*/*/T/secrets.d"
-      else "/run/user"
-    )
+    # It holds the git.inc template, which git must read on macOS;
+    # deniedPaths denies everything else under it instead.
+    optional (sandboxLists.allowedReads != []) "/private/var/folders/*/*/T/secrets.d"
     # Under ~/.ssh, which is denied whole.
     ++ [plans.repository.key];
 
@@ -547,18 +543,17 @@ in {
             denied = p: (profile.filesystem.${p} or null) == "deny";
             filters = cfg.sandbox.shell_environment_policy.filters or {};
             coveredByDeny = path: any (p: denied p && codexDenies p path) (attrNames profile.filesystem);
-            # Paths under where sops-nix decrypts: git.inc stays readable,
-            # and every other one, named or not, is denied.
+            # Paths under where sops-nix decrypts: on macOS git.inc stays
+            # readable, and every other one, named or not, is denied.
             secretSamples = let
               root =
                 if darwin
                 then "/private/var/folders/ab/cd/T/secrets.d"
                 else "/run/user/1000/secrets.d";
             in {
-              allowed = optionals (sandboxLists.allowedReads != []) (
-                map (n: "${root}/${n}/rendered/git.inc") ["1" "111" "11111111111111111111"]
-                ++ optionals (!darwin) ["/run/user/11111111111111111111/secrets.d/111/rendered/git.inc"]
-              );
+              allowed =
+                optionals (sandboxLists.allowedReads != [])
+                (map (n: "${root}/${n}/rendered/git.inc") ["1" "111" "11111111111111111111"]);
               denied =
                 [
                   "${root}/age-keys.txt"
@@ -589,6 +584,12 @@ in {
             && !(any denied omittedDenies)
             && all coveredByDeny secretSamples.denied
             && !(any coveredByDeny secretSamples.allowed)
+            # Codex's Linux sandbox walks the directory above each deny glob
+            # when it starts, and stops on any entry it cannot read, such as
+            # systemd's /run/user/UID/systemd/inaccessible; a glob there also
+            # hides only regular files, never an agent's socket. So /run/user
+            # is denied whole, with no glob under it.
+            && (darwin || (denied "/run/user" && !(any (hasPrefix "/run/user/") (attrNames profile.filesystem))))
             && (profile.filesystem.${sandboxLists.worktrees} or null) == "write"
             && coveredByDeny "${config.home.homeDirectory}/.claude/worktrees/x/.env"
             # Codex refuses to start on a glob key with any access but
