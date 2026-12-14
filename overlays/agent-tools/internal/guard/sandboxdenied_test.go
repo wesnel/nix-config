@@ -54,6 +54,7 @@ func TestSandboxDenied(t *testing.T) {
 		diff("", 0, "HEAD", "kept"),
 		diff(skill+"\x00", 0, "kept...HEAD"),
 		diff(skill+"\x00", 0, "HEAD", "refs/remotes/origin/main"),
+		diff("", 0, "HEAD", "refs/remotes/origin/clean"),
 		diff(".claude/hooks/later\x00", 0, "HEAD...later"),
 		// What git says of an option's value read as the target.
 		diff("", 128, "HEAD", "merge"),
@@ -120,6 +121,9 @@ func TestSandboxDenied(t *testing.T) {
 		{name: "merge of several heads, judged by the first that changes a denied path", command: "git merge main later", deny: true,
 			not: ".claude/hooks/later"},
 		{name: "pull of a named remote and branch changing a denied path", command: "git pull origin main", deny: true},
+		// Its upstream changes a denied path; a guard that judged the
+		// upstream would refuse.
+		{name: "pull of a named remote and branch changing no denied path", command: "git pull origin clean"},
 		{name: "rebase onto a word shaped like an option, never given to diff", command: "git rebase --onto=--output=x main"},
 		{name: "rebase onto a separate word shaped like an option, never given to diff", command: "git rebase --onto --output=x main"},
 		{name: "reset --hard to a word after -- shaped like an option, never given to diff", command: "git reset --hard -- --output=x"},
