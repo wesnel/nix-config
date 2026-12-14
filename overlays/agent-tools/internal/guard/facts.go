@@ -326,20 +326,12 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 
 func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
 	name, start, switched := newBranch(g)
-	made := newWorktree(ctx, g)
-	if (made == "" && name == "") || inScratchRepo(ctx, g.dir) {
+	dest := newWorktree(ctx, g)
+	if (dest == "" && name == "") || inScratchRepo(ctx, g.dir) {
 		return
 	}
 	checkedOut := name
-	if made != "" {
-		// Only a worktree git shows is filed.
-		real, err := filepath.EvalSymlinks(made)
-		if err != nil || toplevel(ctx, real) != real {
-			made = ""
-		} else {
-			made = real
-		}
-	}
+	made := shownWorktree(ctx, dest)
 	if made != "" && (name == "" || strings.ContainsAny(name, "$`")) {
 		// The command's words keep a variable such as "$topic"
 		// unexpanded, so its branch is the new worktree's HEAD. A name
@@ -369,6 +361,19 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
 		c.LinkEvidence(ctx, p.File(), now)
 	}
+}
+
+// shownWorktree is path with its links resolved where git shows a
+// worktree's top there, and "" otherwise: only such a worktree is filed.
+func shownWorktree(ctx context.Context, path string) string {
+	if path == "" {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || toplevel(ctx, real) != real {
+		return ""
+	}
+	return real
 }
 
 // branchValue is the BRANCHES value, start..name, for the branch name a
