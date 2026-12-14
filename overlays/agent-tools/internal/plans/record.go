@@ -77,8 +77,8 @@ func (c Config) locateIn(session string, found []Found) (p Plan, part string, ok
 // that worktree's plan, and the plan made for it would then be linked to
 // that one on the branch; agent-plan new files it in the plan it is for.
 //
-// It reads the plans once, as Locate does: the post hook runs it after
-// every git worktree add.
+// It reads the plans once, as Locate does: the post hook runs it after a
+// git worktree add that succeeded and made a worktree outside scratch.
 func (c Config) LocateMade(ctx context.Context, session, top, branch string) (p Plan, part string, ok bool) {
 	linked := linkedWorktree(ctx, top)
 	worktree := top

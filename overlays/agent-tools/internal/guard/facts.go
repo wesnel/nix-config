@@ -332,8 +332,20 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	}
 	checkedOut := name
 	if made != "" {
-		// The new worktree's HEAD is the branch as git made it: the
-		// command's words keep a variable such as "$topic" unexpanded.
+		// Only a worktree git shows is filed, and only then are the plans
+		// read: a call that failed to make one costs the hook no scan.
+		real, err := filepath.EvalSymlinks(made)
+		if err != nil || toplevel(ctx, real) != real {
+			made = ""
+		} else {
+			made = real
+		}
+	}
+	if made != "" && (name == "" || strings.ContainsAny(name, "$`")) {
+		// The command's words keep a variable such as "$topic"
+		// unexpanded, so its branch is the new worktree's HEAD. A name
+		// spelled out is kept: the chain may have switched the worktree
+		// since.
 		if head, _ := (gitState{dir: made}).run(ctx, "branch", "--show-current"); head != "" {
 			checkedOut = head
 			if name != "" {
@@ -351,7 +363,7 @@ func recordBranchFact(ctx context.Context, c plans.Config, session string, g git
 	if !ok {
 		return
 	}
-	recordWorktreeFact(ctx, p, part, made, now)
+	recordWorktreeFact(p, part, made, now)
 	if value == "" {
 		return
 	}
@@ -403,16 +415,12 @@ func factPlan(ctx context.Context, c plans.Config, session, dir, branch, made st
 }
 
 // recordWorktreeFact files the worktree a `git worktree add` made at path,
-// "" for none, in part of p, once git shows a worktree there.
-func recordWorktreeFact(ctx context.Context, p plans.Plan, part, path string, now time.Time) {
+// its top with links resolved, "" for none, in part of p.
+func recordWorktreeFact(p plans.Plan, part, path string, now time.Time) {
 	if path == "" {
 		return
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil || toplevel(ctx, real) != real {
-		return
-	}
-	p.AddToProperty(part, "WORKTREES", real, now)
+	p.AddToProperty(part, "WORKTREES", path, now)
 }
 
 func recordPushFacts(ctx context.Context, c plans.Config, session, cwd, command string, texts []string, now time.Time) {

@@ -370,6 +370,10 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 		command      string
 		// existing is a branch the command checks out rather than makes.
 		existing string
+		// headAs is the branch the new worktree has checked out when the
+		// hook runs, where the command's chain switched it after making
+		// it; "" for next.
+		headAs string
 		// part and plan are the part's and the plan's own WORKTREES and
 		// BRANCHES after the call, with NEXT for the new worktree.
 		part, plan [2]string
@@ -385,6 +389,9 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 			part: [2]string{"LINKED NEXT", "main..part"}, plan: [2]string{"MAIN", "main..loop main..next"}},
 		{name: "in the worktree's plan where it names a branch the command spells with a variable", otherStatus: "working",
 			named: "main..next", command: `topic=next; git worktree add -b "$topic" ../next`,
+			part: [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop main..next"}},
+		{name: "in the worktree's plan where it names the branch the command spells, though the worktree has since switched", otherStatus: "working",
+			named: "main..next", command: "git worktree add -b next ../next", headAs: "later",
 			part: [2]string{"LINKED NEXT", "main..part part..next"}, plan: [2]string{"MAIN", "main..loop main..next"}},
 		{name: "in the worktree's plan where it is the session's only plan in progress", otherStatus: "handed-back",
 			command: "git worktree add -b next ../next",
@@ -440,7 +447,12 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 			if c.existing != "" {
 				main.repo.branch(c.existing, main.head)
 			}
-			main.repo.add(next, "next")
+			if c.headAs != "" {
+				main.repo.branch("next", main.head)
+				main.repo.add(next, c.headAs)
+			} else {
+				main.repo.add(next, "next")
+			}
 			postHook(t, ctx, claudeEvent("s1", dir, c.command, ""))
 
 			names := strings.NewReplacer("MAIN", main.top, "LINKED", linked.top, "NEXT", next)
