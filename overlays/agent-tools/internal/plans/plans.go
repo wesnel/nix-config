@@ -512,7 +512,7 @@ func (p Plan) checkOwn() error {
 }
 
 // Open finds the plan arg names: one of its files under the plans
-// directory, or its name.
+// directory, its name, or its file's path printed on another host.
 func (c Config) Open(arg string) (Plan, error) {
 	p, _, err := c.OpenFile(arg)
 	return p, err
