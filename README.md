@@ -1080,12 +1080,11 @@ server named after a reviewed service names the reviewed server.
 
 The browser is sent back to `http://localhost:8090/oauth/callback` on the
 machine running the proxy. On one without a browser, such as the devbox,
-authorize over SSH with that port forwarded, and open the URL it logs on
-the machine running SSH:
-
-``` sh
-ssh -L 8090:localhost:8090 devbox mcp-proxy-authorize linear
-```
+run `mcp-proxy-authorize linear` there over SSH or Mosh and open the URL it
+logs in a browser anywhere. The page it is sent back to will fail to load;
+copy that page's address from the browser's address bar, paste it into
+`mcp-proxy-authorize` and press Enter. A pasted address is accepted only
+with the state of the sign-in it is waiting for.
 
 Run `mcp-proxy-authorize` again if a server's token stops being accepted.
 The proxy logs to `~/.local/state/mcp-proxy.log`.
