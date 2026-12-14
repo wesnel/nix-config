@@ -15,8 +15,9 @@ with lib; let
 
   # The role agents (llm.agentFiles): the sub-agents the
   # coordinate-subagents skill starts, linked into ~/.claude/agents, and the
-  # headless reviewers agent-review runs from review-agents.json. A
-  # reviewer's file names its tools and the hook that keeps it to reading,
+  # headless reviewers agent-review runs from review-agents.json, which adds
+  # Edit and Write for some (reviewAgents). A reviewer's file names its
+  # tools and the hook that keeps it to reading,
   # `@guard@ guard --reviewer`, with `onFailure: block`, which Claude Code's
   # frontmatter hooks take as its settings' hooks do.
   focusReviewers = llm.focusReviewers pkgs;
@@ -110,33 +111,46 @@ with lib; let
   # the text of the supported skills its agent file's `skills:` lists, so a
   # reviewer run with `--setting-sources ""` has them whether or not it
   # finds skills by name; the agent file installed for sub-agents keeps
-  # them as `skills:`.
-  reviewAgents = pkgs.runCommand "review-agents.json" {
-    nativeBuildInputs = [pkgs.jq];
-    json = builtins.toJSON (genAttrs (focusReviewers ++ ["adversarial-reviewer" "review-guide" "diagrammer"]) (name: let
-      a = agentFile name;
-    in {
-      description = a.field "description";
-      prompt = assert assertMsg (all (skill: headlessSkills ? ${skill}) a.skills)
-      "claude: ./agents/${name}.md lists an unsupported skill, which its headless prompt would leave out";
-        a.prompt + concatMapStrings (skill: "\n" + skillBody skill) a.skills;
-      tools = splitString ", " (a.field "tools");
-      model = a.field "model";
-      hooks.PreToolUse = [
-        {
-          matcher = "*";
-          hooks = [
-            {
-              type = "command";
-              command = reviewerHook;
-              # A hook that cannot run denies the call.
-              onFailure = "block";
-            }
-          ];
-        }
-      ];
-    }));
-  } ''jq -e . <<<"$json" > $out'';
+  # them as `skills:`. The reviewers that try to break a change (`editors`)
+  # also get Edit and Write here alone, to write a mutant in the throwaway
+  # checkout agent-review makes, the only place the guard's reviewer role
+  # lets them write; the agent files keep reading only, since an
+  # interactive sub-agent reviewer runs in the work under review. The
+  # build fails if any other entry can write a file.
+  reviewAgents = let
+    editors = focusReviewers ++ ["adversarial-reviewer"];
+  in
+    pkgs.runCommand "review-agents.json" {
+      nativeBuildInputs = [pkgs.jq];
+      editors = builtins.toJSON editors;
+      json = builtins.toJSON (genAttrs (editors ++ ["review-guide" "diagrammer"]) (name: let
+        a = agentFile name;
+      in {
+        description = a.field "description";
+        prompt = assert assertMsg (all (skill: headlessSkills ? ${skill}) a.skills)
+        "claude: ./agents/${name}.md lists an unsupported skill, which its headless prompt would leave out";
+          a.prompt + concatMapStrings (skill: "\n" + skillBody skill) a.skills;
+        tools = splitString ", " (a.field "tools") ++ optionals (elem name editors) ["Edit" "Write"];
+        model = a.field "model";
+        hooks.PreToolUse = [
+          {
+            matcher = "*";
+            hooks = [
+              {
+                type = "command";
+                command = reviewerHook;
+                # A hook that cannot run denies the call.
+                onFailure = "block";
+              }
+            ];
+          }
+        ];
+      }));
+    } ''
+      jq -e . <<<"$json" > $out
+      jq -e --argjson editors "$editors" '[to_entries[] | select(.key as $k | $editors | index($k) | not)
+        | .value.tools[] | select(. == "Edit" or . == "Write" or . == "MultiEdit" or . == "NotebookEdit")] == []' $out > /dev/null
+    '';
 
   # The headless reviewers' only settings, since agent-review passes
   # `--setting-sources ""`: the host sandbox's credentials, denied reads and
