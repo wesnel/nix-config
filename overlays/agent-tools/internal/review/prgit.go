@@ -78,26 +78,31 @@ func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 
 // Checkout makes a detached worktree of the clone at rev in dir, with the
 // safe configuration: the pull request's attributes find no filter to run,
-// and its links become files holding their targets.
-func Checkout(ctx context.Context, clone, dir, rev string) error {
-	_, err := gitRun(ctx, clone, "worktree", "add", "--quiet", "--detach", dir, rev+"^{commit}")
-	return err
+// and its links become files holding their targets. It returns the clone's
+// record of the checkout, for RemoveCheckout.
+func Checkout(ctx context.Context, clone, dir, rev string) (string, error) {
+	if _, err := gitRun(ctx, clone, "worktree", "add", "--quiet", "--detach", dir, rev+"^{commit}"); err != nil {
+		return "", err
+	}
+	return checkoutRecord(ctx, dir)
 }
 
-// RemoveCheckout removes a checkout Checkout made, and the clone's record
-// of it. Where git cannot, it removes the two itself, the record found
-// through the checkout's .git file, and prunes nothing else: the clone may
-// be the operator's, whose other worktrees' records are not the review's
-// to drop. git runs in ctx's Env, and runs to the end though ctx is done.
-func RemoveCheckout(ctx context.Context, clone, dir string) {
+// checkoutRecord is the clone's record of the worktree at dir, read as soon
+// as git makes it: a reviewer may later rewrite the worktree's .git file to
+// name any directory.
+func checkoutRecord(ctx context.Context, dir string) (string, error) {
+	return gitRun(ctx, dir, "rev-parse", "--absolute-git-dir")
+}
+
+// RemoveCheckout removes a checkout Checkout made, and admin, the clone's
+// record of it that Checkout returned. Where git cannot, it removes the two
+// itself, and prunes nothing else: the clone may be the operator's, whose
+// other worktrees' records are not the review's to drop. git runs in ctx's
+// Env, and runs to the end though ctx is done.
+func RemoveCheckout(ctx context.Context, clone, dir, admin string) {
 	ctx = context.WithoutCancel(ctx)
 	if _, err := gitRun(ctx, clone, "worktree", "remove", "--force", "--force", dir); err == nil {
 		return
-	}
-	admin := ""
-	if data, err := os.ReadFile(filepath.Join(dir, ".git")); err == nil {
-		line, _, _ := strings.Cut(string(data), "\n")
-		admin, _ = strings.CutPrefix(strings.TrimSpace(line), "gitdir: ")
 	}
 	os.RemoveAll(dir)
 	if common, err := gitRun(ctx, clone, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil &&

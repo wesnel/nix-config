@@ -411,12 +411,17 @@ func resolveSource(ctx context.Context, s *source, fetch bool, log io.Writer) (*
 			return nil, err
 		}
 		r.top, r.home = filepath.Join(dir, "tree"), true
+		admin := ""
 		r.cleanup = func() {
-			RemoveCheckout(ctx, home, r.top)
+			RemoveCheckout(ctx, home, r.top, admin)
 			os.RemoveAll(dir)
 		}
 		if _, err := gitRun(ctx, home, "worktree", "add", "--quiet", "--detach", "--no-checkout", r.top,
 			r.tip+"^{commit}"); err != nil {
+			r.release()
+			return nil, err
+		}
+		if admin, err = checkoutRecord(ctx, r.top); err != nil {
 			r.release()
 			return nil, err
 		}
@@ -547,13 +552,14 @@ func worktree(ctx context.Context, s *source, r *span) (string, func(), error) {
 		return "", nil, err
 	}
 	wt := filepath.Join(dir, "tree")
+	admin := ""
 	remove := func() {
-		RemoveCheckout(ctx, r.top, wt)
+		RemoveCheckout(ctx, r.top, wt, admin)
 		os.RemoveAll(dir)
 		// Left in place while another review is using it.
 		os.Remove(parent)
 	}
-	if err := Checkout(ctx, r.top, wt, r.tip); err != nil {
+	if admin, err = Checkout(ctx, r.top, wt, r.tip); err != nil {
 		remove()
 		return "", nil, err
 	}
