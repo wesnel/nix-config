@@ -21,8 +21,17 @@
     (_: {
       wgn.home = {
         bash.enable = true;
-        claude.enable = true;
-        codex.enable = true;
+
+        claude = {
+          enable = true;
+          quotaStop = 99;
+        };
+
+        codex = {
+          enable = true;
+          quotaStop = 99;
+        };
+
         emacs.enable = true;
         fish.enable = true;
         git.enable = true;
