@@ -23,8 +23,9 @@ import (
 const benchGit = "GUARD_BENCH_GIT"
 
 // BenchmarkBaseline times the baseline hook on one Bash call from Claude
-// Code's shell, in the main checkout of a repository with real commits,
-// on branch topic, with real git: what it measures is the guard's work and
+// Code's shell, in a repository with real commits, with real git: each
+// command in the main checkout, on branch topic, but checkout, in the
+// linked worktree, on branch side: what it measures is the guard's work and
 // the git processes it starts. git/op is how many it starts, counted on
 // one more call after the timed ones. Run it as
 //
