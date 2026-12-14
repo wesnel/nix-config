@@ -247,16 +247,6 @@ func TestNext(t *testing.T) {
 				a, b := r.worktree("feat"), r.worktree("feat")
 				return max(a, b)
 			}, false},
-		{"only a deleted worktree has the branch: the pass names the main checkout",
-			func(r *checkout) string {
-				r.prune(r.worktree("feat"))
-				return r.dir
-			}, false},
-		{"only a locked worktree whose directory is gone has the branch: the pass names the main checkout",
-			func(r *checkout) string {
-				r.unmount(r.worktree("feat"))
-				return r.dir
-			}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -277,6 +267,47 @@ func TestNext(t *testing.T) {
 			}
 			if n := f.repo.listed(); n != 1 {
 				t.Errorf("git worktree list ran %d times, want once", n)
+			}
+		})
+	}
+
+	// git keeps a branch checked out in a worktree whose directory is gone
+	// until its record is pruned, so no pass can run: the branch is blocked,
+	// with what clears it, as the pass itself refuses it.
+	for _, c := range []struct {
+		name string
+		// strand leaves a worktree holding feat gone and returns its path.
+		strand func(r *checkout) string
+	}{
+		{"only a deleted worktree has the branch: blocked", func(r *checkout) string {
+			wt := r.worktree("feat")
+			r.prune(wt)
+			return wt
+		}},
+		{"only a locked worktree whose directory is gone has the branch: blocked", func(r *checkout) string {
+			wt := r.worktree("feat")
+			r.unmount(wt)
+			return wt
+		}},
+		{"a live worktree and a deleted one have the branch: blocked", func(r *checkout) string {
+			r.worktree("feat")
+			wt := r.worktree("feat")
+			r.prune(wt)
+			return wt
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			f.prs["feat"] = 7
+			f.repo.switchTo("main", "")
+			gone := c.strand(f.repo)
+			steps, err := Next(f.ctx(t), []string{"feat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step, ok := steps[0].(Blocked); !ok || !strings.Contains(step.Why, gone) || !strings.Contains(step.Why, "git worktree prune") {
+				t.Errorf("want blocked naming %s and git worktree prune: %#v", gone, steps[0])
 			}
 		})
 	}

@@ -523,16 +523,22 @@ func (s *step) findFork(ctx context.Context, previous []step) {
 }
 
 func (s *step) checkWorktrees(ctx context.Context, stacked []string, where map[string]checkout) error {
-	// A branch whose only worktree is gone runs in the main checkout, as
-	// Worktrees.Of names it.
-	if c, ok := where[s.Branch]; ok && !c.gone {
+	c, ok, err := holder(where, s.Branch)
+	if err != nil {
+		return err
+	}
+	if ok {
 		if err := checkClean(ctx, c, true); err != nil {
 			return err
 		}
 		s.Dir = c.path
 	}
 	for _, m := range stacked {
-		if c, ok := where[m]; ok {
+		c, ok, err := holder(where, m)
+		if err != nil {
+			return err
+		}
+		if ok {
 			if err := checkClean(ctx, c, false); err != nil {
 				return err
 			}

@@ -136,26 +136,43 @@ func ListWorktrees(ctx context.Context) (*Worktrees, error) {
 
 // Of is the worktree a pass of branch runs in, for the `-C` of a command
 // handed to the operator: the one Plan runs it in, from the same map, and
-// the repository's main worktree when no worktree whose directory exists
-// has branch.
-func (w *Worktrees) Of(branch string) string {
-	if c, ok := w.held[branch]; ok && !c.gone {
-		return c.path
+// the repository's main worktree when no worktree has branch. It refuses
+// as Plan does (holder) while a worktree holding branch is gone.
+func (w *Worktrees) Of(branch string) (string, error) {
+	c, ok, err := holder(w.held, branch)
+	if err != nil {
+		return "", err
 	}
-	return w.main
+	if ok {
+		return c.path, nil
+	}
+	return w.main, nil
 }
 
-// held maps each branch to the worktree holding it that a pass runs it in:
-// the last git lists, one whose directory exists before one that is gone.
+// held maps each branch to the worktree holding it that a pass runs it in,
+// the last git lists, or to one that is gone while any is, for holder to
+// refuse.
 func held(all []checkout) map[string]checkout {
 	where := map[string]checkout{}
 	for _, c := range all {
-		if prev, ok := where[c.branch]; ok && c.gone && !prev.gone {
+		if prev, ok := where[c.branch]; ok && prev.gone {
 			continue
 		}
 		where[c.branch] = c
 	}
 	return where
+}
+
+// holder is the worktree where, from held, has branch in, if any. It
+// refuses a worktree whose directory is gone: git keeps the branch checked
+// out there until its record is pruned, so the pass can neither enter it
+// nor check the branch out anywhere else.
+func holder(where map[string]checkout, branch string) (checkout, bool, error) {
+	c, ok := where[branch]
+	if ok && c.gone {
+		return c, ok, refuse("%s is checked out in %s, whose directory is gone; run `git worktree prune` (after `git worktree unlock %s` if git lists it locked), then run this again", branch, c.path, c.path)
+	}
+	return c, ok, nil
 }
 
 // firstWorktree is the repository's main worktree, which list, `git
@@ -193,7 +210,7 @@ func parseCheckouts(ctx context.Context, list string) []checkout {
 		if c.path == "" {
 			continue
 		}
-		if _, err := os.Stat(c.path); err != nil {
+		if fi, err := os.Stat(c.path); err != nil || !fi.IsDir() {
 			c.gone = true
 		}
 		if detached {
