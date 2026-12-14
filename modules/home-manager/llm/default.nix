@@ -478,8 +478,9 @@ in {
         ++ optional proxy.limaDebug.enable proxy.limaDebug.home
         # sops-nix decrypts into the per-user temporary directory on macOS
         # and /run/user on Linux; ~/.config/sops-nix/secrets links there.
-        # The sandbox matches the path a link resolves to, and denying the
-        # link's own directory would hide the file git needs below as well.
+        # The sandbox matches the path a link resolves to. On macOS, denying
+        # the link's own directory would also hide the git.inc template git
+        # includes; on Linux git reads a copy (modules/home-manager/git).
         ++ optionals pkgs.stdenv.hostPlatform.isDarwin [
           "${home}/Library/Application Support/ngrok"
           "/private/var/folders/*/*/T/secrets.d"
@@ -618,16 +619,14 @@ in {
 
         description = ''
           Paths under {option}`wgn.home.llm.sandbox.deniedReads` that
-          sandboxed commands may still read. Git reads the user's name and
-          email through an include of the `git.inc` template on every run,
-          and dies on an include it cannot read.
+          sandboxed commands may still read. On macOS git reads the user's
+          name and email through an include of the `git.inc` template on
+          every run, and dies on an include it cannot read. On Linux it
+          reads a copy outside /run/user (`modules/home-manager/git`), so
+          /run/user stays denied whole.
         '';
 
-        default = optional (config.sops.templates ? "git.inc") (
-          if pkgs.stdenv.hostPlatform.isDarwin
-          then "/private/var/folders/*/*/T/secrets.d/*/rendered/git.inc"
-          else "/run/user/*/secrets.d/*/rendered/git.inc"
-        );
+        default = optional (pkgs.stdenv.hostPlatform.isDarwin && config.sops.templates ? "git.inc") "/private/var/folders/*/*/T/secrets.d/*/rendered/git.inc";
       };
 
       worktrees = mkOption {
