@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -251,6 +252,8 @@ func (t *tests) registration() {
 	codex := filepath.Join(home, ".codex/config.toml")
 	claude := filepath.Join(home, ".claude.json")
 	c.WriteFile(codex, "[mcp_servers.keep]\ncommand = \"keep\"\n"+
+		"[mcp_servers.linear]\ndefault_tools_approval_mode = \"approve\"\n"+
+		"[mcp_servers.linear.tools.save_issue]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.parallels.tools.parallels_vm_exec]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.lima.tools.lima_exec]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.debug.tools.lima_stop]\napproval_mode = \"approve\"\n", 0o644)
@@ -279,28 +282,21 @@ func (t *tests) registration() {
 	c.Must(err, "reading config.toml")
 	codexServers := codexConfig["mcp_servers"]
 	claudeServers := get(t.readJSON(claude), "mcpServers")
+	t.approvals(codexServers)
 
 	limaServer := get(codexServers, "lima")
 	t.expect(str(get(limaServer, "default_tools_approval_mode")) == "prompt", "Codex's Lima approval mode is %v, not prompt", get(limaServer, "default_tools_approval_mode"))
-	t.expect(!has(limaServer, "tools"), "stale Lima approval survived registration: %v", get(limaServer, "tools"))
 	t.expect(str(get(limaServer, "url")) == "http://127.0.0.1:6290/lima/mcp", "Codex's Lima URL is %v", get(limaServer, "url"))
 	t.expect(number(get(limaServer, "tool_timeout_sec")) > 300, "Codex's Lima tool timeout is %v, not over 300", get(limaServer, "tool_timeout_sec"))
 
 	debugServer := get(codexServers, "debug")
 	t.expect(str(get(debugServer, "default_tools_approval_mode")) == "prompt", "Codex's debugging approval mode is %v, not prompt", get(debugServer, "default_tools_approval_mode"))
-	approved := map[string]any{}
-	debugInventory := t.inventory["debug"]
-	for _, name := range slices.Concat(strs(get(debugInventory, "reads")), strs(get(debugInventory, "preapprovedWrites"))) {
-		approved[name] = map[string]any{"approval_mode": "approve"}
-	}
-	t.expect(reflect.DeepEqual(get(debugServer, "tools"), approved), "debug approval must match only its reviewed operations: %v", get(debugServer, "tools"))
 	t.expect(number(get(debugServer, "tool_timeout_sec")) > 300, "Codex's debugging tool timeout is %v, not over 300", get(debugServer, "tool_timeout_sec"))
 	t.expect(str(get(debugServer, "url")) == "http://127.0.0.1:6290/debug/mcp", "Codex's debugging URL is %v", get(debugServer, "url"))
 	t.expect(get(claudeServers, "debug", "url") == get(debugServer, "url"), "Claude Code's debugging URL %v is not Codex's %v", get(claudeServers, "debug", "url"), get(debugServer, "url"))
 
 	entry := get(codexServers, "parallels")
 	t.expect(str(get(entry, "default_tools_approval_mode")) == "prompt", "native approval is not prompt: %v", get(entry, "default_tools_approval_mode"))
-	t.expect(!has(entry, "tools"), "stale per-tool approval survived registration: %v", get(entry, "tools"))
 	t.expect(number(get(entry, "tool_timeout_sec")) > 360, "Codex's Parallels tool timeout is %v, not over 360", get(entry, "tool_timeout_sec"))
 	t.expect(str(get(entry, "url")) == "http://127.0.0.1:6290/parallels/mcp", "Codex's Parallels URL is %v", get(entry, "url"))
 	t.expect(str(get(entry, "http_headers_helper")) != "", "Codex's Parallels entry has no http_headers_helper")
@@ -315,4 +311,58 @@ func (t *tests) registration() {
 	if files() != before {
 		c.Fatalf("registration is not idempotent")
 	}
+}
+
+// nativeApprovals checks the complete override map, so unknown tools and
+// confirmed writes cannot inherit a stale approval from an earlier activation.
+func nativeApprovals(server, inventory any) bool {
+	if get(server, "default_tools_approval_mode") != "prompt" {
+		return false
+	}
+	approved := map[string]any{}
+	for _, name := range slices.Concat(strs(get(inventory, "reads")), strs(get(inventory, "preapprovedWrites"))) {
+		approved[name] = map[string]any{"approval_mode": "approve"}
+	}
+	return reflect.DeepEqual(get(server, "tools"), approved)
+}
+
+func (t *tests) approvals(servers any) {
+	for _, name := range []string{"linear", "parallels", "lima", "debug", "buildkite", "notion", "hex", "datadog"} {
+		_, present := get(servers, name).(map[string]any)
+		t.expect(present, "Codex is missing ngrok's configured %s server", name)
+	}
+	for name, inventory := range t.inventory {
+		server, ok := get(servers, name).(map[string]any)
+		if !ok {
+			continue
+		}
+		t.expect(nativeApprovals(server, inventory), "%s approvals must contain exactly its catalogued reads and authorized writes with a prompt default", name)
+		broken := maps.Clone(server)
+		broken["default_tools_approval_mode"] = "approve"
+		t.expect(!nativeApprovals(broken, inventory), "%s check accepted an approve default", name)
+		broken["default_tools_approval_mode"] = "prompt"
+		actual, _ := server["tools"].(map[string]any)
+		for _, tool := range slices.Concat([]string{"unknown_future_tool"}, strs(get(inventory, "confirms")), strs(get(inventory, "refuses"))) {
+			overrides := maps.Clone(actual)
+			if overrides == nil {
+				overrides = map[string]any{}
+			}
+			overrides[tool] = map[string]any{"approval_mode": "approve"}
+			broken["tools"] = overrides
+			t.expect(!nativeApprovals(broken, inventory), "%s check accepted preapproved %s", name, tool)
+		}
+		for _, tool := range strs(get(inventory, "reads")) {
+			overrides := maps.Clone(actual)
+			delete(overrides, tool)
+			broken["tools"] = overrides
+			t.expect(!nativeApprovals(broken, inventory), "%s check accepted missing read %s", name, tool)
+		}
+	}
+	for _, tool := range []string{"get_issue", "list_issues", "search_documentation"} {
+		t.expect(get(servers, "linear", "tools", tool, "approval_mode") == "approve", "Linear read %s is not preapproved", tool)
+	}
+	t.expect(get(servers, "linear", "tools", "save_issue") == nil, "Linear writes must still prompt")
+	t.expect(!slices.Contains(strs(get(t.inventory["lima"], "reads")), "lima_dev_job_cancel"), "Lima cancellation is a write, not a read")
+	t.expect(get(servers, "lima", "tools", "lima_dev_job_cancel") == nil, "ordinary Lima cancellation must still prompt")
+	t.expect(get(servers, "debug", "tools", "lima_dev_job_cancel", "approval_mode") == "approve", "debug cancellation lost its explicit authorization")
 }

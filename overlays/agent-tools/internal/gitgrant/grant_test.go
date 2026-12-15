@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
@@ -28,6 +29,58 @@ func stateDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func TestConsumeCaller(t *testing.T) {
+	t.Parallel()
+	const childKey = "AGENT_GRANT_CALLER_CASE"
+	selected := env.From(t.Context()).Get(childKey)
+	for _, tc := range []struct {
+		name, agent, caller string
+		allowed             bool
+	}{
+		{"main", "", "parent", true},
+		{"child", "child", "child", true},
+		{"parent_cannot_use_child_grant", "child", "parent", false},
+		{"sibling_cannot_use_child_grant", "child", "sibling", false},
+		{"child_cannot_use_main_grant", "", "child", false},
+		{"missing_caller", "child", "", false},
+	} {
+		if selected != "" && selected != tc.name {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if selected == "" {
+				self, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := stateDir(t)
+				e := env.From(t.Context()).In(dir).Set(hostpaths.TestBaked(dir, dir)...).Set(childKey + "=" + tc.name)
+				cmd := env.Command(env.With(t.Context(), e), self, "-test.run=^TestConsumeCaller$", "-test.v")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("isolated caller check: %v\n%s", err, out)
+				}
+				return
+			}
+			args := []byte(`{"paths":["one"],"worktree":"/work"}`)
+			token, err := Issue(Record{Tool: "stage", Session: "parent", Agent: tc.agent, Call: "call", Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := Consume(token, "stage", tc.caller, args)
+			if accepted := err == nil; accepted != tc.allowed {
+				t.Fatalf("caller %q, agent %q: accepted=%v, want %v (%v)", tc.caller, tc.agent, accepted, tc.allowed, err)
+			}
+			if tc.allowed && (record.Session != "parent" || record.Agent != tc.agent) {
+				t.Fatalf("ownership identity changed: session=%q agent=%q", record.Session, record.Agent)
+			}
+			if _, err := Consume(token, "stage", tc.caller, args); err == nil {
+				t.Fatal("caller reused its one-use grant")
+			}
+		})
+	}
 }
 
 func TestConsume(t *testing.T) {

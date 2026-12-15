@@ -39,8 +39,8 @@ type mcpService struct {
 	// readsByName stands in for reads where the vendor publishes no tool
 	// list: a tool whose name has a reading verb and no writing one.
 	readsByName bool
-	// codexPrompt requires native per-call approval in the generated Codex
-	// registration. Only inventoried confirmed tools may use that approval.
+	// codexPrompt lets inventoried writes reach native confirmation in the
+	// generated Codex registration. Reads have separate approval overrides.
 	codexPrompt bool
 }
 

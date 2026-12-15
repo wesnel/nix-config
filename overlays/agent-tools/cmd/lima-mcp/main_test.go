@@ -39,6 +39,7 @@ var unused = &server{limactl: "unused", timeout: time.Minute}
 // the allow list mcp-proxy builds from it, are tools/list's names in order,
 // and each is in the table under that class.
 func TestToolTable(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "guard", "mcp.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +53,7 @@ func TestToolTable(t *testing.T) {
 	}
 	lima := inventory["lima"]
 	var output bytes.Buffer
-	if err := serve(context.Background(), bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &output, unused); err != nil {
+	if err := serve(t.Context(), bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &output, unused); err != nil {
 		t.Fatal(err)
 	}
 	var reply struct {
@@ -80,6 +81,9 @@ func TestToolTable(t *testing.T) {
 		class[name] = confirm
 	}
 	for _, tool := range tools {
+		if tool.name == "lima_dev_job_cancel" && tool.approval != confirm {
+			t.Error("job cancellation changes guest state and must require confirmation")
+		}
 		if want, ok := class[tool.name]; !ok || tool.approval != want {
 			t.Errorf("tool %s has approval %d; mcp.json lists it as %d (listed: %v)", tool.name, tool.approval, want, ok)
 		}
