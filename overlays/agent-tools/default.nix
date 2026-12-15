@@ -111,6 +111,7 @@
     # about (confirms), per service, for mcp-proxy's tool filters.
     passthru.mcpTools = builtins.fromJSON (builtins.readFile ./internal/guard/mcp.json);
     passthru.routinePlanTools = builtins.fromJSON (builtins.readFile ./cmd/agent-ops/plan-tools.json);
+    passthru.readOnlyTools = builtins.fromJSON (builtins.readFile ./cmd/agent-ops/read-tools.json);
 
     # The managed Lima VM's guest UDP shim, for its linux/arm64 guest.
     passthru.guestShim = guestShim;

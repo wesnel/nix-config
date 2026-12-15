@@ -145,9 +145,12 @@ made elsewhere is never overwritten; without a lease the local branch must
 contain that head, so a rebased branch is pushed with --lease. Several
 branches go in their stack's order, bottom up.
 
-ci, wait, logs, status, request and end take a PR by number or by branch,
-each an open PR by the authenticated user in this repository, by default
-the current branch's.
+ci and logs read any accessible PR named by number in this repository,
+including another author's, a fork, or a closed or merged PR. Closed and
+merged PRs use their recorded head commit even if their branch has moved.
+Branch names and the current-branch default select an open PR by the
+authenticated user. wait, status, request and end require an open PR by
+the authenticated user even when given a number.
 
 link adds the PRs onto the top of the GitHub stack the lowest is in, or the
 one the PR it is based on tops, or else makes a new stack of them; PRs

@@ -84,8 +84,13 @@ func (f *fakeCI) graphQL(_ context.Context, query string, vars map[string]any, o
 		if pr == nil {
 			return errors.New("GraphQL: Could not resolve to a PullRequest")
 		}
+		var headRef any
+		if pr.branchOid != "" {
+			headRef = map[string]any{"target": map[string]any{"oid": pr.branchOid}}
+		}
 		data = map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
-			"headRefName": pr.head, "headRefOid": pr.headOid, "headRef": map[string]any{"target": map[string]any{"oid": pr.branchOid}},
+			"state":       pr.state,
+			"headRefName": pr.head, "headRefOid": pr.headOid, "headRef": headRef,
 			"baseRef": map[string]any{"target": contexts(f.base)}}}}
 	case strings.Contains(query, "pullRequests(headRefName"):
 		nodes := []any{}
@@ -235,6 +240,71 @@ func TestCITargets(t *testing.T) {
 }
 
 var passing = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "SUCCESS", job: 1}}
+
+func TestCIReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, author, state string
+		fork                bool
+	}{
+		{"other author", "other", "OPEN", false},
+		{"fork", "other", "OPEN", true},
+		{"closed", "other", "CLOSED", false},
+		{"merged", "other", "MERGED", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := ciRepo(t)
+			f.prs[2] = &fakeCIPR{author: tc.author, state: tc.state, cross: tc.fork, head: "theirs", headOid: "b1", branchOid: "b1"}
+			f.checks["b1"] = []fakeCheck{{name: "build", status: "COMPLETED", conclusion: "FAILURE", job: 23, workflow: "tests"}}
+			got, err := CIStatuses(f.ctx, []string{"#2"})
+			if err != nil {
+				t.Fatalf("read CI: %v", err)
+			}
+			ci := got.([]*CI)
+			if len(ci) != 1 || ci[0].PR != 2 || ci[0].HeadOid != "b1" || ci[0].State != "failed" || len(ci[0].Failed) != 1 || ci[0].Failed[0].Job != 23 {
+				t.Fatalf("CI did not report the requested PR's failed job: %+v", ci)
+			}
+			serveLogs(t, f, map[int64]string{23: "setup\nfailed assertion"})
+			if got, err := Logs(f.ctx, "2", "build", 23, 1); err != nil || got != "failed assertion" {
+				t.Fatalf("read logs = %q, %v", got, err)
+			}
+		})
+	}
+	t.Run("inaccessible PR fails", func(t *testing.T) {
+		t.Parallel()
+		f := ciRepo(t)
+		if got, err := CIStatuses(f.ctx, []string{"9"}); err == nil || got != nil {
+			t.Fatalf("inaccessible PR returned %v, %v", got, err)
+		}
+	})
+}
+
+func TestCIRecordedHead(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"OPEN", "CLOSED", "MERGED"} {
+		for _, branch := range []string{"newer", ""} {
+			t.Run(state+"/branch="+branch, func(t *testing.T) {
+				t.Parallel()
+				f := ciRepo(t)
+				f.prs[1].state = state
+				f.prs[1].branchOid = branch
+				f.checks["a1"] = passing
+				ci, err := ciStatus(f.ctx, "o/r", 1, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantState, wantExpected := "passed", ""
+				if state == "OPEN" && branch != "" {
+					wantState, wantExpected = "awaitingHead", "newer"
+				}
+				if ci.HeadOid != "a1" || ci.State != wantState || ci.ExpectedOid != wantExpected {
+					t.Fatalf("CI = %+v; want head a1, state %s, expected %q", ci, wantState, wantExpected)
+				}
+			})
+		}
+	}
+}
 
 func TestWaitCI(t *testing.T) {
 	t.Parallel()
