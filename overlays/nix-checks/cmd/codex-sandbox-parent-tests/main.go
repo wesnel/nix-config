@@ -1,6 +1,6 @@
 // Command codex-sandbox-parent-tests checks the Linux codexSandboxParents
 // activation in temporary homes: creation, dry runs, repeat runs and
-// preservation of existing Cargo directories, symlinks and contents.
+// browser-profile parents, and preservation of existing Cargo state.
 package main
 
 import (
@@ -21,6 +21,7 @@ func main() {
 		os.Exit(2)
 	}
 	c := &check.Checker{}
+	parents := []string{".aws", ".var/app", "Library/Application Support", "Library/Containers", "Library/Group Containers", ".local/share/fish"}
 	for _, state := range []string{"absent", "directory", "symlink", "file"} {
 		home := c.TempDir("", "codex-sandbox-parent-")
 		cargo := filepath.Join(home, ".cargo")
@@ -46,6 +47,11 @@ func main() {
 			return cmd
 		}
 		c.Run(run(true))
+		for _, parent := range parents {
+			if _, err := os.Lstat(filepath.Join(home, parent)); !os.IsNotExist(err) {
+				c.Fatalf("dry run created deny parent %s: %v", parent, err)
+			}
+		}
 		if _, err := os.Lstat(cargo); state == "absent" && !os.IsNotExist(err) {
 			c.Fatalf("dry run created .cargo: %v", err)
 		}
@@ -58,6 +64,12 @@ func main() {
 				continue
 			}
 			c.Run(run(false))
+			for _, parent := range parents {
+				info, err := os.Stat(filepath.Join(home, parent))
+				if err != nil || !info.IsDir() {
+					c.Fatalf("activation did not provide deny parent %s: %v", parent, err)
+				}
+			}
 			info, err := os.Stat(cargo)
 			if err != nil || !info.IsDir() {
 				c.Fatalf("activation did not provide a Cargo parent for %s: %v", state, err)
@@ -75,5 +87,5 @@ func main() {
 			}
 		}
 	}
-	c.Exit("PASS: Cargo parent activation preserves existing state and dry runs")
+	c.Exit("PASS: deny-parent activation creates browser parents and preserves Cargo state and dry runs")
 }

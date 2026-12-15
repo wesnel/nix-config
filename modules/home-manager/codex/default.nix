@@ -607,18 +607,29 @@ in {
         }
       ];
 
-      # A missing .cargo makes Codex's two credential denies mask the same
-      # ancestor twice, which bubblewrap cannot mount. Keep the parent real
-      # so each credential path gets its own mask.
-      home.activation.codexSandboxParents = mkIf (!darwin) {
-        after = ["writeBoundary"];
-        before = ["codexSandbox"];
-        data = ''
-          if [ -z "''${DRY_RUN:-}" ]; then
-            mkdir -p "$HOME/.cargo"
-          fi
-        '';
-      };
+      # Missing ancestors become file masks in Codex's Linux sandbox.
+      # Keep literal deny parents real so sibling masks cannot overlap.
+      # .aws also needs to exist: Codex's automatic metadata directory mask
+      # otherwise conflicts with the file mask for our explicit deny.
+      home.activation.codexSandboxParents = let
+        home = config.home.homeDirectory;
+        filesystem = cfg.sandbox.permissions.wgn.filesystem;
+        paths = map (p:
+          if hasPrefix "~/" p
+          then "${home}/${removePrefix "~/" p}"
+          else p)
+        (attrNames (filterAttrs (p: access: access == "deny" && match ".*[][*?{}].*" p == null) filesystem));
+        parents = unique (map (p: builtins.dirOf (removePrefix "${home}/" p)) (filter (hasPrefix "${home}/") paths));
+      in
+        mkIf (!darwin) {
+          after = ["writeBoundary"];
+          before = ["codexSandbox"];
+          data = ''
+            if [ -z "''${DRY_RUN:-}" ]; then
+              mkdir -p -- "$HOME/.aws" ${concatMapStringsSep " " (p: ''"$HOME"/${escapeShellArg p}'') parents}
+            fi
+          '';
+        };
 
       home.activation.codexSandbox = lib.hm.dag.entryAfter ["writeBoundary"] ''
         if [ -z "''${DRY_RUN:-}" ]; then
