@@ -986,12 +986,14 @@
             statusLineActivation = ngrok.home.activation.codexStatusLine.data;
             otelActivation = ngrok.home.activation.codexOtel.data;
             otelUrl = ngrok.wgn.home.otel-collector.url;
-            passAsFile = ["activation" "opsActivation" "statusLineActivation" "otelActivation"];
+            sandboxParentsActivation = self.homeConfigurations.devbox.config.home.activation.codexSandboxParents.data or "";
+            passAsFile = ["activation" "opsActivation" "statusLineActivation" "otelActivation" "sandboxParentsActivation"];
           } ''
             ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
             ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
             ${pkgs.lib.getExe' nixChecks "codex-statusline-tests"} -activation "$statusLineActivationPath"
             ${pkgs.lib.getExe' nixChecks "codex-otel-tests"} -activation "$otelActivationPath" -url "$otelUrl"
+            ${pkgs.lib.getExe' nixChecks "codex-sandbox-parent-tests"} -activation "$sandboxParentsActivationPath"
             touch $out
           '';
 

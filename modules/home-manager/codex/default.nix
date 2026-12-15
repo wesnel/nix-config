@@ -607,6 +607,19 @@ in {
         }
       ];
 
+      # A missing .cargo makes Codex's two credential denies mask the same
+      # ancestor twice, which bubblewrap cannot mount. Keep the parent real
+      # so each credential path gets its own mask.
+      home.activation.codexSandboxParents = mkIf (!darwin) {
+        after = ["writeBoundary"];
+        before = ["codexSandbox"];
+        data = ''
+          if [ -z "''${DRY_RUN:-}" ]; then
+            mkdir -p "$HOME/.cargo"
+          fi
+        '';
+      };
+
       home.activation.codexSandbox = lib.hm.dag.entryAfter ["writeBoundary"] ''
         if [ -z "''${DRY_RUN:-}" ]; then
           ${setKeys} "$HOME/.codex/config.toml" ${escapeShellArg (builtins.toJSON cfg.sandbox)} \
