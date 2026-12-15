@@ -64,6 +64,11 @@ func main() {
 				continue
 			}
 			c.Run(run(false))
+			for _, unexpected := range []string{"git/**", ".claude/worktrees/**", "run"} {
+				if _, err := os.Lstat(filepath.Join(home, unexpected)); !os.IsNotExist(err) {
+					c.Fatalf("activation created excluded deny parent %s: %v", unexpected, err)
+				}
+			}
 			for _, parent := range parents {
 				info, err := os.Stat(filepath.Join(home, parent))
 				if err != nil || !info.IsDir() {
