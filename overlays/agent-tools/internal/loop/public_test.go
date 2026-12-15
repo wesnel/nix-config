@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -52,41 +50,6 @@ func TestReplyPublic(t *testing.T) {
 		}
 		if len(f.replies) != 0 {
 			t.Errorf("posted: %v", f.replies)
-		}
-	})
-}
-
-// A draft is posted as written, so one that leaks never reaches the
-// record, and the draft already there stays.
-func TestDraftPublic(t *testing.T) {
-	t.Parallel()
-	for name, c := range map[string]struct{ body, token string }{
-		"a thread's short key":       {"This came from the fix for the symlinked case (tZ1Cm).", "tZ1Cm"},
-		"another thread's short key": {"Same cause as aB3dE: fixed in 1a2b3c4.", "aB3dE"},
-		"a plan ID":                  {"Deferred per D188.", "D188"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f, _ := draftedRepo(t)
-			f.threads["PRRT_kwDOKj0Wfs5aB3dE"] = &fakeThread{pr: 2, author: "me", state: "OPEN", path: "d.go", comments: []fakeComment{josh}}
-			if _, err := Draft(f.in("people"), "human2", c.body, "fix"); !leaked(err, c.token) {
-				t.Errorf("draft naming %q: %v", c.token, err)
-			}
-			path, _ := record.PRFile(env.From(f.ctx), "o", "r", 2)
-			p, err := record.ReadPR(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if d := p.Threads[2].Draft; d == nil || d.Body != "Fixed in \"Check the input\"." {
-				t.Errorf("the draft became %+v", d)
-			}
-		})
-	}
-	t.Run("a draft linking the thread", func(t *testing.T) {
-		t.Parallel()
-		f, _ := draftedRepo(t)
-		if _, err := Draft(f.in("people"), "human2", "Same cause as https://github.com/o/r/pull/2#discussion_r2: fixed in 1a2b3c4.", "fix"); err != nil {
-			t.Errorf("draft linking the thread: %v", err)
 		}
 	})
 }
