@@ -1,5 +1,5 @@
 diff --git a/oauth.go b/oauth.go
-index 95e4f09..b6dcf0d 100644
+index 95e4f09..01e864d 100644
 --- a/oauth.go
 +++ b/oauth.go
 @@ -8,10 +8,12 @@ import (
@@ -35,7 +35,7 @@ index 95e4f09..b6dcf0d 100644
 +
  	if err := mcpClient.Start(ctx); err != nil {
 -		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf); authErr != nil {
-+		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted()); authErr != nil {
++		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted); authErr != nil {
  			return authErr
  		}
  		if err := mcpClient.Start(ctx); err != nil {
@@ -44,7 +44,7 @@ index 95e4f09..b6dcf0d 100644
  	initRequest.Params.ClientInfo = mcp.Implementation{Name: "mcp-proxy-authorize", Version: BuildVersion}
  	if _, err := mcpClient.Initialize(ctx, initRequest); err != nil {
 -		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf); authErr != nil {
-+		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted()); authErr != nil {
++		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted); authErr != nil {
  			return authErr
  		}
  		if _, err := mcpClient.Initialize(ctx, initRequest); err != nil {
@@ -53,11 +53,11 @@ index 95e4f09..b6dcf0d 100644
  // err indicates authorization is required; otherwise it returns err (redacted,
  // since a transport error embeds the downstream URL) as-is.
 -func authorizeInteractively(ctx context.Context, err error, serverName string, conf *OAuthClientConfig) error {
-+func authorizeInteractively(ctx context.Context, err error, serverName string, conf *OAuthClientConfig, open func(string), pasted <-chan string) error {
++func authorizeInteractively(ctx context.Context, err error, serverName string, conf *OAuthClientConfig, open func(string), pasted func() <-chan string) error {
  	if !client.IsOAuthAuthorizationRequiredError(err) {
  		return redactURLCredentials(err)
  	}
-@@ -186,9 +193,22 @@ func authorizeInteractively(ctx context.Context, err error, serverName string, c
+@@ -186,9 +193,23 @@ func authorizeInteractively(ctx context.Context, err error, serverName string, c
  	}
  
  	slog.Info("Opening browser for authorization", "server", serverName, "url", authURL)
@@ -68,11 +68,12 @@ index 95e4f09..b6dcf0d 100644
 +	slog.Info("If the browser cannot reach the redirect address, paste the address it was sent back to here and press Enter")
 +	// The reader stops before this returns, so it cannot take a line meant
 +	// for a later sign-in of the same run.
++	lines := pasted()
 +	pasteCtx, stopPaste := context.WithCancel(ctx)
 +	pasteDone := make(chan struct{})
 +	go func() {
 +		defer close(pasteDone)
-+		readPastedCallback(pasteCtx, pasted, state, callbackChan)
++		readPastedCallback(pasteCtx, lines, state, callbackChan)
 +	}()
 +	defer func() {
 +		stopPaste()
@@ -81,7 +82,7 @@ index 95e4f09..b6dcf0d 100644
  	select {
  	case params := <-callbackChan:
  		if errMsg := params["error"]; errMsg != "" {
-@@ -370,14 +390,8 @@ func startOAuthCallbackServer(addr, callbackPath, expectedState string, callback
+@@ -370,14 +391,8 @@ func startOAuthCallbackServer(addr, callbackPath, expectedState string, callback
  			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
  			return
  		}
@@ -189,15 +190,16 @@ index 0000000..e26e0a8
 +}
 diff --git a/oauth_paste_test.go b/oauth_paste_test.go
 new file mode 100644
-index 0000000..5e1f318
+index 0000000..a03394e
 --- /dev/null
 +++ b/oauth_paste_test.go
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,264 @@
 +package main
 +
 +import (
 +	"context"
 +	"encoding/json"
++	"errors"
 +	"io"
 +	"net"
 +	"net/http"
@@ -233,9 +235,9 @@ index 0000000..5e1f318
 +			want:   map[string]string{"code": "the-code", "state": "S"},
 +		},
 +		{
-+			name:   "a line too long for a line scanner does not stop the reading",
-+			pasted: strings.Repeat("x", 70000) + "\n" + redirect + "?code=the-code&state=S\n",
-+			want:   map[string]string{"code": "the-code", "state": "S"},
++			name:   "an address too long for a line scanner is read whole",
++			pasted: redirect + "?pad=" + strings.Repeat("x", 70000) + "&code=the-code&state=S\n",
++			want:   map[string]string{"pad": strings.Repeat("x", 70000), "code": "the-code", "state": "S"},
 +		},
 +		{
 +			name:   "an error the provider returned is passed on",
@@ -383,10 +385,35 @@ index 0000000..5e1f318
 +	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 +	defer cancel()
 +	conf := &OAuthClientConfig{CallbackListen: freeListen(t)}
-+	if err := authorizeInteractively(ctx, signIn.authErr, "remote", conf, open, pastedLines(pasteReader)); err != nil {
++	if err := authorizeInteractively(ctx, signIn.authErr, "remote", conf, open, sharedLines(pastedLines(pasteReader))); err != nil {
 +		t.Fatalf("authorize: %v", err)
 +	}
 +	signIn.requireSignedIn(t, "pasted-code")
++}
++
++// sharedLines hands every sign-in the same line source, as runAuthorize does.
++func sharedLines(lines <-chan string) func() <-chan string {
++	return func() <-chan string { return lines }
++}
++
++// An error that needs no sign-in is returned without standard input being
++// read, so a failed connection leaves input queued for the command alone.
++func TestAuthorizeInteractivelyLeavesInputUnreadWithoutSignIn(t *testing.T) {
++	t.Parallel()
++
++	readerStarted := false
++	startReader := func() <-chan string {
++		readerStarted = true
++		return nil
++	}
++	refused := errors.New("connection refused")
++	got := authorizeInteractively(t.Context(), refused, "remote", &OAuthClientConfig{}, nil, startReader)
++	if !errors.Is(got, refused) {
++		t.Fatalf("authorize = %v, want the connection error", got)
++	}
++	if readerStarted {
++		t.Fatal("a standard-input reader was started though no sign-in was needed")
++	}
 +}
 +
 +// runAuthorize can sign in twice in one run, sharing one standard input: a
@@ -397,23 +424,23 @@ index 0000000..5e1f318
 +
 +	pasteReader, pasteWriter := io.Pipe()
 +	t.Cleanup(func() { _ = pasteWriter.Close() })
-+	lines := pastedLines(pasteReader)
++	lines := sharedLines(pastedLines(pasteReader))
 +	// A deadline only for a run that hangs; a passing run takes well under it.
 +	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 +	defer cancel()
 +
 +	first := newFakeSignIn(t)
 +	listen := freeListen(t)
-+	// The browser reaches the callback server for the first sign-in.
++	// The browser reaches the callback server for the first sign-in. Its
++	// request's own error is not checked: the server may close once the
++	// callback is taken, before the response is written. requireSignedIn
++	// checks the request arrived.
 +	openFirst := func(authURL string) {
 +		back := sentBack(t, authURL, "http://"+listen+"/oauth/callback", "browser-code")
 +		go func() {
-+			resp, err := http.Get(back)
-+			if err != nil {
-+				t.Errorf("callback request: %v", err)
-+				return
++			if resp, err := http.Get(back); err == nil {
++				_ = resp.Body.Close()
 +			}
-+			_ = resp.Body.Close()
 +		}()
 +	}
 +	if err := authorizeInteractively(ctx, first.authErr, "remote", &OAuthClientConfig{CallbackListen: listen}, openFirst, lines); err != nil {
@@ -432,7 +459,7 @@ index 0000000..5e1f318
 +	second.requireSignedIn(t, "pasted-code")
 +}
 diff --git a/oauth_test.go b/oauth_test.go
-index 98ae3a0..3bd3b81 100644
+index 98ae3a0..372702a 100644
 --- a/oauth_test.go
 +++ b/oauth_test.go
 @@ -356,7 +356,7 @@ func TestAuthorizeInteractivelyRedactsNonAuthError(t *testing.T) {
@@ -440,7 +467,7 @@ index 98ae3a0..3bd3b81 100644
  
  	urlErr := &url.Error{Op: "Post", URL: "https://mcp.example.com/mcp?key=AUTH_SECRET", Err: errors.New("refused")}
 -	got := authorizeInteractively(context.Background(), urlErr, "server", &OAuthClientConfig{})
-+	got := authorizeInteractively(context.Background(), urlErr, "server", &OAuthClientConfig{}, nil, nil)
++	got := authorizeInteractively(context.Background(), urlErr, "server", &OAuthClientConfig{}, nil, func() <-chan string { return nil })
  	if got == nil {
  		t.Fatal("expected the non-auth error to be returned")
  	}
