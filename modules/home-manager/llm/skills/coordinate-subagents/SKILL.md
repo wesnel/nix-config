@@ -153,7 +153,8 @@ exactly." Put in it:
 - How to build, test and lint in this repository, which commands need the
   sandbox off, and what a fresh worktree lacks (generated files, for
   example).
-- Where thread replies are drafted: `<scratchpad>/replies/pr-<N>.md`.
+- Where bot reply files live: `<scratchpad>/replies/pr-<N>.md`; human replies
+  go into the operator's pending GitHub review with `agent-pr draft-comment`.
 - No wrapper shell scripts.
 
 When several parts need the same exploration, start one sub-agent that only
@@ -187,11 +188,8 @@ feedback list, runs in phases.
    decisions written into its task. It ports any experiment from its
    investigation worktree, committing none of the scratch tests as they are.
 4. **Publish**, once the operator's signing pass has pushed. Re-read each
-   thread, drop one already answered from its reply file (one its bot
-   resolved still gets its reply),
-   re-check each drafted reply against the pushed code, then answer each
-   thread as the `review-change` skill's Answering says. Update each
-   description to the change as it stands.
+   thread, check replies against the pushed code, and follow review-change's
+   Answering. Update each description to the change as it stands.
 
 ## Design review
 

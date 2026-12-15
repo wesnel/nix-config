@@ -279,24 +279,17 @@
   {
     "why": "Only the operator starts a review loop and sets its mode, which agent-pr's writes depend on.",
     "scope": "baseline",
-    "deny": ["review-loop --harness codex --bots 12", "claude-review-loop --bots 12", "/nix/store/x/bin/claude-review-loop --people 12",
-      "codex -c 'shell_environment_policy.set.PR_LOOP_MODE=\"bots\"'", "claude --settings '{\"env\":{\"PR_LOOP_SESSION\":\"1\"}}'", "PR_LOOP_MODE=people agent-pr draft T --body-file d.md --outcome fix",
-      "export PR_LOOP_SESSION=1", "env PR_LOOP_MODE=bots agent-pr request", "set -x PR_LOOP_MODE bots", "PR_LOOP_SESSION=1",
-      "launchctl setenv PR_LOOP_MODE bots", "declare -x PR_LOOP_MODE=bots",
-      "printf -v PR_LOOP_MODE bots; export PR_LOOP_MODE; agent-pr reply --from f", "printf -vPR_LOOP_MODE %s bots",
-      "read PR_LOOP_MODE <<< bots", "read -r PR_LOOP_SESSION < f", "export PR_LOOP_MODE", "mapfile -t PR_LOOP_MODE < f"],
-    "allow": ["agent-pr request 663", "codex -c model=o3 exec hi", "echo $PR_LOOP_MODE", "grep -n PR_LOOP_MODE README.md", "printenv PR_LOOP_MODE",
-      "printf '%s\\n' PR_LOOP_MODE", "printf -v line %s PR_LOOP_MODE", "read -r line < f"]
+    "deny": ["review-loop --harness codex --push 12", "claude-review-loop --push 12", "/nix/store/x/bin/claude-review-loop --push 12",
+      "codex -c 'shell_environment_policy.set.PR_LOOP_PUSH=\"bots\"'", "claude --settings '{\"env\":{\"PR_LOOP_SESSION\":\"1\"}}'", "PR_LOOP_PUSH=1 agent-pr draft-comment 12 --thread T --body-file d.md",
+      "export PR_LOOP_SESSION=1", "env PR_LOOP_PUSH=bots agent-pr request", "set -x PR_LOOP_PUSH bots", "PR_LOOP_SESSION=1",
+      "launchctl setenv PR_LOOP_PUSH bots", "declare -x PR_LOOP_PUSH=bots",
+      "printf -v PR_LOOP_PUSH bots; export PR_LOOP_PUSH; agent-pr reply --from f", "printf -vPR_LOOP_PUSH %s bots",
+      "read PR_LOOP_PUSH <<< bots", "read -r PR_LOOP_SESSION < f", "export PR_LOOP_PUSH", "mapfile -t PR_LOOP_PUSH < f"],
+    "allow": ["agent-pr request 663", "codex -c model=o3 exec hi", "echo $PR_LOOP_PUSH", "grep -n PR_LOOP_PUSH README.md", "printenv PR_LOOP_PUSH",
+      "printf '%s\\n' PR_LOOP_PUSH", "printf -v line %s PR_LOOP_PUSH", "read -r line < f"]
   },
   {
-    "why": "Posting the answers to people's threads is the operator's, each confirmed on their terminal.",
-    "scope": "baseline",
-    "deny": ["agent-pr post 12", "agent-pr post 12 PRRT_kwDOx", "cd r && agent-pr post 12", "agent-pr post 12 -- -h"],
-    "allow": ["agent-pr draft PRRT_kwDOx --body-file d.md --outcome fix", "grep -n 'agent-pr post' SKILL.md", "agent-pr post --help",
-      "agent-pr post 12 -h"]
-  },
-  {
-    "why": "Outside a bots-mode loop, posting replies to review threads is the operator's, each confirmed on their terminal; an agent's harness may give it a terminal of its own. The examples run with PR_LOOP_MODE empty; in a bots-mode loop the guard allows reply (testReplyInLoop).",
+    "why": "Bot replies require a review-loop session. The examples run with PR_LOOP_PUSH empty; the loop allowance is tested separately.",
     "scope": "baseline",
     "deny": ["agent-pr reply --from r.md --round 1", "cd r && agent-pr reply --from - --round 2", "agent-pr reply PRRT_kwDOx --body-file r.md"],
     "allow": ["agent-pr threads 12", "grep -n 'agent-pr reply' SKILL.md", "agent-pr reply -h"]

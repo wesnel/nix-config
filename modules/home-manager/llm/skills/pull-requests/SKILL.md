@@ -11,8 +11,9 @@ Use `agent-pr list --repo OWNER/NAME` to read every open PR, including drafts
 and fork branches, without a checkout. In Codex use `agent_pr_list` on the
 `agent_ops` server. Its other `agent_pr_X` tools run `agent-pr X`, dashes
 as underscores, and `agent_pr_reply` runs `reply --from`. It has none for
-`reply THREAD`, `resolve`, `post`, `ready` or `merge`: resolve a thread
-through a reply file's `resolve` header, and hand the rest to the operator.
+`reply THREAD`, `resolve`, `ready` or `merge`: a loop resolves bot threads
+through a reply file's `resolve` header; readiness and merging stay with
+the operator. `agent_pr_draft_comment` adds pending comments without submitting.
 
 From a checkout of the repository, `agent-pr threads PR` reads discussion
 without changing review records. `agent-pr publication-status BRANCH` reads
@@ -32,9 +33,9 @@ status; `pending` and `enqueued` do not mean merged. `agent-pr merge`
 refuses a head still holding `fixup!`, `amend!` or `squash!` commits until
 the squash (the `signing-pass` skill's Handing over).
 
-The operator explicitly launches `review-loop` when they want its bot or
-people automation. Ordinary inspection and publication use these commands
-without a loop mode.
+The operator launches `review-loop [--push]` for review automation;
+`--push` permits agent pushes only on their own PRs. Ordinary inspection,
+pending comments and publication need no loop session.
 
 ## Opening
 
@@ -159,7 +160,7 @@ without a loop mode.
 ## Review threads
 
 Answer review comments in their threads, never as new top-level comments.
-On the operator's own pull requests, `agent-pr threads` reads them, and the
+On any open PR in the checkout repository, `agent-pr threads` reads them, and the
 `review-change` skill says how to settle each one and who posts its answer.
 A reply is written for the same reader as the description.
 

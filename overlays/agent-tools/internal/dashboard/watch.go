@@ -239,14 +239,14 @@ func reviewSnapshot(g export.GitHub) (string, map[string]string) {
 	for i := range g.Mine {
 		p := &g.Mine[i]
 		watched[fmt.Sprintf("%s#%d", p.Repo, p.Number)] = ""
-		p.RecordExists, p.RecordFindings, p.RecordThreads, p.RecordUnanswered, p.RecordDrafted, p.RecordDiagrams =
-			false, nil, 0, 0, 0, nil
+		p.RecordExists, p.RecordFindings, p.RecordThreads, p.RecordUnanswered, p.RecordDiagrams =
+			false, nil, 0, 0, nil
 	}
 	for i := range g.Requests {
 		r := &g.Requests[i]
 		watched[fmt.Sprintf("%s#%d", r.Repo, r.Number)] = ""
-		r.RecordExists, r.RecordFindings, r.RecordThreads, r.RecordUnanswered, r.RecordDrafted, r.RecordDiagrams =
-			false, nil, 0, 0, 0, nil
+		r.RecordExists, r.RecordFindings, r.RecordThreads, r.RecordUnanswered, r.RecordDiagrams =
+			false, nil, 0, 0, nil
 	}
 	data, _ := json.Marshal(struct {
 		Mine     []export.PR

@@ -168,7 +168,7 @@ func writeRecords(t *testing.T, e env.Env) {
 		if err := record.Update(path, func(p *record.PR) error {
 			*p = record.PR{Repo: r.owner + "/" + r.repo, Number: r.pr, Updated: day, Threads: []record.Thread{
 				{ID: "T1", Comments: comment},
-				{ID: "T2", Comments: comment, Draft: &record.Draft{Outcome: "fix", Body: "SENTINEL-draft"}},
+				{ID: "T2", Comments: comment},
 			}}
 			return nil
 		}); err != nil {
@@ -324,13 +324,13 @@ var allowed = map[string][]string{
 		"mine", "mine[].repo", "mine[].number", "mine[].title", "mine[].draft", "mine[].ci", "mine[].review",
 		"mine[].unresolved", "mine[].parent", "mine[].recordExists", "mine[].recordFindings",
 		"mine[].recordFindings[].state", "mine[].recordFindings[].count", "mine[].recordThreads", "mine[].recordUnanswered",
-		"mine[].recordDrafted", "mine[].recordDiagrams", "mine[].recordDiagrams[].id", "mine[].recordDiagrams[].kind",
+		"mine[].recordDiagrams", "mine[].recordDiagrams[].id", "mine[].recordDiagrams[].kind",
 		"mine[].recordDiagrams[].source",
 		"requests", "requests[].repo", "requests[].number", "requests[].title", "requests[].draft",
 		"requests[].team", "requests[].requested", "requests[].head", "requests[].ci", "requests[].record",
 		"requests[].parent", "requests[].recordExists", "requests[].recordFindings", "requests[].recordFindings[].state",
 		"requests[].recordFindings[].count", "requests[].recordThreads", "requests[].recordUnanswered",
-		"requests[].recordDrafted", "requests[].recordDiagrams", "requests[].recordDiagrams[].id",
+		"requests[].recordDiagrams", "requests[].recordDiagrams[].id",
 		"requests[].recordDiagrams[].kind", "requests[].recordDiagrams[].source"},
 	"meta": {"schema", "updated", "host", "repo", "pushed", "unsynced", "fetched", "failed", "staged"},
 	"today": {"schema", "date", "digests", "digests[].kind", "digests[].text", "digests[].summary",
@@ -549,14 +549,14 @@ func TestExport(t *testing.T) {
 	noneReq := func(r *Request) { r.RecordFindings, r.RecordDiagrams = []FindingCount{}, []ReviewDiagram{} }
 	wantMine := []PR{{Repo: "o/r", Number: 7, Title: "Add the loop [REDACTED GitHub token]", Draft: true, CI: "success",
 		Review: "approved", Unresolved: 1, RecordExists: true, RecordFindings: []FindingCount{{State: "FIX", Count: 1}},
-		RecordThreads: 2, RecordUnanswered: 1, RecordDrafted: 1,
+		RecordThreads: 2, RecordUnanswered: 2,
 		RecordDiagrams: []ReviewDiagram{{ID: "D2", Kind: "component", Source: source}}},
 		{Repo: "o/r", Number: 8, Title: "Test the loop", CI: "none", Review: "none", Parent: 7}}
 	none(&wantMine[1])
 	wantRequests := []Request{{Repo: "p/q", Number: 3, Title: "Fix the parser", Draft: true, Team: true,
 		Requested: "2026-10-13T09:00:00Z", Head: head, CI: "failure", Record: "yes", RecordExists: true,
 		RecordFindings: []FindingCount{{State: "OPEN", Count: 1}, {State: "REBUT", Count: 1}},
-		RecordThreads:  2, RecordUnanswered: 1, RecordDrafted: 1,
+		RecordThreads:  2, RecordUnanswered: 2,
 		RecordDiagrams: []ReviewDiagram{{ID: "D1", Kind: "component", Source: source}}},
 		{Repo: "p/q", Number: 4, Title: "Test the parser", Team: true, Requested: "2026-10-09T09:00:00Z", Head: head2,
 			CI: "none", Record: "no", Parent: 3}}

@@ -423,8 +423,9 @@ The record of a range is `$XDG_STATE_HOME/agent-tools/reviews/ranges/BASE..HEAD.
 BASE and HEAD being full commit IDs, so a repository with no GitHub origin
 has one too; it holds a round per reviewer per run. A record at
 `reviews/OWNER/NAME/BASE..HEAD.org` is read where it is, and a change to it
-is written under `ranges/`, which wins from then on. A pull request's threads and drafted
-replies are `reviews/OWNER/NAME/pr-N.org`, refreshed by a review or `agent-pr draft`. Only
+is written under `ranges/`, which wins from then on. A pull request's threads and finding-to-comment
+links are `reviews/OWNER/NAME/pr-N.org`, refreshed by a review. `agent-pr draft-comment`
+adds pending comments for you to edit and submit in GitHub. Only
 agent-review and agent-pr write them: the sandbox denies the directory to every
 command, and Claude Code's file tools are denied it. Emacs's review-guide
 reads them. agent-review prints JSON and exits 0 with no open findings, 3 with
@@ -758,35 +759,33 @@ unsigned commits are left for the signing pass.
 
 ## the review loop
 
-An agent drives a stack of your open pull requests through CI and review,
-in one of two modes you choose when you start it:
-
-- **bots:** it fixes CI failures and the review bots' comments as fixups,
-  pushes, answers in each bot's threads, and asks the bots in
-  `wgn.home.llm.prLoop.bots` (Copilot and Qodo by default) to review every
-  new head, drafts included, once CI is green.
-- **people:** it triages the threads people started, commits the fixes as
-  fixups and drafts each answer into the PR's review record. It pushes and
-  posts nothing: you do both.
+An agent triages CI and review threads, commits fixes, answers bot threads
+and drafts human replies into your pending GitHub review. You edit, delete
+and submit that review in GitHub. Agent pushes require `--push` when
+starting the loop and are restricted to PRs you authored.
 
 ### starting a loop
 
 You need `gh auth login`, which `agent-pr` uses outside the sandbox, and open
-PRs by you, draft or ready, in one repository, stacked by base branch. On a
+PRs, draft or ready, in the checkout's repository. Your own PRs run the CI
+and fixup rounds below and must be stacked by base branch. Other people's
+PRs go directly to thread triage, pending replies and handoff; omit
+`--push` when including any of them. On a
 ready PR, the loop's pushes, replies and review requests notify its
 reviewers and code owners. Then, in the repository:
 
 ``` sh
-review-loop --harness codex --bots 12 13     # or --harness claude; or --people
-claude-review-loop --bots 12 13              # the same as --harness claude
+review-loop --harness codex --push 12 13    # omit --push to keep fixes local
+claude-review-loop --push 12 13             # the same as --harness claude
 ```
 
 It starts an ordinary Claude Code or Codex session, with the sandbox and
 the guard every session of that harness has, running the `review-loop`
-skill on those PRs. Each round waits for CI, asks for reviews, triages the
+skill on those PRs. On your PRs, each round first checks for pending
+comments and hands back for UI submission if any remain. Otherwise it
+waits for CI, asks for reviews, triages the
 threads, fixes in fixups, has a fresh review check them (see
-[reviews](#reviews-fresh-eyes-and-tests-that-fail)), restacks, and in bots
-mode pushes the stack through
+[reviews](#reviews-fresh-eyes-and-tests-that-fail)), restacks, and with `--push` pushes the stack through
 the GitHub API, then replies and resolves. It stops when the bots are
 satisfied or the loop needs a decision, and hands back.
 
@@ -798,13 +797,18 @@ printing the command and its exit status; the loop runs it in each worktree
 it makes, and nothing runs it on its own. A repository cannot name a setup
 command itself.
 
-`agent-pr` writes only to open PRs by you in the same repository, never the
-default branch, and re-checks that before every write. `agent-pr push`
+`agent-pr draft-comment` adds pending comments on any open PR in the checkout
+repository. Avoid submitting a review while this command runs: GitHub's update
+API cannot require it to remain pending, so a concurrent submission can turn
+an update into a public edit. If GitHub creates a finding comment but saving
+its local link fails, the error identifies that comment; delete it in GitHub
+before retrying. Branch pushes and bot automation require your own PRs in that
+repository; pushes never target the default branch. `agent-pr push`
 moves a branch only from the head your checkout last fetched, or the one
 `--lease BRANCH=SHA` names, so a push made elsewhere is never overwritten,
 and on a ready PR it takes only fixups of the PR's own commits. `agent-pr
 reply` and `resolve` take only threads whose every comment is a configured
-bot's or yours.
+bot's or yours, with no pending comments.
 
 ### inspecting and merging pull requests
 
@@ -830,11 +834,15 @@ status; `pending` or `enqueued` is not a completed merge.
 
 ### after the loop
 
-In a terminal of your own, in the repository:
+For another person's PR, the handoff is its GitHub URL: edit, delete and
+submit the pending review there. The rest of this section covers fixup
+rounds on your selected PRs. If their connected stack includes an
+unselected PR, the loop stops for your scope decision.
+
+For those fixups, in a terminal of your own, in the repository:
 
 ``` sh
 git sign-pass --push TOP           # sign the fixups and push the stack, TOP its top branch
-agent-pr post 12                    # people mode: post the drafted answers, each after you confirm it
 git sign-pass --push --squash --expect BRANCH=OID... TOP   # once every PR of the stack is approved at its head: fold the fixups, as agent-pr publication-status prints it
 agent-pr merge 14                   # merge PR 14 and every open PR below it in its GitHub stack, after you confirm
 ```
@@ -844,31 +852,26 @@ The fixups stay on the PRs as chunks for reviewers to read in order, until
 refuses a head that still holds them. The loop runs `agent-pr sign-check`
 before it hands over, which squashes the fixups unsigned in a throwaway
 worktree and stops unless every PR would end with exactly its own commits
-and the files the loop left. `agent-pr post`
-shows each draft on your terminal and posts exactly what it showed once you
-answer `y`; it resolves the threads answered fix or rebut, and once every
-person's thread has an answer, asks those people to review again. A bots
-loop deletes its trigger comments with `agent-pr end` as it hands back.
+and the files the loop left. Edit, delete and submit pending review comments
+in GitHub. The loop deletes its trigger comments with `agent-pr end` as it hands back.
 
 These stay yours: waiving a CI failure (`agent-pr request --accept-failure
-CHECK`), pushing and posting in people mode, marking a PR ready for review,
+CHECK`), submitting pending reviews, marking a PR ready for review,
 merging, and any change to Linear, which the hand-back proposes instead.
 
 ### what the wrapper adds
 
-`review-loop` puts `PR_LOOP_SESSION` and `PR_LOOP_MODE` in the session's
-environment and its commands', which `agent-pr` gates its writes on. Claude
-Code also gets an allow rule for `agent-pr`, so its commands run without a
-prompt, and auto mode. Codex runs in the permission profile and approval
-policy its module writes to `~/.codex/config.toml`, which the launcher
-leaves as they are: each run of `agent-pr`, `gh-read`, `agent-review` or
-another of the excluded commands waits for your approval, as the launcher
-says when it starts. The launcher starts Codex with `--no-daemon`, since a
+`review-loop` sets `PR_LOOP_SESSION` for bot replies and review requests,
+and `PR_LOOP_PUSH` for pushes. Drafting pending comments needs neither.
+Claude Code also gets an allow rule for `agent-pr` and auto mode. Codex keeps
+its configured permission profile and approval policy; the launcher
+preapproves the listed `agent_ops` MCP tools for the session. Shell commands
+retain their configured approval rules. The launcher starts Codex with `--no-daemon`, since a
 shared background server would run the loop's commands without its
 variables. The guard denies an agent running `review-loop` or
 `claude-review-loop`, setting either variable, including through Claude
 Code's `--settings` or a Codex `-c` override or `-p` profile, or running
-`agent-pr post` or `agent-pr merge`.
+`agent-pr merge`.
 
 ## the guard in every session
 
@@ -925,7 +928,7 @@ with only Read, Bash and StructuredOutput, also runs `agent-ops guard
 --reviewer` from its own definition, which keeps it to reading in any
 session. The guard also denies starting a
 review loop or setting its variables (`review-loop`, `claude-review-loop`,
-`PR_LOOP_SESSION`, `PR_LOOP_MODE`), `agent-pr post` and `agent-pr merge`,
+`PR_LOOP_SESSION`, `PR_LOOP_PUSH`), `agent-pr merge` and `agent-pr ready`,
 which are yours.
 
 The guard reads commands as typed, through wrappers, shells and `env`, so it

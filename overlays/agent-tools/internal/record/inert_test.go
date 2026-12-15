@@ -87,8 +87,8 @@ func corpusPR() *PR {
 	p := &PR{Repo: "owner/repo", Number: 12, Updated: at}
 	for i, text := range payloads {
 		p.Threads = append(p.Threads, Thread{ID: fmt.Sprintf("PRRT_%d", i), Path: "x/a.go", Line: i + 1,
-			Comments: []Comment{{Author: "alice", Type: "User", Body: text}, {Author: "copilot", Type: "Bot", Body: text}},
-			Draft:    &Draft{Outcome: "fix", Body: text}})
+			Comments:    []Comment{{Author: "alice", Type: "User", Body: text}, {Author: "copilot", Type: "Bot", Body: text}},
+			legacyDraft: &legacyDraft{Outcome: "fix", Body: text}})
 	}
 	for i, path := range oddPaths {
 		p.Threads = append(p.Threads, Thread{ID: fmt.Sprintf("PRRT_P%d", i), Path: path, Line: 1,

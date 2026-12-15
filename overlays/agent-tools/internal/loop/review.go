@@ -18,7 +18,7 @@ type BotReview struct {
 	Verdict            string `json:"verdict,omitempty"`
 	NewComments        *int   `json:"newComments,omitempty"`
 	OpenThreads        int    `json:"openThreads"`
-	UnansweredThreads  int    `json:"unansweredThreads"` // open, with a bot's comment last
+	UnansweredThreads  int    `json:"unansweredThreads"` // open, with a bot's or pending comment last
 	ResolvesOwnThreads bool   `json:"resolvesOwnThreads"`
 	At                 string `json:"at,omitempty"`
 }
@@ -173,7 +173,7 @@ func headComment(comments []issueComment, bot *Bot, after, head string) *issueCo
 
 // openThreads counts a PR's unresolved review threads by the bot that
 // started them, as `agent-pr threads` labels them, with people's under "",
-// and the bots' threads whose last comment is a bot's. It reads every page:
+// and the bots' threads whose last comment is a bot's or pending. It reads every page:
 // a request is gated on these counts.
 func openThreads(ctx context.Context, slug string, number int, bots []*Bot) (open, unanswered map[string]int, err error) {
 	owner, name, _ := strings.Cut(slug, "/")
@@ -197,7 +197,12 @@ func openThreads(ctx context.Context, slug string, number int, bots []*Bot) (ope
 						Nodes []struct {
 							IsResolved bool
 							First      struct{ Nodes []struct{ Author *login } }
-							Last       struct{ Nodes []struct{ Author *login } }
+							Last       struct {
+								Nodes []struct {
+									Author *login
+									State  string
+								}
+							}
 						}
 					}
 				}
@@ -209,7 +214,7 @@ func openThreads(ctx context.Context, slug string, number int, bots []*Bot) (ope
 					pageInfo { hasNextPage endCursor }
 					nodes { isResolved
 					first: comments(first: 1) { nodes { author { login } } }
-					last: comments(last: 1) { nodes { author { login } } } }
+					last: comments(last: 1) { nodes { author { login } state } } }
 				}
 			} }
 		}`, map[string]any{"owner": owner, "name": name, "number": number, "after": cursor}, &data)
@@ -226,7 +231,8 @@ func openThreads(ctx context.Context, slug string, number int, bots []*Bot) (ope
 				reviewer = bot.Name
 			}
 			open[reviewer]++
-			if reviewer != "" && botNamed(bots, author(t.Last.Nodes)) != nil {
+			last := t.Last.Nodes
+			if reviewer != "" && len(last) > 0 && needsPublishedReply(last[0].Author, last[0].State, bots) {
 				unanswered[reviewer]++
 			}
 		}
@@ -236,6 +242,10 @@ func openThreads(ctx context.Context, slug string, number int, bots []*Bot) (ope
 		next := threads.PageInfo.EndCursor
 		cursor = &next
 	}
+}
+
+func needsPublishedReply(author *login, state string, bots []*Bot) bool {
+	return state == "PENDING" || (author != nil && botNamed(bots, author.Login) != nil)
 }
 
 // Status is CI, each bot's review of the head, and open threads, for the
@@ -273,7 +283,7 @@ func Status(ctx context.Context, args []string) (any, error) {
 // is deleted before the new one is posted. acceptFailures names the CI
 // failures this call accepts as not the PR's, for this call alone.
 func Request(ctx context.Context, args, onlyBots, acceptFailures []string) (any, error) {
-	if err := requireMode(ctx, "request", "bots"); err != nil {
+	if err := requireLoop(ctx, "request"); err != nil {
 		return nil, err
 	}
 	repo, err := repository(ctx)
@@ -371,13 +381,12 @@ func requestedBots(number int, head string, bots []*Bot, onlyBots []string, revi
 			ask = append(ask, bot)
 		}
 	}
-	// Only threads a bot has the last word in hold it back. People's
-	// threads are the operator's, which the loop cannot answer; and a
-	// thread answered but left open, deferred or left for a bot that
-	// resolves its own, has been triaged.
+	// A pending reply is not a published answer. People's threads are the
+	// operator's; a published answer left open has already been triaged.
 	if len(unanswered) > 0 {
 		return nil, nil, refuse("#%d has review threads nobody has answered (%s). Triage them before asking for another "+
-			"review: list them with `agent-pr threads %d`, reply to each, resolving it or fixing it first, "+
+			"review: inspect them with `agent-pr threads %d --all`; the operator submits pending replies in GitHub, "+
+			"and other unanswered threads need a reply after triage; "+
 			"then run `agent-pr request` again", number, strings.Join(unanswered, ", "), number)
 	}
 	return ask, log, nil

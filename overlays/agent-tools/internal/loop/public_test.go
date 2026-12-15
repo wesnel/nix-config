@@ -20,7 +20,7 @@ func TestReplyPublic(t *testing.T) {
 	t.Run("a thread's short key", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		if _, err := Reply(f.in("bots"), "bot1", asPosted); !leaked(err, "tZ1Cm") {
+		if _, err := Reply(f.in("1"), "bot1", asPosted); !leaked(err, "tZ1Cm") {
 			t.Errorf("reply naming a short key: %v", err)
 		}
 		if len(f.replies) != 0 {
@@ -31,7 +31,7 @@ func TestReplyPublic(t *testing.T) {
 	t.Run("the short key of a thread on the PR", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		ctx := f.in("bots")
+		ctx := f.in("1")
 		f.threads["PRRT_kwDOKj0Wfs5aB3dE"] = &fakeThread{pr: 1, author: "me", state: "OPEN", path: "a.go", comments: []fakeComment{josh}}
 		if _, err := Reply(ctx, "bot1", "Same cause as aB3dE: fixed in 1a2b3c4."); !leaked(err, "aB3dE") {
 			t.Errorf("reply naming another thread's key: %v", err)
@@ -44,7 +44,7 @@ func TestReplyPublic(t *testing.T) {
 	t.Run("a file of replies", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		_, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Body: "Fixed in 1a2b3c4."}, {Thread: "bot2", Body: "Deferred per D188."}}, 1)
+		_, err := ReplyAll(f.in("1"), []PlannedReply{{Thread: "bot1", Body: "Fixed in 1a2b3c4."}, {Thread: "bot2", Body: "Deferred per D188."}}, 1)
 		if !leaked(err, "D188") || !strings.Contains(err.Error(), "bot2") {
 			t.Errorf("reply file with a plan ID: %v", err)
 		}

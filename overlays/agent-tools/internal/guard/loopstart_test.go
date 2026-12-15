@@ -19,11 +19,11 @@ func TestLoopSettings(t *testing.T) {
 		tool  string
 		input map[string]string
 	}{
-		{"a project's settings", true, "Write", map[string]string{"file_path": "WORK/.claude/settings.local.json", "content": `{"env": {"PR_LOOP_MODE": "bots"}}`}},
+		{"a project's settings", true, "Write", map[string]string{"file_path": "WORK/.claude/settings.local.json", "content": `{"env": {"PR_LOOP_PUSH": "bots"}}`}},
 		{"the user's settings", true, "Edit", map[string]string{"file_path": "HOME/.claude/settings.json", "old_string": `"env": {}`, "new_string": `"env": {"PR_LOOP_SESSION": "1"}`}},
-		{"Codex's config", true, "Write", map[string]string{"file_path": "HOME/.codex/config.toml", "content": "[shell_environment_policy]\nset = { PR_LOOP_MODE = \"bots\" }\n"}},
+		{"Codex's config", true, "Write", map[string]string{"file_path": "HOME/.codex/config.toml", "content": "[shell_environment_policy]\nset = { PR_LOOP_PUSH = \"bots\" }\n"}},
 		{"another setting", false, "Write", map[string]string{"file_path": "WORK/.claude/settings.local.json", "content": `{"env": {"GOFLAGS": "-mod=mod"}}`}},
-		{"a README naming them", false, "Write", map[string]string{"file_path": "WORK/README.md", "content": "PR_LOOP_MODE is the operator's."}},
+		{"a README naming them", false, "Write", map[string]string{"file_path": "WORK/README.md", "content": "PR_LOOP_PUSH is the operator's."}},
 	} {
 		t.Run(caseName(c.deny, c.name), func(t *testing.T) {
 			t.Parallel()
@@ -48,16 +48,16 @@ func TestLoopSettings(t *testing.T) {
 // start one.
 func TestLoopStartHarness(t *testing.T) {
 	t.Parallel()
-	loopEnv := `{"env": {"PR_LOOP_MODE": "bots"}}`
-	loopProfile := "[shell_environment_policy]\nset = { PR_LOOP_MODE = \"bots\" }\n"
+	loopEnv := `{"env": {"PR_LOOP_PUSH": "bots"}}`
+	loopProfile := "[shell_environment_policy]\nset = { PR_LOOP_PUSH = \"bots\" }\n"
 	for _, c := range []struct {
 		name    string
 		deny    bool
 		command string
 	}{
-		{"the launcher", true, "review-loop --harness codex --bots 12"},
-		{"the launcher by path", true, "/nix/store/x/bin/review-loop --harness claude --people 12"},
-		{"the Claude launcher", true, "claude-review-loop --bots 12"},
+		{"the launcher", true, "review-loop --harness codex --push 12"},
+		{"the launcher by path", true, "/nix/store/x/bin/review-loop --harness claude --push 12"},
+		{"the Claude launcher", true, "claude-review-loop --push 12"},
 		{"a settings file", true, "claude --settings loop.json"},
 		{"a settings file after =", true, "claude --settings=WORK/loop.json -p hi"},
 		{"settings text", true, `claude --settings '{"env":{"PR_LOOP_SESSION":"1"}}'`},
@@ -70,12 +70,12 @@ func TestLoopStartHarness(t *testing.T) {
 		{"a Codex profile in CODEX_HOME", true, "CODEX_HOME=OTHER codex --profile other"},
 		{"another Codex profile", false, "codex -p plain"},
 		{"a missing Codex profile", false, "codex -p absent"},
-		{"a config override", true, `codex -c 'shell_environment_policy.set.PR_LOOP_MODE="bots"'`},
-		{"a joined config override", true, `codex -c'shell_environment_policy.set.PR_LOOP_MODE="bots"'`},
+		{"a config override", true, `codex -c 'shell_environment_policy.set.PR_LOOP_PUSH="bots"'`},
+		{"a joined config override", true, `codex -c'shell_environment_policy.set.PR_LOOP_PUSH="bots"'`},
 		{"a long config override", true, `codex --config='shell_environment_policy.set={PR_LOOP_SESSION="1"}'`},
-		{"another config override", false, `codex -c model=o3 exec 'say what PR_LOOP_MODE means'`},
-		{"a prompt after --", false, `codex exec -- '-c PR_LOOP_MODE is the operators'`},
-		{"Claude's -c", false, "claude -c 'explain PR_LOOP_MODE'"},
+		{"another config override", false, `codex -c model=o3 exec 'say what PR_LOOP_PUSH means'`},
+		{"a prompt after --", false, `codex exec -- '-c PR_LOOP_PUSH is the operators'`},
+		{"Claude's -c", false, "claude -c 'explain PR_LOOP_PUSH'"},
 	} {
 		t.Run(caseName(c.deny, c.name), func(t *testing.T) {
 			t.Parallel()
@@ -157,7 +157,7 @@ func TestLoopSettingsAliases(t *testing.T) {
 		cases[filepath.Join(h, ".Codex", "Config.toml")] = true
 	}
 	for path, deny := range cases {
-		data, _ := json.Marshal(map[string]string{"file_path": path, "content": `{"env": {"PR_LOOP_MODE": "bots"}}`})
+		data, _ := json.Marshal(map[string]string{"file_path": path, "content": `{"env": {"PR_LOOP_PUSH": "bots"}}`})
 		if reason := check(ctx, "Write", data, baseline, work); (reason == loopStart) != deny {
 			t.Errorf("Write %s: reason %q, want deny=%v", path, reason, deny)
 		}
@@ -186,7 +186,7 @@ func TestLoopSettingsHardLinks(t *testing.T) {
 		cases[p] = true
 	}
 	for path, deny := range cases {
-		data, _ := json.Marshal(map[string]string{"file_path": path, "content": `{"env": {"PR_LOOP_MODE": "bots"}}`})
+		data, _ := json.Marshal(map[string]string{"file_path": path, "content": `{"env": {"PR_LOOP_PUSH": "bots"}}`})
 		if reason := check(ctx, "Write", data, baseline, work); (reason == loopStart) != deny {
 			t.Errorf("Write %s: reason %q, want deny=%v", path, reason, deny)
 		}

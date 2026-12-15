@@ -15,23 +15,22 @@ import (
 	"github.com/wesnel/agent-tools/internal/repos"
 )
 
-// loopVars mark a review-loop session and its mode, which the operator's
-// review-loop alone sets: agent-pr reads PR_LOOP_MODE to gate request,
-// reply, draft and push.
-var loopVars = set("PR_LOOP_SESSION", "PR_LOOP_MODE")
+// loopVars mark a review-loop session and its push permission, which
+// only the operator's launcher sets. Pending drafts need neither.
+var loopVars = set("PR_LOOP_SESSION", "PR_LOOP_PUSH")
 
 // loopStart is why an agent may not start a loop or set its variables.
-const loopStart = "Only the operator starts a review loop, with `review-loop --harness claude|codex --bots|--people`, which sets " +
-	"PR_LOOP_SESSION and PR_LOOP_MODE. Run agent-pr without them, and put the loop you propose in the report for the operator."
+const loopStart = "Only the operator starts a review loop, with `review-loop --harness claude|codex [--push]`, which sets " +
+	"PR_LOOP_SESSION and PR_LOOP_PUSH. Run agent-pr without them, and put the loop you propose in the report for the operator."
 
 // namers are the builtins that set or export a variable they are given by
-// name, such as `read PR_LOOP_MODE` or `export PR_LOOP_MODE`; printf does
+// name, such as `read PR_LOOP_PUSH` or `export PR_LOOP_PUSH`; printf does
 // with `-v NAME`.
 var namers = set("read", "mapfile", "readarray", "getopts", "export", "declare", "typeset", "local", "readonly")
 
 // checkLoopStart refuses review-loop and claude-review-loop, a harness
 // started with the loop's variables (harnessLoopStart), and any assignment
-// of PR_LOOP_SESSION or PR_LOOP_MODE the guard reads: before a command, as
+// of PR_LOOP_SESSION or PR_LOOP_PUSH the guard reads: before a command, as
 // `export` or `env` give it, as `set` or `launchctl setenv` take it, or as
 // a namer or `printf -v` names it. dir is where c runs.
 //

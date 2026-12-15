@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/history"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -27,10 +28,8 @@ import (
 // object GitHub creates is compared with the local SHA before any branch
 // moves.
 func Push(ctx context.Context, branches []string, leases map[string]string, dryRun bool) (any, error) {
-	if mode(ctx) == "people" {
-		return nil, refuse("in a people-mode review loop the operator pushes, after reading the fixups, with " +
-			"`git sign-pass --push`. Only the operator starts a loop, with `review-loop --harness claude|codex --bots|--people`; " +
-			"commit the fixups and say in the report that they wait for that push")
+	if env.From(ctx).Get(SessionEnv) != "1" || env.From(ctx).Get(PushEnv) != "1" {
+		return nil, refuse("agent-pr push requires a loop started with --push; hand the operator `git sign-pass --push` outside one")
 	}
 	repo, err := repository(ctx)
 	if err != nil {

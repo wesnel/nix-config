@@ -62,6 +62,16 @@ func TestParseReplies(t *testing.T) {
 	}
 }
 
+func TestReplyTerminalRetired(t *testing.T) {
+	t.Parallel()
+	f := fakeRepo(t)
+	useTTY(&f.ctx, "y\n")
+	_, err := ReplyAll(f.ctx, []PlannedReply{{Thread: "human1", Body: "Reply", Outcome: "rebut"}}, 1)
+	if !refused(err) || len(f.replies) != 0 {
+		t.Fatalf("terminal reply accepted: %v, %v", f.replies, err)
+	}
+}
+
 func TestReplyAll(t *testing.T) {
 	t.Parallel()
 	t.Run("replies and resolves", func(t *testing.T) {
@@ -71,7 +81,7 @@ func TestReplyAll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		results, err := ReplyAll(f.in("bots"), plan, 1)
+		results, err := ReplyAll(f.in("1"), plan, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,101 +104,17 @@ func TestReplyAll(t *testing.T) {
 		}
 	})
 
-	// An agent outside a loop has no terminal, so it is refused, and told
-	// what to hand the operator.
-	t.Run("outside a bots-mode loop, with no terminal", func(t *testing.T) {
-		f := fakeRepo(t)
-		ctx := f.ctx
-		noTTY(&ctx)
-		_, err := ReplyAll(ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 1)
-		if !handsToTerminal(err, "agent-pr reply --from FILE --round 1") || len(f.replies) != 0 {
-			t.Errorf("replied outside a loop: %v, %v", err, f.replies)
-		}
-	})
-
-	// The operator, outside a loop, confirms each reply on the terminal,
-	// in place of hand-built gh api calls; a reply not confirmed is not
-	// posted.
-	t.Run("outside a bots-mode loop, on the operator's terminal", func(t *testing.T) {
-		f := fakeRepo(t)
-		ctx := f.ctx
-		tty := useTTY(&ctx, "y\nn\n")
-		results, err := ReplyAll(ctx, []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "Fixed in \"Check it\".", Resolve: true},
-			{Thread: "bot2", Outcome: "defer", Body: "Later."}}, 2)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []ReplyResult{
-			{Thread: "bot1", PR: 1, URL: "https://x/bot1", Resolved: true},
-			{Thread: "bot2", PR: 2, Skipped: "not confirmed"},
-		}
-		for i := range want {
-			if i >= len(results) || results[i] != want[i] {
-				t.Errorf("results %+v, want %+v", results, want)
-				break
-			}
-		}
-		if len(f.replies) != 1 || strings.Join(f.resolved, ",") != "bot1" {
-			t.Errorf("posted %v, resolved %v", f.replies, f.resolved)
-		}
-		if shown := tty.shown.String(); !strings.Contains(shown, "Fixed in \"Check it\".") || !strings.Contains(shown, "answered fix") ||
-			!strings.Contains(shown, "Later.") {
-			t.Errorf("shown:\n%s", shown)
-		}
-	})
-
-	// On the operator's terminal each reply is the operator's own, so a
-	// person's thread is answered too; a PR not the operator's is not.
-	t.Run("a person's thread, on the operator's terminal", func(t *testing.T) {
-		t.Parallel()
-		f := fakeRepo(t)
-		ctx := f.ctx
-		useTTY(&ctx, "y\n")
-		results, err := ReplyAll(ctx, []PlannedReply{{Thread: "human1", Outcome: "rebut", Body: "It is checked above."}}, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(results) != 1 || results[0] != (ReplyResult{Thread: "human1", PR: 1, URL: "https://x/human1"}) ||
-			f.replies["human1"] != "It is checked above." {
-			t.Errorf("results %+v, posted %v", results, f.replies)
-		}
-		ctx = f.ctx
-		useTTY(&ctx, "y\n")
-		if _, err := ReplyAll(ctx, []PlannedReply{{Thread: "theirs", Outcome: "fix", Body: "b"}}, 1); !refused(err) || f.replies["theirs"] != "" {
-			t.Errorf("replied on a PR not the operator's: %v, %v", err, f.replies)
-		}
-	})
-
 	t.Run("a round below 1", func(t *testing.T) {
 		f := fakeRepo(t)
-		if _, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 0); !refused(err) || len(f.replies) != 0 {
+		if _, err := ReplyAll(f.in("1"), []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "a"}}, 0); !refused(err) || len(f.replies) != 0 {
 			t.Errorf("round 0: %v, %v", err, f.replies)
-		}
-	})
-
-	// A thread its bot already resolved is not offered as one to resolve,
-	// and declined, its result still says it is resolved.
-	t.Run("an already resolved thread, declined on the operator's terminal", func(t *testing.T) {
-		t.Parallel()
-		f := fakeRepo(t)
-		ctx := f.ctx
-		tty := useTTY(&ctx, "n\n")
-		results, err := ReplyAll(ctx, []PlannedReply{{Thread: "done2", Outcome: "rebut", Body: "Already done.", Resolve: true}}, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := (ReplyResult{Thread: "done2", PR: 2, Skipped: "not confirmed", Resolved: true}); len(results) != 1 || results[0] != want {
-			t.Errorf("results %+v, want %+v", results, want)
-		}
-		if shown := tty.shown.String(); strings.Contains(shown, "then resolved") || !strings.Contains(shown, "already resolved") {
-			t.Errorf("shown:\n%s", shown)
 		}
 	})
 
 	t.Run("checks every thread first", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		ctx := f.in("bots")
+		ctx := f.in("1")
 		plan := []PlannedReply{{Thread: "bot1", Body: "a"}, {Thread: "theirs", Body: "b"}, {Thread: "bot2", Body: "c"}, {Thread: "closed", Body: "d"}}
 		_, err := ReplyAll(ctx, plan, 1)
 		if !refused(err) || !strings.Contains(err.Error(), "#3") || !strings.Contains(err.Error(), "#4") {
@@ -206,7 +132,7 @@ func TestReplyAll(t *testing.T) {
 	t.Run("a reply file naming a person's thread", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		if _, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Body: "a"}, {Thread: "human1", Body: "b"}}, 1); !refused(err) {
+		if _, err := ReplyAll(f.in("1"), []PlannedReply{{Thread: "bot1", Body: "a"}, {Thread: "human1", Body: "b"}}, 1); !refused(err) {
 			t.Errorf("a reply file reached a person: %v", err)
 		}
 		if len(f.replies) != 0 {
@@ -218,7 +144,7 @@ func TestReplyAll(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
 		f.failReply = "bot2"
-		_, err := ReplyAll(f.in("bots"), []PlannedReply{{Thread: "bot1", Body: "a", Resolve: true}, {Thread: "bot2", Body: "b"}, {Thread: "answered1", Body: "c"}}, 1)
+		_, err := ReplyAll(f.in("1"), []PlannedReply{{Thread: "bot1", Body: "a", Resolve: true}, {Thread: "bot2", Body: "b"}, {Thread: "answered1", Body: "c"}}, 1)
 		if err == nil || !strings.Contains(err.Error(), "bot2") || !strings.Contains(err.Error(), `"thread":"bot1"`) {
 			t.Errorf("error should name the failed thread and what was done: %v", err)
 		}

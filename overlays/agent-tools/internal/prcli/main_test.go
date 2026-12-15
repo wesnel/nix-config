@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/loop"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -52,6 +55,58 @@ func TestReadyDispatch(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	t.Parallel()
+	for _, flag := range []string{"--top-level", "--replace"} {
+		t.Run("retired draft flag/"+flag, func(t *testing.T) {
+			t.Parallel()
+			ctx, _, _ := posting(t)
+			var stdout, stderr bytes.Buffer
+			code := Run(ctx, "draft-comment", []string{"1", "--thread", "T1", flag, "--body-file", "-"}, strings.NewReader("Reply"), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), "flag provided but not defined") {
+				t.Fatalf("retired flag accepted: exit %d: %s", code, stderr.String())
+			}
+		})
+	}
+	t.Run("draft-comment dispatch", func(t *testing.T) {
+		t.Parallel()
+		ctx, _, _ := posting(t)
+		requests := make(chan string, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests <- r.URL.Path
+			http.Error(w, "test GitHub refuses", http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		ctx = gh.WithAPI(env.With(ctx, env.From(ctx).Set("GH_TOKEN=test-token")), server.URL)
+		var stdout, stderr bytes.Buffer
+		code := Run(ctx, "draft-comment", []string{"1", "--thread", "T1", "--body-file", "-"}, strings.NewReader("Reply body"), &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		select {
+		case path := <-requests:
+			if path != "/graphql" {
+				t.Errorf("unexpected path %s", path)
+			}
+		default:
+			t.Fatalf("draft did not reach GitHub: %s", stderr.String())
+		}
+	})
+	for _, args := range [][]string{
+		{"1", "--body-file", "-"},
+		{"1", "--finding", "F1", "--thread", "T1", "--body-file", "-"},
+	} {
+		t.Run("draft target/"+strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			ctx, _, calls := posting(t)
+			var stdout, stderr bytes.Buffer
+			code := Run(ctx, "draft-comment", args, strings.NewReader("Review body"), &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), "target") {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			if _, err := os.Stat(calls); err == nil {
+				t.Fatal("invalid target reached GitHub")
+			}
+		})
+	}
 	for _, command := range []string{"merge-preview", "ready"} {
 		t.Run(command+" rejects extra targets", func(t *testing.T) {
 			t.Parallel()
@@ -114,7 +169,7 @@ func TestRun(t *testing.T) {
 
 // posting makes a checkout of a GitHub repository, and a gh that records
 // each call in a file and fails. It returns a context to run in, in the
-// checkout in a bots-mode loop with that gh on its PATH, the checkout, and
+// checkout in a review loop with that gh on its PATH, the checkout, and
 // the file.
 func posting(t *testing.T) (context.Context, string, string) {
 	t.Helper()
@@ -125,7 +180,7 @@ func posting(t *testing.T) (context.Context, string, string) {
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_CALLS\"\nexit 1\n"), 0o755)
 	e := env.Process()
-	e = e.Set("FAKE_GH_CALLS="+calls, "PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "PR_LOOP_MODE=bots").In(dir)
+	e = e.Set("FAKE_GH_CALLS="+calls, "PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "PR_LOOP_SESSION=1").In(dir)
 	return env.With(git.Fake(t.Context(), checkout(t, dir)), e), dir, calls
 }
 
@@ -186,7 +241,6 @@ func TestOutgoingText(t *testing.T) {
 	for name, args := range map[string]func(file string) []string{
 		"a reply":         func(file string) []string { return []string{"reply", "T", "--body-file", file} },
 		"a reply file":    func(file string) []string { return []string{"reply", "--from", file, "--round", "1"} },
-		"a draft":         func(file string) []string { return []string{"draft", "T", "--outcome", "fix", "--body-file", file} },
 		"an open's body":  func(file string) []string { return []string{"open", "--title", "T", "--body-file", file} },
 		"an open's title": func(string) []string { return []string{"open", "--title", "Drop " + token, "--body-file", "body.md"} },
 	} {

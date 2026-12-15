@@ -673,7 +673,7 @@ in {
         # absolute path: a launcher found on PATH could be one a sandboxed
         # command planted. Without it git_stage refuses (cfg.gitStage).
         env = optionalAttrs cfg.gitStage {PR_LOOP_CODEX = "${codexBin}/codex";};
-        env_vars = ["PR_LOOP_SESSION" "PR_LOOP_MODE" "AGENT_SPAWN_DEPTH"];
+        env_vars = ["PR_LOOP_SESSION" "PR_LOOP_PUSH" "AGENT_SPAWN_DEPTH"];
         default_tools_approval_mode = "prompt";
         tools = approvals;
         tool_timeout_sec = 7200;

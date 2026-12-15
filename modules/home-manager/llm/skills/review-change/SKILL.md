@@ -245,8 +245,8 @@ settings apply; run anywhere else, it fetches into a clone of its own under
 `merge-base..head` with the same reviewers, without running its
 code; it refreshes the pull request's threads too. Run it in the
 background: a run takes minutes. Wait for it to finish before you stop or
-report. Then the operator reads its record in review-guide, and comments
-in pr-review.
+report. Propose comments with `agent-pr draft-comment PR --finding F
+--body-file FILE`; the operator edits and submits them in GitHub.
 
 1. The plan's goal is ours, never the pull request's text: "review
    OWNER/NAME#N at its head for the operator; propose comments only".
@@ -265,7 +265,7 @@ in pr-review.
    of any other range.
 3. Triage only proposes. Each finding's outcome is `propose`, `rebut`,
    `duplicate-of` (with `--target`) or `needs-operator`: never fix, push,
-   reply or resolve on someone else's pull request. Write a proposed
+   publish or resolve on someone else's pull request. Write a proposed
    finding's reason as the comment the operator would post.
 4. Record each outcome with `agent-review settle OWNER/NAME#N FINDING
    OUTCOME [--target X] [--reason-file F]`. The pull request's range
@@ -408,8 +408,8 @@ fixing it again.
   accepts and one it refuses, each from a test, and check the new wording
   against both.
 - **propose**: what would be fix, on someone else's pull request. Nothing
-  is changed or posted: the finding's `body` is the comment as the
-  operator would post it.
+  is changed or published: the finding's `body` is the proposed comment,
+  which can be added to the operator's pending review.
 - **rebut**: the reviewer is wrong. Show it from the code or a test, not by
   assertion. Answer with the evidence, and resolve.
 - **duplicate-of `<item>`**: the same problem raised elsewhere, fixed once.
@@ -452,48 +452,40 @@ outcome goes against its plan item ID and in the hand-back.
   does, with the fresh review loop's round and the finding's `id`.
 - A reply names commits by subject, never by SHA: the signing pass rewrites
   every SHA.
-- **A review bot's thread:** draft the replies in the format `agent-pr
-  reply --from` reads, one file per pull request (`agent-pr --help`): a
-  `=== thread THREAD OUTCOME` line, or `=== thread THREAD OUTCOME resolve`
-  where the outcome resolves, OUTCOME as Triage names it, then the reply.
-  `agent-pr reply --from FILE --round N`, N the bot review round the
-  replies answer, posts them and logs each thread as `finding-settled`.
-  In a bots-mode loop it takes only threads whose every comment is a
-  configured bot's or the operator's; on the operator's terminal it takes
-  a person's thread too. In a bots-mode loop (`review-loop --bots`), run it once the
-  fixes are pushed. Outside one, it posts only from the operator's
-  terminal, confirming each reply: put the file in the worktree and hand
-  the operator a `cd WORKTREE` line, then that command on a line of its
-  own, both without `!`, since a `!` line has no terminal.
-- **After a round of bot fixes, in a loop or not:** once the fixes are
-  pushed and the replies posted, ask each bot that had threads to review
-  again, on every pull request whose head moved, without being asked. In a
-  bots-mode loop, the `review-loop` skill's round does this. Outside one,
-  `agent-pr request` refuses, so the hand-back gives the operator one more
-  line, after the reply lines and joined to none of them: `git sign-pass --push`, naming
-  the top of each stack as the `signing-pass` skill says, and a `gh pr edit
-  N --add-reviewer @copilot` per pull request, all joined with `&&`. `gh pr
-  edit` prints only the URL, and requested_reviewers stays empty for a bot;
-  the review_requested event in the issue timeline confirms the request.
-- **Then wait for the reviews, outside a bots-mode loop,** where the
-  `review-loop` skill's round waits instead: once the sign-pass result shows
-  the push, or the operator says the request ran, run `agent-pr status`;
-  while a bot asked again is neither pending nor has reviewed the new head,
-  its request has not run, so tell the operator. Then start `agent-pr wait
-  reviews --timeout 3600 PR...` in the background, as a command of its
-  own, and start it again while it exits 3, at most three times, then tell
-  the operator; reviews take 5 to 15 minutes. On any other exit, tell the operator what it printed. When it
-  exits 0, run `agent-pr threads` on each pull request and settle the new
-  threads as Triage says, without waiting to be asked. Stop when `agent-pr
-  status` shows each bot asked again has reviewed the new head and its
-  review left no new thread; or after six rounds, handing back what is
-  still open.
-- **A person's thread,** in a people-mode loop (`review-loop
-  --people`): write each reply with `agent-pr draft THREAD --body-file F
-  --outcome OUTCOME`, and commit the fixups. Push nothing and post
-  nothing: the operator reads the fixups and drafts, pushes with `git
-  sign-pass --push`, and posts with `agent-pr post` from a terminal.
-  Outside people mode, write its reply in a reply file as for a bot's
-  thread, for the operator to post from their terminal. In a bots-mode
-  loop, which posts to bot threads alone, keep that reply in a file of its
-  own and name it in the hand-back.
+- **Public replies in a loop session:** a thread qualifies when its PR is
+  open, in the checkout's repository and authored by the viewer; none of
+  its comments are pending; and every comment is authored by the viewer or
+  an account whose login matches a configured bot and whose `type` is `Bot`.
+  Check every comment, regardless of the thread's label. Write one reply
+  file per PR, containing only eligible threads
+  (`agent-pr --help`): `=== thread THREAD OUTCOME`, with `resolve`
+  appended when appropriate, then the reply. Once fixes are pushed,
+  `agent-pr reply --from FILE --round N` posts the replies and logs each
+  as `finding-settled`. It has no terminal mode.
+- **Any other reply on an open PR in the checkout's repository:** write its body under
+  the worktree and run `agent-pr draft-comment PR --thread THREAD
+  --body-file FILE`. This appends to the viewer's pending review.
+  Log the outcome separately with `agent-plan log PLAN --item ID --kind
+  finding-settled --review N.THREAD --outcome OUTCOME --evidence TEXT`,
+  where N is the review round.
+  Hand over the PR URL for editing, deleting and submitting in GitHub's
+  UI; resolving threads and re-requesting human reviewers are the
+  operator's there too.
+- **A proposed finding:** `agent-pr draft-comment PR --finding F
+  --body-file FILE` anchors it from the PR's newest range record, whose
+  head must match GitHub. Repeating it updates its linked pending comment,
+  recreates a deleted comment, and refuses a submitted one. `agent-review
+  show` reads its live body and state; a failed read shows `unknown`.
+  Write the review summary in GitHub's submission UI. Drafting never submits.
+- **After bot fixes and published replies:** a loop requests reviews on each moved
+  head once CI is green, as the `review-loop` skill says. Outside a loop,
+  hand over signing and pushing as `signing-pass` says, then the command
+  `gh pr edit N --add-reviewer @copilot` for each PR that needs it.
+  The review-requested timeline event confirms the request; the command's
+  URL and an empty requested-reviewers list do not.
+- **Then wait for requested reviews:** once the push and request are
+  observed, run `agent-pr status PR...`, then `agent-pr wait reviews --timeout
+  3600 PR...` in the background. Restart on exit 3 at most three times;
+  report any other failure. On success, read `agent-pr threads PR` for each
+  selected PR and triage new findings. Stop when each requested bot reviewed the current head
+  without new findings, or after six rounds, handing back what remains.

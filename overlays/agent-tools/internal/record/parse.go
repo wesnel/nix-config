@@ -475,6 +475,7 @@ func (p *parser) thread(text string) (Thread, error) {
 		return Thread{}, err
 	}
 	t.Resolved = props["RESOLVED"] == "t"
+	t.Finding, t.Comment = props["FINDING"], props["COMMENT"]
 	if t.Path, err = p.path(props["PATH"]); err != nil {
 		return Thread{}, err
 	}
@@ -499,14 +500,14 @@ func (p *parser) thread(text string) (Thread, error) {
 		if err != nil {
 			return Thread{}, err
 		}
-		d := &Draft{Outcome: props["OUTCOME"]}
+		d := &legacyDraft{Outcome: props["OUTCOME"]}
 		if d.Posted, err = p.when(props, "POSTED"); err != nil {
 			return Thread{}, err
 		}
 		if d.Body, err = p.block(); err != nil {
 			return Thread{}, err
 		}
-		t.Draft = d
+		t.legacyDraft = d
 	}
 	return t, nil
 }

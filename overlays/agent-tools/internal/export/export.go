@@ -194,13 +194,12 @@ type PR struct {
 	RecordFindings   []FindingCount  `json:"recordFindings"`
 	RecordThreads    int             `json:"recordThreads"`
 	RecordUnanswered int             `json:"recordUnanswered"`
-	RecordDrafted    int             `json:"recordDrafted"`
 	RecordDiagrams   []ReviewDiagram `json:"recordDiagrams"`
 }
 
 func (p *PR) setReview(s reviewSummary) {
-	p.RecordExists, p.RecordFindings, p.RecordThreads, p.RecordUnanswered, p.RecordDrafted, p.RecordDiagrams =
-		s.exists, s.findings, s.threads, s.unanswered, s.drafted, s.diagrams
+	p.RecordExists, p.RecordFindings, p.RecordThreads, p.RecordUnanswered, p.RecordDiagrams =
+		s.exists, s.findings, s.threads, s.unanswered, s.diagrams
 }
 
 // Request is status.Request, Requested RFC 3339 or "".
@@ -222,13 +221,12 @@ type Request struct {
 	RecordFindings   []FindingCount  `json:"recordFindings"`
 	RecordThreads    int             `json:"recordThreads"`
 	RecordUnanswered int             `json:"recordUnanswered"`
-	RecordDrafted    int             `json:"recordDrafted"`
 	RecordDiagrams   []ReviewDiagram `json:"recordDiagrams"`
 }
 
 func (r *Request) setReview(s reviewSummary) {
-	r.RecordExists, r.RecordFindings, r.RecordThreads, r.RecordUnanswered, r.RecordDrafted, r.RecordDiagrams =
-		s.exists, s.findings, s.threads, s.unanswered, s.drafted, s.diagrams
+	r.RecordExists, r.RecordFindings, r.RecordThreads, r.RecordUnanswered, r.RecordDiagrams =
+		s.exists, s.findings, s.threads, s.unanswered, s.diagrams
 }
 
 // Today is the document today/digest: the newest day's demo digest of the

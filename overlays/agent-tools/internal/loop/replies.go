@@ -1,12 +1,10 @@
 package loop
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -107,24 +105,13 @@ type ReplyResult struct {
 // thread is checked before anything is posted, so one bad section leaves
 // nothing half done.
 //
-// It runs in a bots-mode loop, on bot threads alone, or outside one on the
-// operator's terminal, where it shows each reply and posts it only once the
-// operator answers y, as Post does, on a person's thread too; an agent,
-// which cannot open /dev/tty, is refused there.
+// It runs in a review loop on bot threads alone.
 func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResult, error) {
 	if round < 1 {
 		return nil, refuse("pass the review round these replies answer as `--round N`, counting from 1")
 	}
-	var answers *bufio.Reader
-	var tty io.ReadWriteCloser
-	if mode(ctx) != "bots" {
-		var err error
-		if tty, err = openTTY(ctx); err != nil {
-			return nil, noTerminal(ctx, err, "outside a bots-mode review loop, `agent-pr reply --from` posts only from "+
-				"the operator's terminal, confirming each reply there", fmt.Sprintf("agent-pr reply --from FILE --round %d", round))
-		}
-		defer tty.Close()
-		answers = bufio.NewReader(tty)
+	if err := requireLoop(ctx, "reply"); err != nil {
+		return nil, err
 	}
 	if len(plan) == 0 {
 		return nil, refuse("the reply file names no threads; start each reply with a line `=== thread THREAD OUTCOME`")
@@ -133,35 +120,20 @@ func ReplyAll(ctx context.Context, plan []PlannedReply, round int) ([]ReplyResul
 	if err != nil {
 		return nil, err
 	}
-	vet := policy.check
-	if tty != nil {
-		vet = policy.read
-	}
-	checks, err := checkAll(ctx, plan, vet)
+	checks, err := checkAll(ctx, plan, policy.check)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkReplies(ctx, policy.repo.Slug, plan, checks); err != nil {
 		return nil, err
 	}
-	return postPlannedReplies(ctx, plan, round, checks, tty, answers)
+	return postPlannedReplies(ctx, plan, round, checks)
 }
 
-func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, checks []*threadCheck, tty io.ReadWriteCloser, answers *bufio.Reader) ([]ReplyResult, error) {
+func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, checks []*threadCheck) ([]ReplyResult, error) {
 	results := []ReplyResult{}
 	for i, r := range plan {
 		result := ReplyResult{Thread: r.Thread, PR: checks[i].pr, Resolved: checks[i].resolved}
-		if tty != nil {
-			confirmed, err := confirmReply(tty, answers, r, checks[i])
-			if err != nil {
-				return nil, partial(results, r.Thread, "reading the answer for", err)
-			}
-			if !confirmed {
-				result.Skipped = "not confirmed"
-				results = append(results, result)
-				continue
-			}
-		}
 		url, err := postReply(ctx, checks[i].pr, r.Thread, r.Body)
 		result.URL = url
 		if err != nil {
@@ -178,25 +150,6 @@ func postPlannedReplies(ctx context.Context, plan []PlannedReply, round int, che
 		results = append(results, result)
 	}
 	return results, nil
-}
-
-// confirmReply shows r on the operator's terminal and asks whether to post
-// it, saying it will then resolve the thread only where the thread is not
-// already resolved.
-func confirmReply(tty io.Writer, answers *bufio.Reader, r PlannedReply, check *threadCheck) (bool, error) {
-	then := ""
-	switch {
-	case check.resolved:
-		then = ", on a thread already resolved"
-	case r.Resolve:
-		then = ", then resolved"
-	}
-	fmt.Fprintf(tty, "\n=== %s on #%d, answered %s%s:\n%s\n=== Post this reply? [y/N] ", r.Thread, check.pr, r.Outcome, then, r.Body)
-	answer, err := answers.ReadString('\n')
-	if err != nil && answer == "" {
-		return false, err
-	}
-	return strings.TrimSpace(answer) == "y", nil
 }
 
 // checkAll vets each planned reply's thread, refusing the whole plan if any

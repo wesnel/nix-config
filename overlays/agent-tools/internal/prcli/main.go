@@ -24,10 +24,10 @@ const Usage = `agent-pr: inspect and publish pull requests; prepare operator han
 
 Reads (list, publication-status, merge-preview, stack, threads, status, ci,
 logs and wait) and opening a draft work in ordinary sessions. ready, merge
-and post belong to the operator and confirm on their terminal. Review-loop
+belong to the operator and confirm on their terminal. Review-loop
 automation is selected explicitly with the review-loop launcher.
 
-Policy: apart from open, every write is to the head of an open PR, draft or
+Policy: apart from open and draft-comment, every write is to the head of an open PR, draft or
 ready, by the authenticated user in the same repository and not the default
 branch, re-checked before it is made. A ready PR's pushes add only fixups of
 its own commits. open publishes a branch GitHub does not have, or takes one
@@ -40,17 +40,9 @@ sign-pass holds messages to: a subject of at most 72 characters without a
 trailing period, no attribution lines, and on a fixup only Review-*
 trailers.
 
-A loop runs in a mode, PR_LOOP_MODE, which only the operator sets, by
-starting the session with review-loop --harness claude|codex
---bots|--people. In bots
-mode, request and reply take bot threads, and push pushes the fixups. In
-people mode, draft writes the answers to people's threads into the PR's
-review record and push refuses: the operator reads the fixups and drafts,
-pushes with git sign-pass --push and posts with agent-pr post. request and
-reply refuse outside a bots-mode loop, and draft outside a people-mode one;
-reply --from runs outside one only on the operator's terminal, showing each
-reply and posting it once the operator answers y, on a person's thread as
-well as a bot's.
+A review loop is started by the operator with the review-loop launcher.
+Bot replies and review requests run inside that session. Pending comments
+can be drafted in ordinary sessions; the operator submits them in GitHub.
 
 Each push, reply, resolve and wait ci's result is logged in the plan of the
 session that runs it: the plan naming the harness's session or this
@@ -89,17 +81,17 @@ printed on stderr and fails nothing.
   push [--dry-run] [--lease BRANCH=SHA]... [BRANCH...]
                               push through the GitHub API, a branch at a time, bottom up
                               (default: HEAD's branch alone; see below)
-  threads [--all] PR          unresolved review threads, labelled by bot, every comment
-                              read; leaves review records untouched
+  threads [--all] PR          unresolved threads without pending comments; --all includes
+                              pending and resolved threads; leaves review records untouched
   reply THREAD --body-file F  reply inside a bot's review thread (- reads stdin)
   reply --from F --round N    post the replies in a reply file (- reads stdin), each
                               logged as a finding settled in review round N
-  resolve THREAD              resolve a bot's review thread whose last comment is yours
-  draft THREAD --body-file F --outcome OUTCOME
-                              refresh the PR's threads and write the answer to its record,
-                              for the operator to post (- reads stdin)
-  post PR [THREAD...]         the operator's: show each unposted draft on the terminal and
-                              post it once answered y there (see below)
+  resolve THREAD              resolve a bot thread with no pending comments and your answer last
+  draft-comment PR (--finding F | --thread T) --body-file F
+                              add to your pending review on any open PR in this repository;
+                              --finding anchors the newest range at the current PR head;
+                              --thread appends a pending reply; write the review summary
+                              in GitHub's submission UI
   merge [--method M] [PR|BRANCH]
                               the operator's: merge the PR (default HEAD's) and every open
                               PR below it in its GitHub stack, by M (merge, the default,
@@ -128,16 +120,8 @@ printed on stderr and fails nothing.
 reply and resolve take only a thread whose every comment is a configured
 bot's (its login pattern, on an account GitHub types Bot) or the
 authenticated user's, on an open PR by the authenticated user in this
-repository; a thread read in part is refused. reply --from on the
-operator's terminal also takes a person's thread. Otherwise a person's
-thread is answered with draft in a people-mode loop, and posted by the
-operator.
-
-post reads each draft of the PR's review record once, prints it to
-/dev/tty, and posts exactly those bytes when the operator answers y there;
-without a terminal it refuses. A thread answered fix or rebut is then
-resolved. Once every unresolved thread a person commented in has a posted
-answer, those people are asked to review again. Agents never run it.
+repository; a thread read in part is refused. Draft a person's reply with
+draft-comment and submit it in GitHub.
 
 merge-preview reads the selection shared by ready and merge. Publication
 completion describes publishing the branch; use the preview for remote
@@ -202,7 +186,7 @@ still gets its reply, and is reported resolved without being resolved
 again.
 
 A review record that fails its structure check, which only a hand edit
-makes, refuses draft and post with exit 5; the operator fixes or
+makes, refuses draft-comment with exit 5; the operator fixes or
 deletes it.
 
 
@@ -237,7 +221,8 @@ func Run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		base     = flags.String("base", "", "")
 		title    = flags.String("title", "", "")
 		from     = flags.String("from", "", "")
-		outcome  = flags.String("outcome", "", "")
+		finding  = flags.String("finding", "", "")
+		thread   = flags.String("thread", "", "")
 		round    = flags.Int("round", 0, "")
 		lines    = flags.Int("lines", 200, "")
 		job      = flags.Int64("job", 0, "")
@@ -312,10 +297,8 @@ func Run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		if err = need(1); err == nil {
 			result, err = loop.Resolve(ctx, rest[0])
 		}
-	case "draft":
-		result, err = draftCommand(ctx, rest, *outcome, body)
-	case "post":
-		result, err = postCommand(ctx, rest)
+	case "draft-comment":
+		result, err = draftCommentCommand(ctx, rest, *finding, *thread, body)
 	case "request":
 		result, err = loop.Request(ctx, rest, bots, accepted)
 	case "status":
@@ -460,26 +443,29 @@ func replyCommand(ctx context.Context, rest []string, from, bodyFile string, rou
 	return loop.Reply(ctx, rest[0], text)
 }
 
-func draftCommand(ctx context.Context, rest []string, outcome string, body func() (string, error)) (any, error) {
-	if err := needArgs("draft", rest, 1); err != nil {
+func draftCommentCommand(ctx context.Context, rest []string, finding, thread string, body func() (string, error)) (any, error) {
+	if err := needArgs("draft-comment", rest, 1); err != nil {
+		return nil, err
+	}
+	var targets []loop.DraftTarget
+	if finding != "" {
+		targets = append(targets, loop.DraftTarget{Kind: "finding", ID: finding})
+	}
+	if thread != "" {
+		targets = append(targets, loop.DraftTarget{Kind: "thread", ID: thread})
+	}
+	if len(targets) != 1 {
+		return nil, errors.New("draft-comment needs one target: --finding or --thread")
+	}
+	n, err := parsePRNumber(rest[0])
+	if err != nil {
 		return nil, err
 	}
 	text, err := body()
 	if err != nil {
 		return nil, err
 	}
-	return loop.Draft(ctx, rest[0], text, outcome)
-}
-
-func postCommand(ctx context.Context, rest []string) (any, error) {
-	if len(rest) == 0 {
-		return nil, errors.New("post takes the PR, then any of its threads; see agent-pr --help")
-	}
-	n, err := parsePRNumber(rest[0])
-	if err != nil {
-		return nil, err
-	}
-	return loop.Post(ctx, n, rest[1:])
+	return loop.DraftComment(ctx, n, targets[0], text)
 }
 
 func waitCommand(ctx context.Context, flags *flag.FlagSet, rest []string, sha string, timeout, interval, grace int) (any, error, int) {
@@ -553,10 +539,11 @@ func replyFrom(ctx context.Context, path, bodyFile string, round int, rest []str
 // flag package stops at the first positional one.
 func interleave(args []string) []string {
 	takesValue := map[string]bool{"-body-file": true, "--body-file": true, "-from": true, "--from": true, "-lines": true, "--lines": true,
+		"-finding": true, "--finding": true, "-thread": true, "--thread": true,
 		"-timeout": true, "--timeout": true, "-interval": true, "--interval": true, "-bot": true, "--bot": true,
 		"-accept-failure": true, "--accept-failure": true, "-base": true, "--base": true, "-title": true, "--title": true,
 		"-sha": true, "--sha": true, "-grace": true, "--grace": true, "-lease": true, "--lease": true,
-		"-outcome": true, "--outcome": true, "-method": true, "--method": true, "-job": true, "--job": true}
+		"-method": true, "--method": true, "-job": true, "--job": true}
 	var flags, positional []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]

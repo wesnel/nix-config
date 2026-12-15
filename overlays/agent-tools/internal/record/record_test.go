@@ -112,11 +112,11 @@ func fixturePR() *PR {
 					{Author: "wesnel", Type: "User", Body: "Added in \"Test a cache miss\"."},
 				}},
 			{ID: "PRRT_kwDOAbc003", Path: "cmd/x/main.go", Line: 40,
-				Comments: []Comment{{Author: "alice", Type: "User", Body: "Why not keep the old loader?\n\n```go\nLoadOld()\n```"}},
-				Draft:    &Draft{Outcome: "rebut", Body: "Nothing calls it: `git grep LoadOld` finds only its definition."}},
+				Comments:    []Comment{{Author: "alice", Type: "User", Body: "Why not keep the old loader?\n\n```go\nLoadOld()\n```"}},
+				legacyDraft: &legacyDraft{Outcome: "rebut", Body: "Nothing calls it: `git grep LoadOld` finds only its definition."}},
 			{ID: "PRRT_kwDOAbc004", Path: "README.md",
-				Comments: []Comment{{Author: "bob", Type: "User", Body: "Say the cache exists."}},
-				Draft:    &Draft{Outcome: "fix", Posted: at.Add(time.Hour), Body: "Done in \"Describe the cache\"."}},
+				Comments:    []Comment{{Author: "bob", Type: "User", Body: "Say the cache exists."}},
+				legacyDraft: &legacyDraft{Outcome: "fix", Posted: at.Add(time.Hour), Body: "Done in \"Describe the cache\"."}},
 		},
 	}
 }
@@ -399,7 +399,7 @@ func TestRenderRefuses(t *testing.T) {
 		t.Error("a login with a space rendered")
 	}
 	p = fixturePR()
-	p.Threads[2].Draft.Outcome = "propose"
+	p.Threads[2].legacyDraft.Outcome = "propose"
 	if _, err := p.Render(); err == nil {
 		t.Error("a draft with an outcome no thread takes rendered")
 	}
@@ -489,7 +489,7 @@ func TestCounts(t *testing.T) {
 	if got, want := fixtureRange().Counts(), (Counts{Open: 1, Deferred: 1, Operator: 1}); got != want {
 		t.Errorf("range counts %+v, want %+v", got, want)
 	}
-	if got, want := fixturePR().Counts(), (Counts{Unanswered: 1, Drafted: 1}); got != want {
+	if got, want := fixturePR().Counts(), (Counts{Unanswered: 3}); got != want {
 		t.Errorf("pr counts %+v, want %+v", got, want)
 	}
 }
