@@ -1081,8 +1081,9 @@ server named after a reviewed service names the reviewed server.
 The browser is sent back to `http://localhost:8090/oauth/callback` on the
 machine running the proxy. On one without a browser, such as the devbox,
 run `mcp-proxy-authorize linear` there over SSH or Mosh and open the URL it
-logs in a browser anywhere. The page it is sent back to will fail to load;
-copy that page's address from the browser's address bar, paste it into
+logs in a browser anywhere. The page it is sent back to normally fails to
+load, unless something on the browser's machine serves port 8090; either
+way, copy that page's address from the browser's address bar, paste it into
 `mcp-proxy-authorize` and press Enter. A pasted address is accepted only
 with the state of the sign-in it is waiting for.
 
