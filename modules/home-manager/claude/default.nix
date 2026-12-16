@@ -154,11 +154,14 @@ with lib; let
 
   # The headless reviewers' only settings, since agent-review passes
   # `--setting-sources ""`: the host sandbox's credentials, denied reads and
-  # allowed domains, but none of its Unix sockets, which on the ngrok Mac
-  # include the operator's ngrok daemon; a sandbox no project can loosen,
-  # and no exclusions, allow rules or hooks; through a gateway, its settings
-  # too, and with the collector, its telemetry. Each reviewer's hook rides
-  # in its agent entry.
+  # allowed domains, but on macOS none of its Unix sockets, which on the
+  # ngrok Mac include the operator's ngrok daemon. On Linux every socket the
+  # denied reads leave visible, as the host sandbox allows: with sockets
+  # blocked, Claude Code's seccomp helper needs a capability that Ubuntu's
+  # AppArmor profile for /usr/bin/bwrap denies, and every Bash call fails
+  # before it runs. A sandbox no project can loosen, and no exclusions,
+  # allow rules or hooks; through a gateway, its settings too, and with the
+  # collector, its telemetry. Each reviewer's hook rides in its agent entry.
   reviewerSettings =
     pkgs.runCommand "reviewer-settings.json" {
       nativeBuildInputs = [pkgs.jq];
@@ -168,7 +171,9 @@ with lib; let
             failIfUnavailable = true;
             allowUnsandboxedCommands = false;
             filesystem.denyRead = hostSandbox.filesystem.denyRead;
-            network.allowedDomains = hostSandbox.network.allowedDomains;
+            network =
+              {allowedDomains = hostSandbox.network.allowedDomains;}
+              // optionalAttrs (!darwin) {allowAllUnixSockets = true;};
           };
           permissions.deny = credentialReads;
         }
