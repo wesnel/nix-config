@@ -363,22 +363,26 @@ func (p Plan) carryLines() []string {
 	return out
 }
 
-// lastCarriedTo is the plan p's work was last carried to, following each
-// CARRIED_TO on, or p where it was carried nowhere; a plan named that
-// cannot be opened, one already passed, or another host's, which this
-// host does not write, ends the chain.
+// lastCarriedTo is the last of this host's plans along p's chain of
+// CARRIED_TO, or p where it was carried nowhere: another host's plan, which
+// this host does not write, is passed through, and a plan named that cannot
+// be opened, or one already passed, ends the chain.
 func (c Config) lastCarriedTo(p Plan) Plan {
+	last := p
 	seen := map[string]bool{p.Name: true}
 	for {
 		props, err := planHeading(p.file(""))
 		if err != nil || props[propCarriedTo] == "" || seen[props[propCarriedTo]] {
-			return p
+			return last
 		}
 		next, err := c.Open(props[propCarriedTo])
-		if err != nil || !next.Own {
-			return p
+		if err != nil {
+			return last
 		}
 		seen[next.Name], p = true, next
+		if next.Own {
+			last = next
+		}
 	}
 }
 

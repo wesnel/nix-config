@@ -499,6 +499,25 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("a session after /clear follows the work back to this host", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		c.applyClaims("", applied)
+		back := applied.Add(time.Hour)
+		if _, err := c.Pickup(testCtx(t), z.file(""), PickupOptions{Session: "claude:back"}, back); err != nil {
+			t.Fatal(err)
+		}
+		away := Config{Dir: c.Dir, Host: "away"}
+		away.applyClaims("", back.Add(time.Hour))
+		w, err := c.Open(z.CarriedTo())
+		if err != nil {
+			t.Fatalf("%s names no plan it was carried to: %v", z.Name, err)
+		}
+		if got := c.lastCarriedTo(x); got.Name != w.Name {
+			t.Errorf("the plan the work was last carried to is %s, want %s", got.Name, w.Name)
+		}
+	})
+
 	t.Run("only the plan named", func(t *testing.T) {
 		t.Parallel()
 		c, x, _ := claimedPlan(t)
