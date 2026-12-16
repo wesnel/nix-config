@@ -27,7 +27,7 @@ const usage = `usage: git red-check [--test CMD (--test-files GLOB | --inline-te
 
 Checks that the tests a commit changes test the commit. A commit runs each
 test suite whose test files it changes, but for one whose commands hold
-{packages} when it deletes them all: in a throwaway worktree at the
+{packages} when it deletes them all: in a throwaway checkout at the
 commit's parent plus only that suite's tests, the suite's test command
 must fail; at the commit itself, it must pass. REV defaults to HEAD; a range
 checks each non-merge commit in it against its own parent.
@@ -81,15 +81,21 @@ after another check fails. Suite flags do not override checks or bypass
 settings validation. Checks-only clones work; without suites or checks,
 nothing runs. A command runs the commit's code: run it in a
 sandbox when the commit is not trusted. Nothing is committed, signed or
-pushed, and no ref or file of the caller's worktrees changes; each
-throwaway worktree, under the git directory's red-check/, is removed
-afterwards.
+pushed, and no ref or file of the caller's worktrees changes, but for
+a clone in a $TMPDIR set inside one (a relative $TMPDIR is never made); each
+throwaway checkout is removed afterwards, but for a worktree whose files
+cannot be, which stays, and a clone that cannot be, which is an error.
+It is a worktree under the git directory's red-check/ or, where git
+cannot write or make the git directory's worktrees/, as in a sandbox, a
+git clone --shared in a new $TMPDIR/red-check-* directory.
 
 Writes JSON on stdout: the suites, and each commit's verdict, the worst of
 its suites', with each suite it ran: that suite's verdict, why it falls
 short if it does, its test files, and the exit status and output of each
 run. The optional tipChecks envelope holds resolved base and tip hashes
-and every named check's name, command, exit and output. Output is redacted
+and every named check's name, command, exit and output. The checkout
+object's method is worktree or shared-clone, with the reason for a shared
+clone; it is absent where nothing was checked out. Output is redacted
 before line trimming and capped at 16 KiB per run. An interrupted command
 or execution error produces no completed evidence. Pass the JSON with
 agent-review --red-check FILE BASE..TIP; agent-review never runs checks.

@@ -485,9 +485,13 @@ an agent's word that they failed first. A repository's tests are a list of
 suites, each a test command, an optional build command and the globs of its
 test files. A commit runs each suite whose test files it changes, but for
 one whose commands hold `{packages}` when it deletes them all: in a
-throwaway worktree under `.git/red-check/`, removed afterwards, the suite's
-test command runs at the commit's parent plus only that suite's test files,
-where it must fail, then at the commit, where it must pass:
+throwaway worktree in `red-check/` of the git common directory (`git
+rev-parse --git-common-dir`, the main checkout's `.git` from a linked
+worktree; or, where git cannot write or make `worktrees` in it, a shared
+clone in a new `$TMPDIR/red-check-*` directory), removed afterwards (a
+worktree that cannot be stays; a clone that cannot be is an error), the
+suite's test command runs at the commit's parent plus only that suite's
+test files, where it must fail, then at the commit, where it must pass:
 
 ``` sh
 git red-check                                  # HEAD

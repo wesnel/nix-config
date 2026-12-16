@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -24,6 +25,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/refusal"
+	"golang.org/x/sys/unix"
 )
 
 // Verdicts, one per checked commit.
@@ -220,6 +222,11 @@ type Options struct {
 	Lines int
 	// Log receives progress lines.
 	Log io.Writer
+
+	// mkdir, where not nil, stands in for os.Mkdir when checking whether git
+	// could make its worktrees directory, so that a test can deny it as a
+	// sandbox does in a git directory it otherwise lets git write.
+	mkdir func(string, os.FileMode) error
 }
 
 // Run is one run of a command in the throwaway checkout.
@@ -264,6 +271,8 @@ type Result struct {
 	Suites    []Suite    `json:"suites"`
 	Commits   []*Check   `json:"commits"`
 	TipChecks *TipChecks `json:"tipChecks,omitempty"`
+	// Checkout is nil where nothing was checked out.
+	Checkout *Checkout `json:"checkout,omitempty"`
 }
 
 // TipChecks records completed named commands at exact resolved endpoints.
@@ -332,10 +341,16 @@ func (r *Result) Exit() int {
 // of suites and Fixups, each in a fresh checkout. Completed failures do not
 // stop later checks; execution errors return no result.
 //
-// Each suite of each commit is checked in its own detached worktree under the repository's
-// git directory, which a sandbox that lets git create a worktree at all lets
-// it write. The worktree is removed afterwards, also on error or when ctx is
-// cancelled. No ref, index or file of the caller's worktrees is touched.
+// Each suite of each commit, and each named check, runs in its own
+// detached checkout, as checkouts.add makes it: a worktree under the
+// repository's git directory or, where git cannot write or make its
+// worktrees directory, a shared clone in a new red-check-* directory of
+// ctx's $TMPDIR (/tmp where it is unset); the result's Checkout says
+// which. The checkout is removed afterwards, also on error or when ctx is
+// cancelled; a worktree that cannot be is left under <common>/red-check,
+// and a clone that cannot be is an error. No ref, index or file of the
+// caller's worktrees is touched, but for a clone in a $TMPDIR the caller
+// put in one; a relative $TMPDIR is never made.
 //
 // git and the commands run in ctx's Env, from whose directory the
 // repository is found where opts.Dir is "".
@@ -369,6 +384,10 @@ func Do(ctx context.Context, rev string, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	co, err := newCheckouts(ctx, top, common, opts.mkdir)
+	if err != nil {
+		return nil, err
+	}
 	// Once the repository is found, neither these tools' git nor the test
 	// command may reach the caller's tree.
 	ctx = env.With(ctx, env.From(ctx).Without(gitenv.Location...))
@@ -381,22 +400,23 @@ func Do(ctx context.Context, rev string, opts Options) (*Result, error) {
 		commits = nil
 	}
 	for _, c := range commits {
-		check, err := checkCommit(ctx, top, common, c, opts)
+		check, err := checkCommit(ctx, top, co, c, opts)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", short(c), err)
 		}
 		result.Commits = append(result.Commits, check)
 	}
 	if len(opts.Checks) > 0 {
-		result.TipChecks, err = runChecks(ctx, top, common, rev, opts)
+		result.TipChecks, err = runChecks(ctx, top, co, rev, opts)
 		if err != nil {
 			return nil, err
 		}
 	}
+	result.Checkout = co.used
 	return result, nil
 }
 
-func runChecks(ctx context.Context, top, common, rev string, opts Options) (*TipChecks, error) {
+func runChecks(ctx context.Context, top string, co *checkouts, rev string, opts Options) (*TipChecks, error) {
 	base, tip, ranged := strings.Cut(rev, "..")
 	if !ranged {
 		base, tip = rev+"^", rev
@@ -417,7 +437,7 @@ func runChecks(ctx context.Context, top, common, rev string, opts Options) (*Tip
 	result := &TipChecks{Base: base, Tip: tip, Checks: []CheckResult{}}
 	for _, check := range opts.Checks {
 		fmt.Fprintf(opts.Log, "git-red-check: %s: check %s\n", short(tip), check.Name)
-		out, err := runCheck(ctx, top, common, tip, check.Command, opts.Lines)
+		out, err := runCheck(ctx, top, co, tip, check.Command, opts.Lines)
 		if err != nil {
 			return nil, fmt.Errorf("check %q: %w", check.Name, err)
 		}
@@ -426,14 +446,19 @@ func runChecks(ctx context.Context, top, common, rev string, opts Options) (*Tip
 	return result, nil
 }
 
-func runCheck(ctx context.Context, top, common, tip, command string, lines int) (*Run, error) {
+func runCheck(ctx context.Context, top string, co *checkouts, tip, command string, lines int) (out *Run, err error) {
 	w := git.In(ctx)
-	wt, err := addWorktree(w, top, common, tip)
+	wt, err := co.add(w, tip)
 	if err != nil {
 		return nil, err
 	}
-	defer wt.remove(w, top)
-	out, err := run(ctx, wt.path, command, lines)
+	defer func() {
+		wt.removeAfter(w, top, &err)
+		if err != nil {
+			out = nil
+		}
+	}()
+	out, err = run(ctx, wt.path, command, lines)
 	if err == nil && out.Exit < 0 {
 		return nil, fmt.Errorf("command terminated by a signal")
 	}
@@ -499,7 +524,7 @@ func short(commit string) string {
 	return commit
 }
 
-func checkCommit(ctx context.Context, top, common, commit string, opts Options) (*Check, error) {
+func checkCommit(ctx context.Context, top string, co *checkouts, commit string, opts Options) (*Check, error) {
 	w := git.In(ctx)
 	// Bytes, not Run: Run trims, and a root commit's parents line is empty,
 	// so trimming would make its subject the parents.
@@ -539,7 +564,7 @@ func checkCommit(ctx context.Context, top, common, commit string, opts Options) 
 		}
 		sc := &SuiteCheck{Suite: suite.Name, TestFiles: tests, Verdict: NoCodeChange}
 		if code {
-			if err := runSuite(ctx, top, common, parent, commit, suite, selections[i], sc, opts); err != nil {
+			if err := runSuite(ctx, top, co, parent, commit, suite, selections[i], sc, opts); err != nil {
 				return nil, fmt.Errorf("suite %q: %w", suite.Name, err)
 			}
 		}
@@ -575,17 +600,17 @@ func codeChanged(changed []string, selections []*testSelection) bool {
 // the change, and records the runs and the verdict they give in check,
 // whose TestFiles are the suite's test files the commit changes, as tests
 // selects them.
-func runSuite(ctx context.Context, top, common, parent, commit string, suite Suite, tests *testSelection,
-	check *SuiteCheck, opts Options) error {
+func runSuite(ctx context.Context, top string, co *checkouts, parent, commit string, suite Suite, tests *testSelection,
+	check *SuiteCheck, opts Options) (err error) {
 	label := short(commit) + ": " + suite.Name
 	suite = suite.withPackages(tests.kept())
 	w := git.In(ctx)
 
-	wt, err := addWorktree(w, top, common, parent)
+	wt, err := co.add(w, parent)
 	if err != nil {
 		return err
 	}
-	defer wt.remove(w, top)
+	defer wt.removeAfter(w, top, &err)
 
 	// The parent with the suite's tests: what they see without the change.
 	// Restoring a file the commit deletes deletes it.
@@ -654,7 +679,130 @@ func changedFiles(w git.Where, top, from, to, filter string, pathspecs []string)
 	return files, nil
 }
 
-type worktree struct{ path, admin, common string }
+// Checkout is how a result's commits were checked out: Method is
+// MethodWorktree or MethodSharedClone, and Reason, for a shared clone, is
+// why a worktree could not be added.
+type Checkout struct {
+	Method string `json:"method"`
+	Reason string `json:"reason,omitempty"`
+}
+
+const (
+	// A detached worktree in <common>/red-check.
+	MethodWorktree = "worktree"
+	// A `git clone --shared` of the git directory in a new
+	// $TMPDIR/red-check-* directory, where git cannot write or make
+	// <common>/worktrees, as in a sandbox that keeps it read-only.
+	MethodSharedClone = "shared-clone"
+)
+
+// checkouts makes one Do's checkouts, each by the method its first one
+// used, in tmp where that is a shared clone.
+type checkouts struct {
+	top, common, tmp string
+	// tmp was given absolute, so is made where it is absent; a relative
+	// one is in the Env's directory, which may be the caller's worktree.
+	makeTmp bool
+	used    *Checkout
+	mkdir   func(string, os.FileMode) error
+}
+
+// newCheckouts makes the checkouts of the repository whose top and git
+// common directory are top and common, any shared clone in ctx's $TMPDIR
+// (/tmp where it is unset), with mkdir, where not nil, in place of
+// os.Mkdir.
+func newCheckouts(ctx context.Context, top, common string, mkdir func(string, os.FileMode) error) (*checkouts, error) {
+	e := env.From(ctx)
+	co := &checkouts{top: top, common: common, tmp: e.Get("TMPDIR"), mkdir: mkdir}
+	if co.mkdir == nil {
+		co.mkdir = os.Mkdir
+	}
+	if co.tmp == "" {
+		co.tmp = "/tmp"
+	}
+	co.makeTmp = filepath.IsAbs(co.tmp)
+	// A relative $TMPDIR is the Env's directory's: resolved by the process's
+	// own, a clone could land in the caller's worktree.
+	if !filepath.IsAbs(co.tmp) {
+		co.tmp = filepath.Join(e.Dir(), co.tmp)
+	}
+	if !filepath.IsAbs(co.tmp) {
+		return nil, fmt.Errorf("$TMPDIR %q is relative to %q, not an absolute directory", e.Get("TMPDIR"), e.Dir())
+	}
+	return co, nil
+}
+
+// add checks commit out, detached, with w's git. If the first worktree
+// cannot be added and git could not write the directory it records
+// worktrees in, or make it where it is absent, it and every later checkout
+// is a shared clone instead; any other failure is returned.
+func (co *checkouts) add(w git.Where, commit string) (*worktree, error) {
+	if co.used == nil || co.used.Method == MethodWorktree {
+		wt, err := addWorktree(w, co.top, co.common, commit)
+		if err == nil {
+			co.used = &Checkout{Method: MethodWorktree}
+			return wt, nil
+		}
+		if co.used != nil {
+			return nil, err
+		}
+		records := filepath.Join(co.common, "worktrees")
+		if co.recordable(records) {
+			return nil, err
+		}
+		co.used = &Checkout{Method: MethodSharedClone, Reason: fmt.Sprintf("%s is not writable: %v", records, err)}
+	}
+	if co.makeTmp {
+		if err := os.MkdirAll(co.tmp, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return addClone(w, co.top, co.common, co.tmp, commit)
+}
+
+// recordable reports whether git could write records, the directory it
+// records worktrees in, or make it where it is absent.
+func (co *checkouts) recordable(records string) bool {
+	if _, err := os.Stat(records); err != nil {
+		err = co.mkdir(records, 0o755)
+		if err == nil {
+			// Its own add makes it again.
+			os.Remove(records)
+			return true
+		}
+		// Unless another git has made it since.
+		if !errors.Is(err, fs.ErrExist) {
+			return false
+		}
+	}
+	// Gone again, as another git's probe is, it was made: git can make it.
+	err := unix.Access(records, unix.W_OK)
+	return err == nil || errors.Is(err, fs.ErrNotExist)
+}
+
+type worktree struct {
+	path, admin, common string
+	clone               bool
+}
+
+// addClone checks commit out, detached, in a shared clone of common in a
+// new directory of tmp's, with w's git. The directory is made directly in
+// tmp, never in a shared one under it, which another user could have made
+// first where tmp is /tmp.
+func addClone(w git.Where, top, common, tmp, commit string) (*worktree, error) {
+	path, err := os.MkdirTemp(tmp, "red-check-"+short(commit)+"-")
+	if err != nil {
+		return nil, err
+	}
+	wt := &worktree{path: path, clone: true}
+	if _, err := w.RunLong(nil, "-C", top, "clone", "--quiet", "--shared", "--no-checkout", "--", common, path); err != nil {
+		return nil, errors.Join(err, wt.remove(w, top))
+	}
+	if _, err := w.RunLong(nil, "-C", path, "checkout", "--quiet", "--detach", commit); err != nil {
+		return nil, errors.Join(err, wt.remove(w, top))
+	}
+	return wt, nil
+}
 
 // addWorktree checks commit out, detached, in a new directory under
 // <common>/red-check, with w's git.
@@ -677,8 +825,14 @@ func addWorktree(w git.Where, top, common, commit string) (*worktree, error) {
 }
 
 // remove deletes the worktree and git's record of it, by hand if the test
-// command left it in a state `git worktree remove` refuses. w runs git.
-func (wt *worktree) remove(w git.Where, top string) {
+// command left it in a state `git worktree remove` refuses, or deletes the
+// clone. w runs git. The error is a clone that could not be deleted. A
+// worktree's files that could not be are left in <common>/red-check, with
+// or without git's record of them.
+func (wt *worktree) remove(w git.Where, top string) error {
+	if wt.clone {
+		return os.RemoveAll(wt.path)
+	}
 	if _, err := w.RunLong(nil, "-C", top, "worktree", "remove", "--force", "--force", wt.path); err != nil {
 		os.RemoveAll(wt.path)
 		// Only git's own record of a worktree, never where a damaged
@@ -687,8 +841,16 @@ func (wt *worktree) remove(w git.Where, top string) {
 			os.RemoveAll(wt.admin)
 		}
 	}
-	// Left in place while another check is using it.
+	// <common>/red-check, left in place while another check is using it.
 	os.Remove(filepath.Dir(wt.path))
+	return nil
+}
+
+// removeAfter removes wt as remove does, joining a clone it could not
+// delete into *err, so that a clone left behind is always named and
+// evidence from it is never returned.
+func (wt *worktree) removeAfter(w git.Where, top string, err *error) {
+	*err = errors.Join(*err, wt.remove(w, top))
 }
 
 // run runs command with sh in dir, in its own process group so that
