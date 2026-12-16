@@ -48,11 +48,11 @@ const gitStageProfile = "git-stage"
 // macOS needs (":minimal"), the Nix store, codex, self, the worktree, its
 // Git directory, and the parts of the common directory Git reads to stage,
 // never the shared objects; it may not reach the network. The temporary
-// directories, which :minimal would let it read and write, are denied; a
-// grant inside one, private's included, holds as the more specific rule.
-// codex and self must be real paths: Codex executes itself in its sandbox
-// by the path it was started by.
-func gitStageSandbox(layout gitstage.Layout, private, codex, self string, _ env.Env) ([]string, error) {
+// directories, e's TempDir among them, which :minimal would let it read and
+// write, are denied; a grant inside one, private's included, holds as the
+// more specific rule. codex and self must be real paths: Codex executes
+// itself in its sandbox by the path it was started by.
+func gitStageSandbox(layout gitstage.Layout, private, codex, self string, e env.Env) ([]string, error) {
 	fs := review.NewFilesystemTable("write")
 	reads := []string{"/nix/store", codex, self, layout.Worktree, layout.GitDir}
 	for _, p := range []string{"HEAD", "config", "refs", "packed-refs", "info"} {
@@ -65,7 +65,7 @@ func gitStageSandbox(layout gitstage.Layout, private, codex, self string, _ env.
 	}
 	// The shared objects are denied, not only left out, so that no read
 	// above, wherever the repository sits, can reach them.
-	for _, p := range []string{"/tmp", "/private/tmp", "/private/var/folders", filepath.Clean(os.TempDir()),
+	for _, p := range []string{"/tmp", "/private/tmp", "/private/var/folders", filepath.Clean(e.TempDir()),
 		filepath.Join(layout.CommonDir, "objects")} {
 		if err := fs.Add(p, "deny"); err != nil {
 			return nil, err

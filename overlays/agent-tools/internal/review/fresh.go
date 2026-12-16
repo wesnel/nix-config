@@ -508,7 +508,7 @@ func codexConfinement(ctx context.Context, c Codex) (head, codex string, confine
 	if err != nil {
 		return "", "", nil, err
 	}
-	confined, err = confinement(common, admin, codex)
+	confined, err = confinement(common, admin, codex, env.From(ctx).TempDir())
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -562,10 +562,17 @@ func NewFilesystemTable(workspace string) *FilesystemTable {
 	return t
 }
 
+// ErrNotAbsolute is Add's error for a relative path: Codex refuses a table
+// naming one, and Add's only other keys, the built-in ones, start with ":".
+var ErrNotAbsolute = errors.New("Codex's sandbox names only absolute paths")
+
 // Add gives path access. Naming a path again with the same access changes
-// nothing; with another, or with a control character TOMLString refuses,
-// it is an error.
+// nothing; with another, a relative path, or a control character
+// TOMLString refuses, it is an error.
 func (t *FilesystemTable) Add(path, access string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%w: %q", ErrNotAbsolute, path)
+	}
 	switch t.named[path] {
 	case "":
 	case access:
@@ -589,20 +596,13 @@ func (t *FilesystemTable) String() string { return t.text.String() + "}" }
 // read the worktree (Codex's workspace root), what macOS or Linux needs to
 // run them (":minimal"), the Nix store, the codex executable and the parts
 // of the git directory git needs to show the change, and nothing else; they
-// may not write or reach the network. The user's configuration stays out
-// with --ignore-user-config, so no MCP server or plugin of theirs loads, and
-// the tools that read or reach out outside the sandbox are disabled.
-func confinement(common, admin, codex string) ([]string, error) {
-	var fs strings.Builder
-	fs.WriteString(`{":minimal"="read", ":workspace_roots"={"."="read"}`)
-	add := func(path, access string) error {
-		quoted, err := TOMLString(path)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(&fs, `, %s="%s"`, quoted, access)
-		return nil
-	}
+// may not write or reach the network. tmp is the review's own temporary
+// directory, which is denied with the others. The user's configuration
+// stays out with --ignore-user-config, so no MCP server or plugin of theirs
+// loads, and the tools that read or reach out outside the sandbox are
+// disabled.
+func confinement(common, admin, codex, tmp string) ([]string, error) {
+	fs := NewFilesystemTable("read")
 	reads := []string{"/nix/store", codex, admin}
 	for _, p := range []string{"HEAD", "config", "objects", "refs", "packed-refs", "info", "shallow"} {
 		reads = append(reads, filepath.Join(common, p))
@@ -610,18 +610,17 @@ func confinement(common, admin, codex string) ([]string, error) {
 	// Temporary directories hold other programs' files, which :minimal
 	// would let Codex read and write; a read granted above, inside one,
 	// still holds, as the more specific rule.
-	denies := []string{"/tmp", "/private/tmp", "/private/var/folders", filepath.Clean(os.TempDir())}
+	denies := []string{"/tmp", "/private/tmp", "/private/var/folders", filepath.Clean(tmp)}
 	for _, p := range reads {
-		if err := add(p, "read"); err != nil {
+		if err := fs.Add(p, "read"); err != nil {
 			return nil, err
 		}
 	}
 	for _, p := range denies {
-		if err := add(p, "deny"); err != nil {
+		if err := fs.Add(p, "deny"); err != nil {
 			return nil, err
 		}
 	}
-	fs.WriteString("}")
 	var gitEnv []string
 	for _, kv := range gitenv.NoConfig {
 		name, value, _ := strings.Cut(kv, "=")

@@ -86,12 +86,17 @@ func (e Env) Get(name string) string {
 }
 
 // TempDir is the directory os.TempDir names on Unix, from e's TMPDIR: /tmp
-// where it is unset or empty.
+// where it is unset or empty. A relative TMPDIR is taken from e's working
+// directory, where e's processes would resolve it.
 func (e Env) TempDir() string {
-	if dir := e.Get("TMPDIR"); dir != "" {
-		return dir
+	dir := e.Get("TMPDIR")
+	if dir == "" {
+		return "/tmp"
 	}
-	return "/tmp"
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(e.dir, dir)
+	}
+	return dir
 }
 
 // Set is e with each "NAME=value" of vars replacing any variable of that name.

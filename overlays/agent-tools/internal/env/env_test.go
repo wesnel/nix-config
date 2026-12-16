@@ -200,4 +200,22 @@ func TestEnv(t *testing.T) {
 			t.Errorf("From(background).Dir() = %q, want the process's %q", got.Dir(), wd)
 		}
 	})
+
+	for _, tc := range []struct {
+		name string
+		vars []string
+		want string
+	}{
+		{"TempDir is /tmp when TMPDIR is unset", nil, "/tmp"},
+		{"TempDir is /tmp when TMPDIR is empty", []string{"TMPDIR="}, "/tmp"},
+		{"TempDir is an absolute TMPDIR as given", []string{"TMPDIR=/t/"}, "/t/"},
+		{"TempDir makes a relative TMPDIR absolute from the working directory", []string{"TMPDIR=./scratch"}, "/work/scratch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := New("/work", tc.vars...).TempDir(); got != tc.want {
+				t.Errorf("TempDir() with %q = %q, want %q", tc.vars, got, tc.want)
+			}
+		})
+	}
 }
