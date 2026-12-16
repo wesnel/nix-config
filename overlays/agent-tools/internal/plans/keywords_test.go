@@ -65,6 +65,59 @@ func TestStepKeywords(t *testing.T) {
 		}
 	})
 
+	// A batch writes each event's keyword in turn, as the same calls one at
+	// a time do: reopened and closed again, a step takes the batch's time.
+	t.Run("reopened and closed in a batch", func(t *testing.T) {
+		t.Parallel()
+		p := logged(t)
+		if _, err := p.LogBatch([]Event{{Kind: "started", Item: "S1"}, {Kind: "done", Item: "S1"}}, day); err != nil {
+			t.Fatal(err)
+		}
+		if got := linesAt(t, p.file(""), "S1", 1); got != "*** DONE Add the flag\nCLOSED: [2026-10-14 Wed 13:05] SCHEDULED: <2026-10-20 Tue>" {
+			t.Errorf("closed again:\n%s", got)
+		}
+	})
+
+	// A log read again after a batch's append fails: the batch is logged
+	// all the same, so its events come back, saying their keyword is not
+	// written, and a retry would log them twice.
+	t.Run("a batch's log unreadable after its append", func(t *testing.T) {
+		t.Parallel()
+		p := logged(t)
+		// A second name for the log: append writes through it, but a read
+		// refuses a log that is not its plan's own file.
+		link := filepath.Join(t.TempDir(), "log.org")
+		if err := os.Link(p.log(), link); err != nil {
+			t.Fatal(err)
+		}
+		out, err := p.LogBatch([]Event{{Kind: "started", Item: "S1"}}, day)
+		if err != nil {
+			t.Fatalf("a batch whose append succeeded: %v", err)
+		}
+		if len(out) != 1 || !strings.Contains(out[0].Note, "the event is logged, but not S1's heading keyword") {
+			t.Errorf("logged %+v", out)
+		}
+		os.Remove(link)
+		if events := eventsBut(t, p, "property"); len(events) != 7 || events[6].Kind != "started" {
+			t.Errorf("events %+v", events)
+		}
+	})
+
+	// A keyword a batch cannot write is noted only on the events that ask
+	// for it: an observation of the same step asked for none.
+	t.Run("a batch's observation beside a keyword unwritten", func(t *testing.T) {
+		t.Parallel()
+		p := fromFixture(t, "open.org")
+		os.Symlink("wgn@box.1:1", filepath.Join(p.Dir, ".#"+filepath.Base(p.file(""))))
+		out, err := p.LogBatch([]Event{{Kind: "observed", Item: "S1", Summary: "seen"}, {Kind: "done", Item: "S1"}}, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) != 2 || out[0].Note != "" || !strings.Contains(out[1].Note, "Emacs") {
+			t.Errorf("logged %+v", out)
+		}
+	})
+
 	// A part's step is in the part's file, and a heading written without a
 	// keyword gets one.
 	t.Run("a part's step without a keyword", func(t *testing.T) {

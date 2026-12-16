@@ -134,6 +134,38 @@ func TestCommits(t *testing.T) {
 			t.Fatalf("both steps: %s, %v", out, err)
 		}
 	})
+	// A line of --events-file naming a revision records the commit as
+	// --revision does: its repository, object ID, subject and worktree.
+	t.Run("exact revision in an events file", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		plan := newPlan(ctx, t)
+		repo := newCheckout(ctx, t, "main", append(loopReplies(), originReply("git@github.com:o/r.git"))...)
+		scratch, _ := filepath.EvalSymlinks(t.TempDir())
+		file := filepath.Join(scratch, "events.jsonl")
+		os.WriteFile(file, []byte(`{"item": "S1", "kind": "done", "revision": "HEAD"}`+"\n"), 0o600)
+		ctx = withVars(inDir(ctx, repo), "TMPDIR="+scratch)
+		if code, out, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file); code != 0 {
+			t.Fatalf("log --events-file: code %d, %s %s", code, out, errs)
+		}
+		p, err := c.Open(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := p.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var done []plans.Event
+		for _, e := range events {
+			if e.Item == "S1" {
+				done = append(done, e)
+			}
+		}
+		if len(done) != 1 || done[0].Repository != "o/r" || done[0].Revision != loopID || done[0].Worktree != repo || done[0].Commit != "Add the loop" {
+			t.Fatalf("logged %+v", done)
+		}
+	})
 	// A commit's identity is its object ID: plain git names it, whatever
 	// the repository's remotes are.
 	for name, origin := range map[string]string{"no remote": "", "an origin off GitHub": "https://git.sr.ht/~o/r"} {

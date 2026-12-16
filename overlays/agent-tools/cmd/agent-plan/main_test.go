@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1280,6 +1281,14 @@ func TestCommands(t *testing.T) {
 				if code, _, errs := agentPlan(ctx, t, "", "section", plan, "Goal", "--text-file", file); code != 0 {
 					t.Errorf("the file in the scratch root: %d %s", code, errs)
 				}
+				// log --events-file reads its file as --text-file does.
+				before, _ = os.ReadFile(plan)
+				code, _, errs = agentPlan(ctx, t, "", "log", plan, "--events-file", c.place(t, scratch, secrets))
+				reason, _, _ = strings.Cut(errs, "\n")
+				if after, _ := os.ReadFile(plan); code != 2 || !strings.Contains(reason, c.says) || !strings.Contains(reason, "--events-file") ||
+					!bytes.Equal(before, after) {
+					t.Errorf("log --events-file: exit %d, plan changed: %v, %q", code, !bytes.Equal(before, after), errs)
+				}
 			})
 		}
 
@@ -1394,6 +1403,174 @@ func TestLog(t *testing.T) {
 		}
 		if len(seen) != 30 {
 			t.Errorf("%d distinct events", len(seen))
+		}
+	})
+
+	// eventsFile writes lines to a file in a scratch root of ctx's Env and
+	// returns that context and the file.
+	eventsFile := func(ctx context.Context, t *testing.T, lines ...string) (context.Context, string) {
+		t.Helper()
+		dir, _ := filepath.EvalSymlinks(t.TempDir())
+		file := filepath.Join(dir, "events.jsonl")
+		if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return withVars(ctx, "TMPDIR="+dir), file
+	}
+	// logged is the events about plan's steps, without their IDs and
+	// times, and the steps' heading keywords.
+	logged := func(ctx context.Context, t *testing.T, plan string) ([]plans.Event, []string) {
+		t.Helper()
+		c, _ := plans.Load(env.From(ctx))
+		p, err := c.Open(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := p.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var events []plans.Event
+		for _, e := range all {
+			if e.Item == "S1" || e.Item == "S2" {
+				e.ID, e.Time = "", ""
+				events = append(events, e)
+			}
+		}
+		data, _ := os.ReadFile(plan)
+		return events, regexp.MustCompile(`(?m)^\*\*\* \w+ (Add the loop|Test it)$`).FindAllString(string(data), -1)
+	}
+	// singly logs each line of lines as its own agent-plan log, with the
+	// line's keys as flags.
+	singly := func(ctx context.Context, t *testing.T, plan, line string) (int, string) {
+		t.Helper()
+		var flags map[string]string
+		if err := json.Unmarshal([]byte(line), &flags); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"log", plan}
+		for _, k := range slices.Sorted(maps.Keys(flags)) {
+			args = append(args, "--"+k, flags[k])
+		}
+		code, _, errs := agentPlan(ctx, t, "", args...)
+		return code, errs
+	}
+	events := []string{
+		`{"item": "S1", "kind": "started", "role": "subagent", "branch": "loop"}`,
+		`{"item": "S1", "kind": "done", "summary": "Add the loop", "commit": "Add the loop"}`,
+		``,
+		`{"item": "S2", "kind": "observed", "evidence": "go test passes"}`,
+		`{"item": "S2", "kind": "abandoned", "summary": "the loop tests itself", "agent": "builder"}`,
+	}
+
+	// A file of events logs what the same calls one at a time log, and
+	// leaves the steps' keywords as they leave them.
+	t.Run("events file", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := sessionPlan(t)
+		for _, line := range events {
+			if line == "" {
+				continue
+			}
+			if code, errs := singly(ctx, t, plan, line); code != 0 {
+				t.Fatalf("log %s: %d %s", line, code, errs)
+			}
+		}
+		wantEvents, wantKeywords := logged(ctx, t, plan)
+
+		ctx, plan = sessionPlan(t)
+		ctx, file := eventsFile(ctx, t, events...)
+		code, out, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file)
+		var printed []plans.Event
+		if code != 0 || json.Unmarshal([]byte(out), &printed) != nil || len(printed) != 4 {
+			t.Fatalf("log --events-file: %d %s %s", code, out, errs)
+		}
+		gotEvents, gotKeywords := logged(ctx, t, plan)
+		if !slices.Equal(gotKeywords, wantKeywords) || len(wantKeywords) != 2 {
+			t.Errorf("keywords %q, one call at a time %q", gotKeywords, wantKeywords)
+		}
+		if len(gotEvents) != len(wantEvents) || len(wantEvents) != 4 {
+			t.Fatalf("%d events, one call at a time %d", len(gotEvents), len(wantEvents))
+		}
+		for i := range gotEvents {
+			if gotEvents[i] != wantEvents[i] {
+				t.Errorf("event %d: %+v, one call at a time %+v", i, gotEvents[i], wantEvents[i])
+			}
+		}
+	})
+
+	// One line the single call refuses, after one it takes, logs neither
+	// and changes no plan file; the refusal is the single call's, naming
+	// the line.
+	t.Run("events file refused whole", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{
+			`{"item": "S9", "kind": "started"}`,
+			`{"item": "S1", "kind": "finished"}`,
+			`{"item": "S1", "kind": "committed"}`,
+			`{"item": "S1", "kind": "observed"}`,
+			`{"item": "S1", "kind": "done", "review": "F3"}`,
+		} {
+			t.Run(bad, func(t *testing.T) {
+				t.Parallel()
+				ctx, plan := sessionPlan(t)
+				code, single := singly(ctx, t, plan, bad)
+				single, _, _ = strings.Cut(strings.TrimPrefix(single, "agent-plan: refused: "), "\n")
+				if code != 2 || single == "" {
+					t.Fatalf("the single call is not refused: %d %q", code, single)
+				}
+				ctx, file := eventsFile(ctx, t, events[0], bad)
+				log := strings.TrimSuffix(plan, ".org") + ".log.org"
+				beforeLog, _ := os.ReadFile(log)
+				beforePlan, _ := os.ReadFile(plan)
+				code, out, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file)
+				afterLog, _ := os.ReadFile(log)
+				afterPlan, _ := os.ReadFile(plan)
+				if code != 2 || out != "" || !strings.Contains(errs, "line 2: "+single) {
+					t.Errorf("exit %d, %q, want line 2's refusal %q", code, errs, single)
+				}
+				if !bytes.Equal(beforeLog, afterLog) || !bytes.Equal(beforePlan, afterPlan) {
+					t.Errorf("a refused file changed the log (%v) or the plan (%v)", !bytes.Equal(beforeLog, afterLog), !bytes.Equal(beforePlan, afterPlan))
+				}
+			})
+		}
+	})
+
+	// What only a file can hold is refused too, beside a file that is
+	// taken.
+	t.Run("events file refused/lines", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := sessionPlan(t)
+		name := strings.TrimSuffix(filepath.Base(plan), ".org")
+		for _, c := range []struct{ line, says string }{
+			{`{"item": "S1", "kind": "started", "session": "s-2"}`, `unknown field "session"`},
+			{`{"item": "S1", "kind": "started"} {"item": "S2", "kind": "started"}`, "one JSON object"},
+			{`item=S1 kind=started`, "one JSON object"},
+			{`{"item": "S1", "kind": 1}`, "kind"},
+			{`{"item": "` + name + `", "kind": "handed-back"}`, "alone"},
+		} {
+			ctx, file := eventsFile(ctx, t, events[0], c.line)
+			code, _, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file)
+			if code != 2 || !strings.Contains(errs, "line 2: ") || !strings.Contains(errs, c.says) {
+				t.Errorf("%s: %d %q", c.line, code, errs)
+			}
+		}
+		ctx, empty := eventsFile(ctx, t, "")
+		if code, _, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", empty); code != 2 || !strings.Contains(errs, "no event") {
+			t.Errorf("an empty file: %d %q", code, errs)
+		}
+		ctx, file := eventsFile(ctx, t, events[0])
+		for _, flag := range [][]string{{"--item", "S1"}, {"--kind", "started"}, {"--summary", "x"}, {"--revision", "HEAD"}} {
+			args := append([]string{"log", plan, "--events-file", file}, flag...)
+			if code, _, errs := agentPlan(ctx, t, "", args...); code != 2 || !strings.Contains(errs, "--events-file") {
+				t.Errorf("%v: %d %q", flag, code, errs)
+			}
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "status", plan, "--events-file", file); code != 2 || !strings.Contains(errs, "--events-file") {
+			t.Errorf("status --events-file: %d %q", code, errs)
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file); code != 0 {
+			t.Errorf("the file taken: %d %s %s", code, out, errs)
 		}
 	})
 }
