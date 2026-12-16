@@ -256,6 +256,8 @@ func TestPlanHeading(t *testing.T) {
 	for name, text := range map[string]string{
 		"first":         "#+title: x\n* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n* Notes\n",
 		"after another": "#+title: x\n* Notes\n:PROPERTIES:\n:HOST: other\n:END:\n* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n",
+		"after a block holding a sample": "#+title: x\n#+begin_example\n* Plan\n:PROPERTIES:\n:HOST: other\n:END:\n** Goal\n#+end_example\n" +
+			"* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

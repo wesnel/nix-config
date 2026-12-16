@@ -248,13 +248,18 @@ func planHeading(file string) (map[string]string, error) {
 	return map[string]string{}, nil
 }
 
-// firstHeading is text up to its second heading line.
+// firstHeading is text up to its second heading line, or "" where a block
+// opens before the first: a heading-shaped line inside it is no heading,
+// and only parsing the whole text tells where it ends.
 func firstHeading(text string) string {
 	seen := false
 	for i := 0; i < len(text); {
 		end := strings.IndexByte(text[i:], '\n')
 		if end < 0 {
 			end = len(text) - i
+		}
+		if !seen && blockLine.MatchString(text[i:i+end]) {
+			return ""
 		}
 		if text[i] == '*' && headingLine.MatchString(text[i:i+end]) {
 			if seen {
