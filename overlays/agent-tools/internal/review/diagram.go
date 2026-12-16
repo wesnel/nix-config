@@ -188,8 +188,7 @@ func runDiagrams(ctx context.Context, s *source, r *span, base inputs, model str
 		return run
 	}
 	in := base
-	in.where = "The working directory is a checkout of TIP holding nothing but the commits; `git diff " +
-		r.base + " " + r.tip + "` shows the change."
+	in.where = checkoutWhere(r, false)
 	out := &Output{Reviewer: "diagram", Range: r.given, Tip: r.tip, Findings: []*Finding{}, Dropped: []Dropped{},
 		Unverified: []string{}, Diagrams: []DiagramResult{}}
 	blob := func(path string) ([]byte, error) { return diagram.GitRepo(r.top).Blob(ctx, r.tip, path) }

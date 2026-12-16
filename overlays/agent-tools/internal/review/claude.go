@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	shared "github.com/wesnel/agent-tools/internal/availability"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/repos"
@@ -33,11 +35,14 @@ const claudeMaxTurns = 60
 // config for the headless reviewers: the store paths of review-agents.json,
 // their --agents file, and reviewer-settings.json, their only settings;
 // wgn.home.claude.quotaStop, the quota stop's threshold in percent, or
-// null where it is off; and, from the llm module where agents go through an
-// AI gateway, the provider Codex runs reach their model through.
+// null where it is off; and, from the llm module, the commands a reviewer
+// that runs the change's code may run with any arguments, and where agents
+// go through an AI gateway, the provider Codex runs reach their model
+// through.
 type delegateConfig struct {
 	Agents    string       `json:"agents"`
 	Settings  string       `json:"settings"`
+	Commands  []string     `json:"commands"`
 	QuotaStop *int         `json:"quotaStop"`
 	Codex     *codexConfig `json:"codex"`
 }
@@ -87,6 +92,11 @@ type Claude struct {
 	Timeout time.Duration
 	// Log receives Claude Code's stderr.
 	Log io.Writer
+	// RunsCode lets the agent run the change's code and edit its checkout
+	// to try to break it, with Commands, the clone's reviewer commands,
+	// beside the delegate config's.
+	RunsCode bool
+	Commands []string
 }
 
 // ClaudeRun runs c's agent headless and returns its reply's JSON, from the
@@ -99,8 +109,9 @@ type Claude struct {
 // file (--setting-sources "", with reviewer-settings.json as --settings, so
 // its sandbox holds and no project can loosen it), no MCP server, no
 // CLAUDE.md, and its agent from --agents, which outranks a project's own.
-// The agent's frontmatter hook keeps it to reading. claude is the one the
-// PATH of ctx's Env finds, run in that Env as claudeEnv says.
+// The agent's frontmatter hook keeps it to reading, apart from what
+// codePermissions allows a run with c.RunsCode. claude is the one the PATH
+// of ctx's Env finds, run in that Env as claudeEnv says.
 func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	e := env.From(ctx)
 	a := c.availability
@@ -114,19 +125,26 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	if err != nil {
 		return nil, err
 	}
+	permissions := []string{"--settings", config.Settings}
+	var vars []string
+	if c.RunsCode {
+		if permissions, vars, err = c.codePermissions(config); err != nil {
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	args := []string{"-p", "--setting-sources", "",
+	args := slices.Concat([]string{"-p", "--setting-sources", "",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-		"--agents", config.Agents, "--agent", c.Agent,
-		"--settings", config.Settings,
-		"--permission-mode", "dontAsk",
-		"--output-format", "json", "--json-schema", string(c.Schema),
-		"--no-session-persistence", "--max-turns", strconv.Itoa(claudeMaxTurns),
-		c.Prompt}
+		"--agents", config.Agents, "--agent", c.Agent},
+		permissions,
+		[]string{"--permission-mode", "dontAsk",
+			"--output-format", "json", "--json-schema", string(c.Schema),
+			"--no-session-persistence", "--max-turns", strconv.Itoa(claudeMaxTurns),
+			c.Prompt})
 	cmd := env.Command(ctx, "claude", args...)
 	cmd.Dir = c.Checkout
-	cmd.Env = claudeEnv(cmd.Env)
+	cmd.Env = claudeEnv(cmd.Env, vars...)
 	var stdout bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, c.Log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -158,6 +176,67 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	}
 	reply.Text, err = replyJSON(result.Structured, result.Result)
 	return reply, err
+}
+
+// codePermissions are the --settings and --allowedTools flags of a run that
+// runs the change's code, and the variables its environment adds.
+//
+// It may run each of the delegate config's commands and c.Commands, with
+// any arguments, and edit inside its checkout alone, which the guard is
+// told through guard.ReviewCheckoutVar. Its Go build cache is its own,
+// gocache beside the checkout, which worktree removes with it, and the only
+// path the settings add to what reviewer-settings.json's sandbox lets it
+// write. --allowedTools takes one comma-separated value, followed by
+// another flag so that it cannot take the prompt as a rule too.
+func (c Claude) codePermissions(config delegateConfig) (flags, vars []string, err error) {
+	rules := make([]string, 0, len(config.Commands)+len(c.Commands)+1)
+	for _, command := range slices.Concat(config.Commands, c.Commands) {
+		if strings.TrimSpace(command) == "" || strings.ContainsAny(command, ",()*") {
+			return nil, nil, fmt.Errorf("the reviewer command %q is empty or holds one of , ( ) *, "+
+				"which Claude Code's allow rules cannot hold", command)
+		}
+		rules = append(rules, "Bash("+command+":*)")
+	}
+	rules = append(rules, "Edit(/"+c.Checkout+"/**)")
+	gocache := filepath.Join(filepath.Dir(c.Checkout), "gocache")
+	if err := os.MkdirAll(gocache, 0o700); err != nil {
+		return nil, nil, err
+	}
+	settings, err := writableSettings(config.Settings, gocache)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []string{"--settings", settings, "--allowedTools", strings.Join(rules, ",")},
+		[]string{"GOCACHE=" + gocache, guard.ReviewCheckoutVar + "=" + c.Checkout}, nil
+}
+
+// writableSettings is the JSON of the settings file path with dir added to
+// what its sandbox lets a command write.
+func writableSettings(path, dir string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	filesystem := settings
+	for _, key := range []string{"sandbox", "filesystem"} {
+		next, ok := filesystem[key].(map[string]any)
+		if !ok {
+			if filesystem[key] != nil {
+				return "", fmt.Errorf("%s: %s is no object", path, key)
+			}
+			next = map[string]any{}
+			filesystem[key] = next
+		}
+		filesystem = next
+	}
+	writable, _ := filesystem["allowWrite"].([]any)
+	filesystem["allowWrite"] = append(writable, dir)
+	out, err := json.Marshal(settings)
+	return string(out), err
 }
 
 // refusalMax bounds a refusal's line in the record.
@@ -233,17 +312,23 @@ func (result claudeResponse) check(runErr error, a *availability) error {
 // a file the reviewer's sandbox denies, which stops every git command),
 // without the mark of a Claude Code session, which a session started from
 // one would take as nested, and with every CLAUDE.md kept out of context,
-// the reviewed project's and the operator's alike.
-func claudeEnv(env []string) []string {
+// the reviewed project's and the operator's alike. vars, NAME=value each,
+// replace any the caller set, and guard.ReviewCheckoutVar is never the
+// caller's.
+func claudeEnv(env []string, vars ...string) []string {
+	vars = append(vars, "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
+	dropped := []string{"CLAUDECODE", guard.ReviewCheckoutVar}
+	for _, kv := range vars {
+		name, _, _ := strings.Cut(kv, "=")
+		dropped = append(dropped, name)
+	}
 	var out []string
 	for _, kv := range gitenv.WithoutConfig(env) {
-		name, _, _ := strings.Cut(kv, "=")
-		if name == "CLAUDECODE" || name == "CLAUDE_CODE_DISABLE_CLAUDE_MDS" {
-			continue
+		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(dropped, name) {
+			out = append(out, kv)
 		}
-		out = append(out, kv)
 	}
-	return append(out, "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")
+	return append(out, vars...)
 }
 
 // badReply is a reply that holds nothing delegate can use, which it asks

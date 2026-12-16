@@ -572,6 +572,21 @@ func worktreeGit(ctx context.Context, wt string) func(args ...string) (string, e
 	return func(args ...string) (string, error) { return gitRun(ctx, wt, args...) }
 }
 
+// checkoutWhere tells a reviewer agent-review runs in a checkout of r's
+// tip, as worktree makes one, where it is, and with runsCode that it may
+// run the change's code and edit the checkout, as ClaudeRun's
+// codePermissions allows.
+func checkoutWhere(r *span, runsCode bool) string {
+	text := "The working directory is a checkout of TIP holding nothing but the commits; `git diff " +
+		r.base + " " + r.tip + "` shows the change."
+	if runsCode {
+		text += " It is yours alone and removed after the review: run the change's tests in it, and edit its files " +
+			"to try to break the change, such as a mutant the tests should kill, then run them again. You may edit " +
+			"nothing outside it."
+	}
+	return text
+}
+
 // where tells a reviewer started by the caller where to read r.
 func where(r *span) string {
 	if r.home {

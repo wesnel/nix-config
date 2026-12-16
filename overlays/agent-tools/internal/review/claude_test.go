@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +58,151 @@ func TestClaudeRefusals(t *testing.T) {
 			}
 			if reply == nil || !slices.Equal(reply.Refused, refused) {
 				t.Errorf("the run's refusals are %+v, not %q", reply, refused)
+			}
+		})
+	}
+}
+
+// A headless reviewer that runs the change's code is allowed git, the
+// configured test commands and the clone's own, and edits inside its
+// checkout alone, with a Go build cache of its own beside the checkout
+// that its sandbox lets it write, and the guard told which checkout is its
+// own; one that only reads gets none of these, whatever its caller's
+// environment held.
+func TestClaudeRunsCode(t *testing.T) {
+	t.Parallel()
+	for _, runsCode := range []bool{true, false} {
+		t.Run(map[bool]string{true: "runs code", false: "reads only"}[runsCode], func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, true)
+			f.setenv("AGENT_REVIEW_CHECKOUT", "/elsewhere")
+			dir := t.TempDir()
+			checkout := filepath.Join(dir, "tree")
+			if err := os.Mkdir(checkout, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ClaudeRun(f.ctx(t), Claude{Checkout: checkout, Agent: "security-reviewer", Prompt: "Review.",
+				Schema: []byte(`{}`), Timeout: time.Minute, Log: io.Discard,
+				RunsCode: runsCode, Commands: []string{"make check-changed"}}); err != nil {
+				t.Fatal(err)
+			}
+			args, environ := f.claudeRun(t, "security-reviewer", 1)
+			allowed, hasAllowed := flagValue(args, "--allowedTools")
+			settings, _ := flagValue(args, "--settings")
+			gocache := filepath.Join(dir, "gocache")
+			if !runsCode {
+				checkoutVar := slices.IndexFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "AGENT_REVIEW_CHECKOUT=") })
+				if hasAllowed || !strings.HasSuffix(settings, "/reviewer-settings.json") ||
+					slices.Contains(environ, "GOCACHE="+gocache) || checkoutVar >= 0 {
+					t.Errorf("a reader ran with --allowedTools %q, --settings %q, its own cache %v and the checkout variable at %d",
+						allowed, settings, slices.Contains(environ, "GOCACHE="+gocache), checkoutVar)
+				}
+				return
+			}
+			if want := "Bash(git:*),Bash(go test:*),Bash(make check-changed:*),Edit(/" + checkout + "/**)"; allowed != want {
+				t.Errorf("--allowedTools %q, want %q", allowed, want)
+			}
+			var got, want map[string]any
+			if err := json.Unmarshal([]byte(settings), &got); err != nil {
+				t.Fatalf("--settings %q is no JSON: %v", settings, err)
+			}
+			if err := json.Unmarshal([]byte(`{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/secret"],
+				"allowWrite":["`+gocache+`"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("--settings %v, want %v", got, want)
+			}
+			for _, kv := range []string{"GOCACHE=" + gocache, "AGENT_REVIEW_CHECKOUT=" + checkout} {
+				if !slices.Contains(environ, kv) {
+					t.Errorf("the environment lacks %s", kv)
+				}
+			}
+			if info, err := os.Stat(gocache); err != nil || !info.IsDir() {
+				t.Errorf("no cache directory %s: %v", gocache, err)
+			}
+		})
+	}
+}
+
+// A reviewer command that an allow rule cannot hold whole stops the run
+// before claude starts, rather than reaching it as other rules.
+func TestReviewerCommandRefused(t *testing.T) {
+	t.Parallel()
+	for _, command := range []string{"make a,b", "go test ./...)", "go test *", " "} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, true)
+			checkout := filepath.Join(t.TempDir(), "tree")
+			_, err := ClaudeRun(f.ctx(t), Claude{Checkout: checkout, Agent: "security-reviewer", Prompt: "Review.",
+				Schema: []byte(`{}`), Timeout: time.Minute, Log: io.Discard, RunsCode: true, Commands: []string{command}})
+			if err == nil || !strings.Contains(err.Error(), "reviewer command") {
+				t.Errorf("the run's error is %v, not one naming the reviewer command", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.log, "security-reviewer-args-1")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("claude ran: %v", err)
+			}
+		})
+	}
+}
+
+// The cache directory joins what the settings' sandbox already lets a
+// command write, made where the settings name none, and settings whose
+// sandbox is no object are refused rather than replaced.
+func TestWritableSettings(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, settings, want string }{
+		{name: "none", settings: `{"model":"m"}`, want: `{"model":"m","sandbox":{"filesystem":{"allowWrite":["/c"]}}}`},
+		{name: "some", settings: `{"sandbox":{"filesystem":{"allowWrite":["/a"]}}}`,
+			want: `{"sandbox":{"filesystem":{"allowWrite":["/a","/c"]}}}`},
+		{name: "no object", settings: `{"sandbox":true}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte(c.settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := writableSettings(path, "/c")
+			switch {
+			case c.want == "" && err == nil:
+				t.Errorf("%s was not refused: %s", c.settings, got)
+			case c.want != "" && got != c.want:
+				t.Errorf("%s with /c writable is %s (%v), want %s", c.settings, got, err, c.want)
+			}
+		})
+	}
+}
+
+// The reviewers that try to break a change run its code with the clone's
+// reviewer commands, and the walkthrough only reads. Only claude's first
+// run of each matters, so the walkthrough's reply is checked against an
+// empty diff and may fail.
+func TestReviewersThatRunCode(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		reviewer, agent string
+		runsCode        bool
+	}{
+		{reviewer: "security", agent: "security-reviewer", runsCode: true},
+		{reviewer: "guide", agent: "review-guide", runsCode: false},
+	} {
+		t.Run(c.reviewer, func(t *testing.T) {
+			t.Parallel()
+			f := setUpFake(t, true)
+			answer := withCheckouts(f.git, f.common)
+			f.git = func(dir string, e []string, stdin []byte, args []string) ([]byte, string, int) {
+				if _, rest := aim(dir, args); len(rest) > 0 && rest[0] == "diff" && !slices.Contains(rest, "--name-only") {
+					return nil, "", 0
+				}
+				return answer(dir, e, stdin, args)
+			}
+			writeSettings(t, f, `{"reviewerCommands":["make check-changed"]}`)
+			f.runDelegate(t, "--reviewer", c.reviewer, "--plan", f.plan, f.base+"..HEAD")
+			args, _ := f.claudeRun(t, c.agent, 1)
+			allowed, _ := flagValue(args, "--allowedTools")
+			if strings.Contains(allowed, "Bash(make check-changed:*)") != c.runsCode {
+				t.Errorf("--allowedTools %q, want the clone's command there: %v", allowed, c.runsCode)
 			}
 		})
 	}

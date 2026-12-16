@@ -50,7 +50,11 @@ still holds.
 
 ## Throwaway copies
 
-You have no editing tools. The guard lets you run git's reading commands,
+When your prompt says the working directory is a checkout that is yours
+alone, edit files there to try each mutant and run the tests in place;
+the rest of this section is for when you have no editing tools.
+
+The guard lets you run git's reading commands,
 and any git command in a repository of your own under your scratch
 directory, though git's configuration can still make a read run a
 program; and it refuses the writes it recognises outside your scratch

@@ -61,7 +61,9 @@ head)..head, its author's title, description and closing issues go in as
 claims, and its threads, refreshed in its pr-N.org record, as items.
 Every reviewer reads a checkout of TIP of its own,
 made the same way under that cache directory and removed after it.
-Reviewers run one at a time, and nothing here runs the change's code.
+Reviewers run one at a time. agent-review never runs the change's code;
+the headless Claude reviewers but the walkthrough run its tests in their
+checkout, as security says.
 
 TYPEs (--reviewer, repeated):
   codex     the general review, by Codex:
@@ -81,7 +83,12 @@ TYPEs (--reviewer, repeated):
             CLAUDE_CODE_DISABLE_CLAUDE_MDS=1, its agent from the
             review-agents.json and its sandbox from the reviewer-settings.json
             agent-tools' config names, so nothing of the user's or the
-            project's settings, hooks or agents reaches it. Its prompt adds
+            project's settings, hooks or agents reaches it. In its checkout
+            alone it may edit files and run, with any arguments, the
+            commands the delegate config's commands and the clone's
+            reviewerCommands name, with GOCACHE in a directory removed with
+            the checkout; a call Claude Code refuses it is recorded as
+            unverified. Its prompt adds
             the operator's threat notes and the open branches that change the
             same files. Its reply must name every category of its checklist
             as checked.
@@ -105,7 +112,7 @@ TYPEs (--reviewer, repeated):
             headless as security is: what the change makes cost more in
             time, memory, size or calls, and qualities it moves that the
             goal's Qualities: line leaves unbudgeted or measures off the
-            changed path. It only reads. Its prompt adds the open branches
+            changed path. It measures nothing. Its prompt adds the open branches
             that change the same files. Its reply must name every category
             of its checklist as checked.
   guide    the walkthrough, by Claude Code's review-guide agent, headless
@@ -628,6 +635,11 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 		in.contract, in.prior = guideContract, ""
 		return in, nil
 	}
+	settings, err := in.r.settings()
+	if err != nil {
+		return in, err
+	}
+	in.commands = settings.ReviewerCommands
 	if ty.focus == "" {
 		in.redCheck, in.adequacy = tests.text, tests.prompt(in.printed)+sharedPrompt(ctx, in.r)
 		docs, more, err := instructionDocs(in.r.git(), in.r.top, in.r.base, in.r.tip)
@@ -640,10 +652,6 @@ func typeInputs(ctx context.Context, base inputs, t string, tests *adequacy, log
 	fc := focuses[ty.focus]
 	in.contract = fc.contract()
 	if fc.threatNotes {
-		settings, err := in.r.settings()
-		if err != nil {
-			return in, err
-		}
 		notes, err := settings.Notes()
 		if err != nil {
 			return in, err
@@ -788,8 +796,8 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 	case ty.guide:
 		schema = guideSchema
 	}
-	in.where = "The working directory is a checkout of TIP holding nothing but the commits; `git diff " +
-		r.base + " " + r.tip + "` shows the change."
+	runsCode := ty.claude && !ty.guide
+	in.where = checkoutWhere(r, runsCode)
 	text := prompt(in)
 	for attempt := 0; attempt < 2; attempt++ {
 		wt, remove, err := worktree(ctx, s, r)
@@ -799,7 +807,8 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		}
 		var reply *CodexReply
 		if ty.claude {
-			reply, err = ClaudeRun(ctx, Claude{Checkout: wt, Agent: ty.agent, Prompt: text, Schema: schema, Timeout: timeout, Log: log, availability: base.availability})
+			reply, err = ClaudeRun(ctx, Claude{Checkout: wt, Agent: ty.agent, Prompt: text, Schema: schema, Timeout: timeout, Log: log,
+				RunsCode: runsCode, Commands: in.commands, availability: base.availability})
 			run.refusedIn(reply)
 		} else {
 			reply, err = CodexRun(ctx, Codex{Checkout: wt, Prompt: text, Schema: schema, Model: model, Timeout: timeout,
