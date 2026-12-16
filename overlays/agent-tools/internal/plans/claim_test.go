@@ -286,6 +286,9 @@ func TestApplyClaims(t *testing.T) {
 		if len(lines) != 1 || !strings.Contains(lines[0], z.Name) || !strings.Contains(lines[0], other.Name) {
 			t.Errorf("report %q names not both plans", lines)
 		}
+		if want := "agent-plan withdraw " + z.file(""); len(lines) == 1 && !strings.Contains(lines[0], want) {
+			t.Errorf("report %q does not say %q", lines[0], want)
+		}
 		if x.CarriedTo() != other.Name {
 			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), other.Name)
 		}
@@ -354,5 +357,131 @@ func TestApplyClaims(t *testing.T) {
 		if x.CarriedTo() != "" || len(s.Claims) != 0 {
 			t.Errorf("CARRIED_TO %q, claims %q behind origin", x.CarriedTo(), s.Claims)
 		}
+	})
+}
+
+// A claim is withdrawn on the host that made it, keeping the claiming
+// plan's CARRIED_FROM; its owner then leaves the plan it claimed alone,
+// and a later pickup claims it again.
+func TestWithdraw(t *testing.T) {
+	t.Parallel()
+	applied := later.Add(time.Hour)
+	away := func(c Config) Config { return Config{Dir: c.Dir, Host: "away"} }
+	lastKind := func(t *testing.T, p Plan) string {
+		t.Helper()
+		events, err := p.Events()
+		if err != nil || len(events) == 0 {
+			t.Fatalf("%d events: %v", len(events), err)
+		}
+		return events[len(events)-1].Kind
+	}
+
+	t.Run("withdraws a standing claim", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		out, err := away(c).Withdraw(z.file(""), applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, x.Name) {
+			t.Errorf("output %q does not name %s", out, x.Name)
+		}
+		if got := lastKind(t, z); got != withdrawnKind {
+			t.Errorf("last event %s", got)
+		}
+		if props, _ := planHeading(z.file("")); props[propCarriedFrom] != x.Name {
+			t.Errorf("CARRIED_FROM %q, want %s", props[propCarriedFrom], x.Name)
+		}
+		before := planFiles(t, x)
+		if lines := c.applyClaims("", applied); len(lines) != 0 {
+			t.Errorf("report %q", lines)
+		}
+		if after := planFiles(t, x); after != before {
+			t.Errorf("a withdrawn claim changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a second withdraw changes nothing", func(t *testing.T) {
+		t.Parallel()
+		c, _, z := claimedPlan(t)
+		if _, err := away(c).Withdraw(z.file(""), applied); err != nil {
+			t.Fatal(err)
+		}
+		before := planFiles(t, z)
+		if _, err := away(c).Withdraw(z.file(""), applied); err != nil {
+			t.Fatal(err)
+		}
+		if after := planFiles(t, z); after != before {
+			t.Errorf("a second withdraw changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a re-claim is applied", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := away(c).Withdraw(z.file(""), applied); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := away(c).Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:fresh"}, applied); err != nil {
+			t.Fatal(err)
+		}
+		if got := lastKind(t, z); got != claimedKind {
+			t.Errorf("last event %s after the second pickup", got)
+		}
+		c.applyClaims("", applied.Add(time.Hour))
+		if x.CarriedTo() != z.Name {
+			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), z.Name)
+		}
+	})
+
+	t.Run("refuses once the owner applied the claim", func(t *testing.T) {
+		t.Parallel()
+		c, _, z := claimedPlan(t)
+		c.applyClaims("", applied)
+		before := planFiles(t, z)
+		_, err := away(c).Withdraw(z.file(""), applied)
+		refusedSaying(t, err, "agent-plan pickup "+z.file(""))
+		if after := planFiles(t, z); after != before {
+			t.Errorf("a refused withdraw changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("refuses a plan with no claim", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		mine := carryFixtureOn(t, c)
+		x, err := away(c).Open(mine.file(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := x.leftOver()
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, _, err := away(c).takeWork(testCtx(t), x, left, CarryOptions{}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = away(c).Withdraw(z.file(""), applied)
+		refusedSaying(t, err, z.Name)
+	})
+
+	t.Run("refuses a plan carried from its own host", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		x := carryFixtureOn(t, c)
+		got, err := c.Carry(testCtx(t), x.file(""), CarryOptions{}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Withdraw(got.Plan, applied)
+		refusedSaying(t, err, x.Name)
+	})
+
+	t.Run("refuses another host's plan", func(t *testing.T) {
+		t.Parallel()
+		c, _, z := claimedPlan(t)
+		_, err := c.Withdraw(z.file(""), applied)
+		refusedSaying(t, err, "away")
 	})
 }

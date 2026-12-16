@@ -212,7 +212,8 @@ func (cl claim) apply(now time.Time) (string, error) {
 		return "", x.settleTo(z, now)
 	case "":
 	default:
-		return fmt.Sprintf("%s claims %s, whose work was carried to %s, so the claim was not applied.", z.Name, x.Name, to), nil
+		return fmt.Sprintf("%s claims %s, whose work was carried to %s, so the claim was not applied. Withdraw it on %s: `agent-plan withdraw %s`",
+			z.Name, x.Name, to, z.Host, z.file("")), nil
 	}
 	asked, err := cl.askLate(now)
 	if err != nil {
@@ -270,6 +271,48 @@ func (cl claim) askLate(now time.Time) (string, error) {
 			strings.Join(late, ", "), z.Name, z.Name),
 	}, now)
 	return asked.ID, err
+}
+
+// Withdraw withdraws the claim of plan, a plan of this host a pickup took
+// another host's plan X's work into, by logging a withdrawn event on it;
+// its CARRIED_FROM stays, so the IDs and decisions still lead back to X.
+// X's owner then settles nothing to it, and a later pickup of X claims X
+// again. Once the owner has settled X to it, the work is the plan's, and
+// Withdraw refuses: picking it up on X's host moves the work back.
+func (c Config) Withdraw(plan string, now time.Time) (string, error) {
+	z, err := c.Open(plan)
+	if err != nil {
+		return "", err
+	}
+	if !z.Own {
+		return "", refusal.New("%s is %s's plan, so only %s can withdraw its claim. Run `agent-plan withdraw %s` there", z.Name, z.Host, z.Host, z.Name)
+	}
+	props, err := planHeading(z.file(""))
+	if err != nil {
+		return "", err
+	}
+	from := props[propCarriedFrom]
+	host := from[strings.LastIndex(from, ".")+1:]
+	if from == "" || host == c.Host {
+		return "", refusal.New("%s claims no other host's plan: its CARRIED_FROM is %q. Withdraw a plan `agent-plan pickup` took another host's plan's work into", z.Name, from)
+	}
+	events, err := z.Events()
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
+		return "", refusal.New("%s holds no claim on %s: its pickup stopped before claiming it. Pick %s up again to claim it: `agent-plan pickup %s`", z.Name, from, from, z.carriedToFile(from))
+	}
+	if to := (Plan{Dir: z.Dir, Name: from}).CarriedTo(); to == z.Name {
+		return "", refusal.New("%s already settled %s to %s, so the work is %s's now. To move it back, pick %s up on %s: `agent-plan pickup %s`", host, from, z.Name, z.Name, z.Name, host, z.file(""))
+	}
+	if !claimStands(events) {
+		return fmt.Sprintf("%s's claim on %s was already withdrawn.", z.Name, from), nil
+	}
+	if _, err := z.record(Event{Kind: withdrawnKind, Item: z.Name, Summary: "withdraws its claim on " + from}, now); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Withdrew %s's claim on %s: %s will not settle %s to it, and %s goes on there.", z.Name, from, host, from, from), nil
 }
 
 // withdrawnKind is the kind of the event that withdraws a plan's claim.

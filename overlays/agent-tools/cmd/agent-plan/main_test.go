@@ -573,6 +573,33 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("withdraw", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		x, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh"); code != 0 {
+			t.Fatalf("pickup: %d %s", code, errs)
+		}
+		all, _, err := c.Plans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := slices.IndexFunc(all, func(p plans.Plan) bool { return p.Host == "box" })
+		if z < 0 {
+			t.Fatal("pickup made no plan of this host")
+		}
+		code, out, errs := agentPlan(ctx, t, "", "withdraw", all[z].File())
+		if code != 0 || !strings.Contains(out, "Withdrew "+all[z].Name+"'s claim on "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
+			t.Errorf("withdraw: %d %q %s", code, out, errs)
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "withdraw"); code != 2 || !strings.Contains(errs, "withdraw PLAN") {
+			t.Errorf("withdraw without a plan: %d %s", code, errs)
+		}
+	})
+
 	t.Run("summary with a newline", func(t *testing.T) {
 		t.Parallel()
 		ctx, plan := sessionPlan(t)

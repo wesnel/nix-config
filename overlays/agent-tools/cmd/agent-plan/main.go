@@ -234,6 +234,13 @@ have (see status) is refused and writes nothing.
                      worktree pickup runs in, which is picked up; that
                      host settles its plan to it. It names each branch
                      origin lacks, or says it could not check
+  withdraw PLAN      withdraw the claim of PLAN, a plan of this host that
+                     pickup took another host's plan's work into: log a
+                     withdrawn event on it, keeping its CARRIED_FROM, so
+                     the other host settles nothing to it; a later pickup
+                     claims again. Refused once the other host settled
+                     its plan to PLAN: picking PLAN up there moves the
+                     work back. It pulls the plans first
   brief PLAN         what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
                      the operator can answer now, the steps done but not
@@ -910,6 +917,8 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
 		return runPickup(ctx, lastValue(sessions), c, positional, stdout, stderr, report)
+	case "withdraw":
+		return runWithdraw(ctx, c, positional, stdout, stderr, report)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -1312,6 +1321,22 @@ func runPickup(ctx context.Context, session string, c plans.Config, positional [
 		return report(nil, err)
 	}
 	io.WriteString(stdout, out)
+	return 0
+}
+
+// runWithdraw withdraws the claim of a plan a pickup took another host's
+// plan's work into.
+func runWithdraw(ctx context.Context, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 1 {
+		fmt.Fprint(stderr, commandUsage("withdraw"))
+		return 2
+	}
+	c.Pull(ctx)
+	out, err := c.Withdraw(positional[0], time.Now())
+	if err != nil {
+		return report(nil, err)
+	}
+	fmt.Fprintln(stdout, out)
 	return 0
 }
 
