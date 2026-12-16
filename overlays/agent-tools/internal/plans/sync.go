@@ -316,8 +316,11 @@ func (c Config) target(ctx context.Context) (string, error) {
 // bringing the checked-out branch forward, or catching it up as catchUp
 // says. It never rebases or commits on the operator's branch, so no commit
 // of the operator's is ever sent or re-committed, whatever they do in the
-// repository meanwhile. With PullOnly it only takes the other hosts' plans,
-// and never catches up.
+// repository meanwhile. Once the branch is forward, it settles each of
+// this host's plans that another host's pickup claimed, as applyClaims
+// says, before committing, so the settled plan goes out in the same sync;
+// a checkout behind origin settles none until it is caught up. With
+// PullOnly it only takes the other hosts' plans, and never catches up.
 func (c Config) Sync(ctx context.Context, o SyncOptions) (Synced, error) {
 	ctx = context.WithoutCancel(ctx)
 	time.Sleep(o.Settle)
@@ -782,7 +785,9 @@ func (c Config) inProgress(ctx context.Context) (string, error) {
 
 // Pull takes the other hosts' plans, quietly and briefly, as Sync's
 // PullOnly does, and gives up on anything else, including a sync in
-// progress or a repository this process may not write.
+// progress or a repository this process may not write. It settles no
+// claim: status, find and new pull through it and write nothing of their
+// own plans.
 func (c Config) Pull(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
 	if !c.inRepo(ctx) || !c.writableGitDir(ctx) {

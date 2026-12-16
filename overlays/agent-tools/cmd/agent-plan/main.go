@@ -228,7 +228,11 @@ have (see status) is refused and writes nothing.
                      and print the skills it works under, its open
                      follow-ups and its brief. Refused for a plan whose
                      work was carried on, naming the plan that holds it.
-                     It pulls the plans first. Another host's plan is
+                     It pulls the plans first. A plan of this host that
+                     another host claimed is first settled to that claim,
+                     as sync does, so it is refused naming the claiming
+                     plan; work logged in PLAN since the claim becomes a
+                     question in PLAN first. Another host's plan is
                      claimed: its open work goes to a plan of this host
                      carried from it, made the first time, with the
                      worktree pickup runs in, which is picked up; that
