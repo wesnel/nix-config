@@ -1,9 +1,11 @@
 package plans
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
@@ -141,6 +143,216 @@ func TestPickupForeign(t *testing.T) {
 		mine, _ := c.ownPlans()
 		if props, _ := planHeading(p.file("")); len(mine) != 1 || props["SESSIONS"] != "claude:abc claude:fresh" {
 			t.Errorf("%d plans, sessions %q", len(mine), props["SESSIONS"])
+		}
+	})
+}
+
+// claimedPlan is carryFixture's plan X of host "box", which host "away"
+// has picked up into its plan Z, with box's Config c.
+func claimedPlan(t *testing.T) (c Config, x, z Plan) {
+	t.Helper()
+	c = testConfig(t)
+	x = carryFixtureOn(t, c)
+	away := Config{Dir: c.Dir, Host: "away"}
+	if _, err := away.Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:fresh"}, later); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := away.ownPlans()
+	if err != nil || len(mine) != 1 {
+		t.Fatalf("away has %d plans: %v", len(mine), err)
+	}
+	return c, x, mine[0]
+}
+
+// settledToClaim is carryFixture's plan's keywords once settled to its
+// claim.
+const settledToClaim = "S1 VERIFIED, S2 CARRIED, S3 CARRIED, S4 VERIFIED, Q1 DROPPED, Q2 DECIDED, F1 CARRIED, F2 DONE"
+
+// The owner of a plan another host claimed settles it to the claiming
+// plan as a local carry would, asking first about what it did after the
+// claim; it applies only a claim that stands.
+func TestApplyClaims(t *testing.T) {
+	t.Parallel()
+	applied := later.Add(time.Hour)
+
+	t.Run("settles the claimed plan, once", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		zBefore := planFiles(t, z)
+		lines := c.applyClaims("", applied)
+		if len(lines) != 1 || !strings.Contains(lines[0], x.Name) || !strings.Contains(lines[0], z.Name) {
+			t.Errorf("report %q names not both plans", lines)
+		}
+		if got := itemKeywords(t, x); got != settledToClaim {
+			t.Errorf("the claimed plan holds %s", got)
+		}
+		if x.CarriedTo() != z.Name {
+			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), z.Name)
+		}
+		if after := planFiles(t, z); after != zBefore {
+			t.Errorf("applying changed the claiming plan:\n%s\nwas\n%s", after, zBefore)
+		}
+		xBefore := planFiles(t, x)
+		if again := c.applyClaims("", applied.Add(time.Hour)); len(again) != 0 {
+			t.Errorf("a second pass reports %q", again)
+		}
+		if after := planFiles(t, x); after != xBefore {
+			t.Errorf("a second pass changed the plan:\n%s\nwas\n%s", after, xBefore)
+		}
+	})
+
+	t.Run("asks once about work done after the claim", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := x.Log(Event{Kind: "done", Item: "S2"}, later); err != nil {
+			t.Fatal(err)
+		}
+		c.applyClaims("", applied)
+		if got := itemKeywords(t, x); got != "S1 VERIFIED, S2 DONE, S3 CARRIED, S4 VERIFIED, Q1 DROPPED, Q2 DECIDED, Q3 ASK, F1 CARRIED, F2 DONE" {
+			t.Errorf("the claimed plan holds %s", got)
+		}
+		qs, err := x.Questions(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(qs) != 1 || !strings.Contains(qs[0].Question, z.Name) || !strings.Contains(qs[0].Context, "S2") {
+			t.Errorf("questions %+v, want one naming %s and S2", qs, z.Name)
+		}
+	})
+
+	t.Run("a question already naming the claim is not asked again", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := x.Log(Event{Kind: "done", Item: "S2"}, later); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.Ask(AskOptions{Question: "Keep S2, done after " + z.Name + " claimed it?", Recommendation: "yes"}, later); err != nil {
+			t.Fatal(err)
+		}
+		c.applyClaims("", applied)
+		if got := itemKeywords(t, x); got != "S1 VERIFIED, S2 DONE, S3 CARRIED, S4 VERIFIED, Q1 DROPPED, Q2 DECIDED, Q3 ASK, F1 CARRIED, F2 DONE" {
+			t.Errorf("the claimed plan holds %s", got)
+		}
+	})
+
+	t.Run("a withdrawn claim is not applied", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := z.record(Event{Kind: withdrawnKind, Item: z.Name}, later); err != nil {
+			t.Fatal(err)
+		}
+		before := planFiles(t, x)
+		if lines := c.applyClaims("", applied); len(lines) != 0 {
+			t.Errorf("report %q", lines)
+		}
+		if after := planFiles(t, x); after != before {
+			t.Errorf("a withdrawn claim changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a half-made plan is not a claim", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		mine := carryFixtureOn(t, c)
+		away := Config{Dir: c.Dir, Host: "away"}
+		x, err := away.Open(mine.file(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := x.leftOver()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := away.takeWork(testCtx(t), x, left, CarryOptions{}, later); err != nil {
+			t.Fatal(err)
+		}
+		before := planFiles(t, mine)
+		if lines := c.applyClaims("", applied); len(lines) != 0 {
+			t.Errorf("report %q", lines)
+		}
+		if after := planFiles(t, mine); after != before {
+			t.Errorf("a half-made plan changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a plan carried elsewhere is reported, not settled", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		if err := x.markCarried(other, later); err != nil {
+			t.Fatal(err)
+		}
+		lines := c.applyClaims("", applied)
+		if len(lines) != 1 || !strings.Contains(lines[0], z.Name) || !strings.Contains(lines[0], other.Name) {
+			t.Errorf("report %q names not both plans", lines)
+		}
+		if x.CarriedTo() != other.Name {
+			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), other.Name)
+		}
+	})
+
+	t.Run("only the plan named", func(t *testing.T) {
+		t.Parallel()
+		c, x, _ := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		if lines := c.applyClaims(other.Name, applied); len(lines) != 0 || x.CarriedTo() != "" {
+			t.Errorf("applying %s's claims settled %s: %q", other.Name, x.Name, lines)
+		}
+	})
+
+	t.Run("the owner's pickup applies them", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		_, err := c.Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:own"}, applied)
+		if err == nil || !strings.Contains(err.Error(), z.Name) {
+			t.Errorf("pickup of a settled plan: %v, want a refusal naming %s", err, z.Name)
+		}
+		if x.CarriedTo() != z.Name {
+			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), z.Name)
+		}
+	})
+
+	// sync answers git in c's repository as a checkout at origin's tip,
+	// HEAD holding it unless behind, and fails at the commit after the
+	// claims, which is as far as this test follows it.
+	sync := func(t *testing.T, c Config, behind bool) (Synced, error) {
+		t.Helper()
+		ctx := testCtx(t)
+		repo := filepath.Dir(c.Dir)
+		holds := 0
+		if behind {
+			holds = 1
+		}
+		answerIn(ctx, t, repo,
+			gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: repo + "\n"},
+			gittest.Reply{Args: []string{"symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"}, Stdout: "origin/main\n"},
+			gittest.Reply{Args: []string{"fetch"}},
+			gittest.Reply{Args: []string{"rev-parse", "-q", "--verify", "refs/remotes/origin/main^{commit}"}, Stdout: tipID + "\n"},
+			gittest.Reply{Args: []string{"symbolic-ref", "-q", "--short", "HEAD"}, Stdout: "main\n"},
+			gittest.Reply{Args: []string{"rev-parse", "-q", "--verify", "HEAD^{commit}"}, Stdout: tipID + "\n"},
+			gittest.Reply{Args: []string{"merge-base", "--is-ancestor", tipID, "HEAD"}, Code: holds},
+			gittest.Reply{Args: []string{"ls-tree"}, Stderr: "fatal: stopped here\n", Code: 128})
+		return c.Sync(ctx, SyncOptions{})
+	}
+
+	t.Run("sync applies them", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		s, _ := sync(t, c, false)
+		if x.CarriedTo() != z.Name || len(s.Claims) != 1 {
+			t.Errorf("CARRIED_TO %q, claims %q; want %s and one line", x.CarriedTo(), s.Claims, z.Name)
+		}
+	})
+
+	t.Run("sync behind origin leaves them", func(t *testing.T) {
+		t.Parallel()
+		c, x, _ := claimedPlan(t)
+		s, err := sync(t, c, true)
+		if err != nil || s.Behind == "" {
+			t.Fatalf("sync %+v, %v; want it behind", s, err)
+		}
+		if x.CarriedTo() != "" || len(s.Claims) != 0 {
+			t.Errorf("CARRIED_TO %q, claims %q behind origin", x.CarriedTo(), s.Claims)
 		}
 	})
 }

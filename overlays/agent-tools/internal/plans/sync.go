@@ -39,6 +39,9 @@ type Synced struct {
 	// Behind says why the checked-out branch was left behind origin's, so
 	// that the other hosts' latest plans are not in the plans directory.
 	Behind string `json:"behind,omitempty"`
+	// Claims say what became of the other hosts' claims on this host's
+	// plans, which sync applies.
+	Claims []string `json:"claims,omitempty"`
 }
 
 const (
@@ -359,6 +362,10 @@ func (c Config) Sync(ctx context.Context, o SyncOptions) (Synced, error) {
 		}
 		return s, nil
 	}
+	// Here, too, this host's plan files are its latest, so settling them
+	// to the claims on them cannot write an older plan's settling; and the
+	// commit below sends what it wrote.
+	s.Claims = c.applyClaims("", time.Now())
 	sent, changed, err := c.commitOnto(ctx, tip)
 	if err != nil || sent == "" {
 		return s, err

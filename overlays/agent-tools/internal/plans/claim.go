@@ -3,6 +3,7 @@ package plans
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -33,7 +34,12 @@ func (c Config) Pickup(ctx context.Context, plan string, o PickupOptions, now ti
 		return "", err
 	}
 	if x.Own {
-		return x.Pickup(o.Session, now)
+		applied := c.applyClaims(x.Name, now)
+		out, err := x.Pickup(o.Session, now)
+		if len(applied) > 0 {
+			out = strings.Join(applied, "\n") + "\n" + out
+		}
+		return out, err
 	}
 	if o.Session == "" {
 		return "", refusal.New("pickup adds the session it runs in to the plan it takes %s's work into, and none is named. Run it in a Claude Code or Codex session, or pass `--session HARNESS:ID`", x.Name)
@@ -111,6 +117,159 @@ func claimStands(events []Event) bool {
 		}
 	}
 	return false
+}
+
+// claim is a plan z of another host carried from x, one of this host's,
+// whose claim on x stands, read from x's log up to watermark.
+type claim struct {
+	x, z      Plan
+	watermark string
+}
+
+// claims are the claims that stand on this host's plans, or on the plan
+// named only alone unless it is "", and a line for each plan that could
+// not be read for them.
+func (c Config) claims(only string) ([]claim, []string) {
+	all, _, err := c.Plans()
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Could not look for other hosts' claims on this host's plans: %v", err)}
+	}
+	var out []claim
+	var problems []string
+	for _, z := range all {
+		if z.Host == c.Host {
+			continue
+		}
+		cl, ok, err := c.claimOf(z, only)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("Could not read %s for a claim on this host's plans: %v", z.Name, err))
+		case ok:
+			out = append(out, cl)
+		}
+	}
+	return out, problems
+}
+
+// claimOf is z's claim, if z is carried from a plan of this host, named
+// only unless only is "", and its claim stands.
+func (c Config) claimOf(z Plan, only string) (claim, bool, error) {
+	props, err := planHeading(z.file(""))
+	if err != nil {
+		return claim{}, false, err
+	}
+	from := props[propCarriedFrom]
+	if from == "" || from[strings.LastIndex(from, ".")+1:] != c.Host || (only != "" && from != only) {
+		return claim{}, false, nil
+	}
+	events, err := z.Events()
+	if err != nil || !claimStands(events) {
+		return claim{}, false, err
+	}
+	x, err := c.Open(filepath.Join(c.Dir, from+".org"))
+	if err != nil {
+		return claim{}, false, fmt.Errorf("it claims %s, which could not be opened: %w", from, err)
+	}
+	cl := claim{x: x, z: z}
+	for _, e := range events {
+		if e.Kind == claimedKind {
+			cl.watermark = e.Watermark
+		}
+	}
+	return cl, true, nil
+}
+
+// applyClaims settles each of this host's plans, or the plan named only
+// alone unless it is "", to the plan of another host whose claim on it
+// stands, as a local carry would, and says what it did. An error settling
+// one is a line of its own, so one plan cannot keep the others unsettled.
+func (c Config) applyClaims(only string, now time.Time) []string {
+	claims, lines := c.claims(only)
+	for _, cl := range claims {
+		line, err := cl.apply(now)
+		if err != nil {
+			line = fmt.Sprintf("Could not settle %s to %s, which claims it: %v", cl.x.Name, cl.z.Name, err)
+		}
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// apply settles x to z. Work x's host did after the claim on items z
+// holds is first a question in x naming z, which a rerun finds again.
+// An x already carried to z is settled again, which finishes a settling
+// cut short and changes nothing otherwise; one carried elsewhere is left.
+func (cl claim) apply(now time.Time) (string, error) {
+	x, z := cl.x, cl.z
+	props, err := planHeading(x.file(""))
+	if err != nil {
+		return "", err
+	}
+	switch to := props[propCarriedTo]; to {
+	case z.Name:
+		return "", x.settleTo(z, now)
+	case "":
+	default:
+		return fmt.Sprintf("%s claims %s, whose work was carried to %s, so the claim was not applied.", z.Name, x.Name, to), nil
+	}
+	asked, err := cl.askLate(now)
+	if err != nil {
+		return "", err
+	}
+	if err := x.settleTo(z, now); err != nil {
+		return "", err
+	}
+	line := fmt.Sprintf("Settled %s to %s, which %s picked it up into.", x.Name, z.Name, z.Host)
+	if asked != "" {
+		line += fmt.Sprintf(" %s of %s asks what becomes of the work done on it since.", asked, x.Name)
+	}
+	return line, nil
+}
+
+// askLate asks in x about the events x's log gained after the claim's
+// watermark on items z holds, unless a question of x already names z, and
+// returns the new question's ID, or "" for none. A watermark missing from
+// the log counts every event as later.
+func (cl claim) askLate(now time.Time) (string, error) {
+	x, z := cl.x, cl.z
+	events, err := x.Events()
+	if err != nil {
+		return "", err
+	}
+	if at := slices.IndexFunc(events, func(e Event) bool { return e.ID == cl.watermark }); at >= 0 {
+		events = events[at+1:]
+	}
+	held, err := z.items()
+	if err != nil {
+		return "", err
+	}
+	var late []string
+	for _, e := range events {
+		if _, ok := held[e.Item]; ok {
+			late = append(late, e.Item+" "+e.Kind)
+		}
+	}
+	if len(late) == 0 {
+		return "", nil
+	}
+	own, err := x.items()
+	if err != nil {
+		return "", err
+	}
+	for id, it := range own {
+		if questionID.MatchString(id) && strings.Contains(it.Title, z.Name) {
+			return "", nil
+		}
+	}
+	asked, err := x.Ask(AskOptions{
+		Question:       fmt.Sprintf("Which of the work done here since %s claimed this plan does %s lack?", z.Host, z.Name),
+		Recommendation: fmt.Sprintf("Bring it into %s on %s, then settle this question.", z.Name, z.Host),
+		Context: fmt.Sprintf("This host logged %s after the last event %s read. Its open items were settled to %s all the same.",
+			strings.Join(late, ", "), z.Name, z.Name),
+	}, now)
+	return asked.ID, err
 }
 
 // withdrawnKind is the kind of the event that withdraws a plan's claim.
