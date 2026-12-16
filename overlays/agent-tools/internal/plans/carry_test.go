@@ -760,3 +760,58 @@ func TestCarry(t *testing.T) {
 		})
 	}
 }
+
+// A plan's chain is the plans its work was carried from, wherever they
+// were made: one carried from another host's plan reads that plan as not
+// its own, with its decisions, and a plan gone from the directory ends
+// the chain.
+func TestCarriedChain(t *testing.T) {
+	t.Parallel()
+	carriedFrom := func(t *testing.T, c Config, from string) Plan {
+		t.Helper()
+		made, err := c.New(testCtx(t), NewOptions{Title: "Take the loop", Slug: "take", carriedFrom: from}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Open(made.Plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("another host's plan", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		x := newPlan(t, Config{Dir: c.Dir, Host: "away"}, "loop")
+		if _, err := x.Ask(AskOptions{Question: "Rename it?", Recommendation: "yes"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.Decide("Q1", DecideOptions{Answer: "yes"}, day); err != nil {
+			t.Fatal(err)
+		}
+		z := carriedFrom(t, c, x.Name)
+		chain, err := z.carriedChain()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(chain) != 1 || chain[0].Name != x.Name || chain[0].Host != "away" || chain[0].Own {
+			t.Fatalf("the chain of a plan carried from away's %s: %+v", x.Name, chain)
+		}
+		brief, err := z.Brief(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "Decided in " + x.Name + ":\n- Q1 :: Rename it? yes\n"; !strings.Contains(brief, want) {
+			t.Errorf("the brief lacks %q:\n%s", want, brief)
+		}
+	})
+	t.Run("a missing plan ends it", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		z := carriedFrom(t, c, "20261001000000-gone.away")
+		chain, err := z.carriedChain()
+		if err != nil || len(chain) != 0 {
+			t.Errorf("the chain of a plan carried from a missing one: %+v, %v", chain, err)
+		}
+	})
+}

@@ -219,13 +219,17 @@ func planSlug(name string) string {
 }
 
 // carriedFrom is the plan the plan's CARRIED_FROM names, or a Plan with no
-// name where it names none.
+// name where it names none. Its host is the one its name ends in, which
+// is another host's where the work was picked up across hosts; it is
+// this host's own only where that host is p's and p is.
 func (p Plan) carriedFrom() (Plan, error) {
 	props, err := planHeading(p.file(""))
-	if err != nil || props[propCarriedFrom] == "" {
+	name := props[propCarriedFrom]
+	if err != nil || name == "" {
 		return Plan{}, err
 	}
-	return Plan{Dir: p.Dir, Name: props[propCarriedFrom], Host: p.Host, Own: p.Own, Repo: p.Repo}, nil
+	host := name[strings.LastIndex(name, ".")+1:]
+	return Plan{Dir: p.Dir, Name: name, Host: host, Own: p.Own && host == p.Host, Repo: p.Repo}, nil
 }
 
 // CarriedTo is the name of the plan the plan's work was carried to, or ""
