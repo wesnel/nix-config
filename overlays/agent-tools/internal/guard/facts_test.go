@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,66 @@ func testPostLinksPlans(t *testing.T) {
 	text, _ := os.ReadFile(p.File())
 	if want := "][Other topic]]: Both work on branch topic.\n"; !strings.Contains(string(text), want) {
 		t.Errorf("the plan lacks %q:\n%s", want, text)
+	}
+}
+
+// A logged commit names, in one line, every step of its plan's part with
+// no progress logged, and asks for their progress, so the agent logs them
+// as it works rather than in a batch afterwards; a step started or
+// settled is not named, nor one of the plan's own, and once every step
+// has progress there is no line. A hook call with no session ID names
+// them too, the commit's plan found by its worktree.
+func testPostNamesUnstartedSteps(t *testing.T) {
+	t.Parallel()
+	ctx, _, linked, p := planned(t)
+	now := time.Now()
+	for _, s := range []struct{ part, title string }{
+		{"P1", "Add the flag"}, {"P1", "Test the flag"}, {"P1", "Drop the old flag"}, {"", "Review the plan"},
+		{"P1", "Document the flag"},
+	} {
+		if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Part: s.part, Title: s.title}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logStep := func(item, kind string) {
+		t.Helper()
+		if _, err := p.Log(plans.Event{Item: item, Kind: kind, Summary: "for the test"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logStep("P1.S1", "started")
+	logStep("P1.S3", "abandoned")
+	commit := func(session, subject string) string {
+		t.Helper()
+		out := postHook(t, ctx, claudeEvent(session, linked.top, "git commit --allow-empty -m '"+subject+"'", linked.commit(subject)))
+		var asked struct {
+			Specific struct {
+				Context string `json:"additionalContext"`
+			} `json:"hookSpecificOutput"`
+		}
+		json.Unmarshal([]byte(out), &asked)
+		if !strings.Contains(asked.Specific.Context, "which step") {
+			t.Errorf("the commit %q was not logged: %s", subject, out)
+		}
+		return asked.Specific.Context
+	}
+	want := "No `started` event is logged for steps P1.S2, P1.S4 of " + p.File() + ". Log each one's progress now, as it stands: " +
+		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason."
+	if got := commit("s1", "Add the flag"); !slices.Contains(strings.Split(got, "\n"), want) {
+		t.Errorf("with P1.S2 and P1.S4 not started, the context lacks the line %q:\n%s", want, got)
+	}
+	logStep("P1.S2", "started")
+	logStep("P1.S4", "started")
+	if got := commit("s1", "Test the flag"); strings.Contains(got, "`started` event") {
+		t.Errorf("with every step started or settled, the context names steps:\n%s", got)
+	}
+	if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Part: "P1", Title: "Ship the flag"}, now); err != nil {
+		t.Fatal(err)
+	}
+	want = "No `started` event is logged for step P1.S5 of " + p.File() + ". Log each one's progress now, as it stands: " +
+		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason."
+	if got := commit("", "Ship the flag"); !slices.Contains(strings.Split(got, "\n"), want) {
+		t.Errorf("with no session ID and P1.S5 not started, the context lacks the line %q:\n%s", want, got)
 	}
 }
 

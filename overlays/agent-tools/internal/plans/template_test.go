@@ -48,6 +48,25 @@ func TestTemplate(t *testing.T) {
 		}
 	})
 
+	// The template's steps are logged planned, so the commit hook's
+	// reminder (Unstarted) names them until their work starts: S3 too,
+	// whose drawer follows separate SCHEDULED and DEADLINE lines, as
+	// parseOrg reads it.
+	t.Run("its steps planned", func(t *testing.T) {
+		t.Parallel()
+		c := withTemplate(t, strings.Replace(release, "** Verification",
+			"*** TODO Announce it\nSCHEDULED: <2026-12-20 Sun>\nDEADLINE: <2026-12-21 Mon>\n:PROPERTIES:\n:CUSTOM_ID: S3\n:END:\n** Verification", 1))
+		made, err := c.New(testCtx(t), NewOptions{Title: "Release 1.2", Slug: "release", Template: "release"}, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := c.Open(made.Plan)
+		events, err := p.Events()
+		if got := strings.Join(Unstarted(events, ""), " "); err != nil || got != "S1 S2 S3" {
+			t.Errorf("unstarted %q, %v; want %q", got, err, "S1 S2 S3")
+		}
+	})
+
 	// builtIn gives c a built-in templates directory holding template
 	// release with text.
 	builtIn := func(t *testing.T, c Config, text string) Config {
@@ -78,6 +97,21 @@ func TestTemplate(t *testing.T) {
 		}
 		if data, _ := os.ReadFile(made.File); !strings.Contains(string(data), "*** TODO Bump the version\n") {
 			t.Errorf("plan:\n%s", data)
+		}
+	})
+
+	// A step title its planned event cannot hold, which the log refuses,
+	// is refused before the plan or its log is written.
+	t.Run("refused/a step title the log cannot hold", func(t *testing.T) {
+		t.Parallel()
+		cfg := withTemplate(t, strings.Replace(release, "Tag it", "Tag\x00it", 1))
+		_, err := cfg.New(testCtx(t), NewOptions{Title: "T", Slug: "x", Template: "release"}, day)
+		isRefusal(t, "a step title the log cannot hold", err)
+		if err == nil || !strings.Contains(err.Error(), "S2") {
+			t.Errorf("the refusal does not name step S2: %v", err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(cfg.Dir, "*")); len(left) > 0 {
+			t.Errorf("a refused plan left files: %v", left)
 		}
 	})
 
