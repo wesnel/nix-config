@@ -263,6 +263,47 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("asks about work done after the claim on an item the claiming plan lacks", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		added, err := x.AddEntry(EntryOptions{Section: "Steps", Title: "Owner's own"}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.applyClaims("", applied)
+		qs, err := x.Questions(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(qs) != 1 || !strings.Contains(qs[0].Question, z.Name) || !strings.Contains(qs[0].Context, added.ID) {
+			t.Errorf("questions %+v, want one naming %s and %s", qs, z.Name, added.ID)
+		}
+	})
+
+	t.Run("a claim that cannot be applied asks nothing", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := x.Log(Event{Kind: "done", Item: "S2"}, later); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.AddEntry(EntryOptions{Section: "Distribution", Title: "A part"}, later); err != nil {
+			t.Fatal(err)
+		}
+		lines := c.applyClaims("", applied)
+		if len(lines) != 1 || !strings.Contains(lines[0], "parts' P1 are open") {
+			t.Fatalf("applying the claim said %q, want the open part's refusal", lines)
+		}
+		qs, err := x.Questions(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range qs {
+			if strings.Contains(q.Question, z.Name) {
+				t.Errorf("asked %s %q, though the claim was not applied", q.ID, q.Question)
+			}
+		}
+	})
+
 	t.Run("a question already naming the claim is not asked again", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
@@ -280,7 +321,7 @@ func TestApplyClaims(t *testing.T) {
 
 	// Each plan numbers its new items past the highest it holds, so a step
 	// the owner adds to X after the claim and one the claiming host adds
-	// to Z get the same ID.
+	// to Z can get the same ID.
 	t.Run("a step added on each side under one ID stays open in the claimed plan", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)

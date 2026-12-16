@@ -227,6 +227,11 @@ func (cl claim) apply(now time.Time) (string, error) {
 		return fmt.Sprintf("%s claims %s, whose work was carried to %s, so the claim was not applied. Withdraw it on %s: `agent-plan withdraw %s`",
 			z.Name, x.Name, to, z.Host, z.file("")), nil
 	}
+	// leftOver's refusal comes before askLate's question, so a claim that
+	// cannot be applied asks nothing.
+	if _, err := x.leftOver(); err != nil {
+		return "", err
+	}
 	asked, err := cl.askLate(now)
 	if err != nil {
 		return "", err
@@ -242,9 +247,9 @@ func (cl claim) apply(now time.Time) (string, error) {
 }
 
 // askLate asks in x about the events x's log gained after the claim's
-// watermark on items z holds, unless a question of x already names z, and
-// returns the new question's ID, or "" for none. A watermark missing from
-// the log counts every event as later.
+// watermark, unless a question of x already names z, and returns the new
+// question's ID, or "" for none. A watermark missing from the log counts
+// every event as later.
 func (cl claim) askLate(now time.Time) (string, error) {
 	x, z := cl.x, cl.z
 	events, err := x.Events()
@@ -254,15 +259,9 @@ func (cl claim) askLate(now time.Time) (string, error) {
 	if at := slices.IndexFunc(events, func(e Event) bool { return e.ID == cl.watermark }); at >= 0 {
 		events = events[at+1:]
 	}
-	held, err := z.items()
-	if err != nil {
-		return "", err
-	}
 	var late []string
 	for _, e := range events {
-		if _, ok := held[e.Item]; ok {
-			late = append(late, e.Item+" "+e.Kind)
-		}
+		late = append(late, e.Item+" "+e.Kind)
 	}
 	if len(late) == 0 {
 		return "", nil
