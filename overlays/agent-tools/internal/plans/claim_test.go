@@ -337,6 +337,34 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("a later carry of the settled plan writes nothing of the claiming plan's", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := x.Log(Event{Kind: "done", Item: "S2"}, later); err != nil {
+			t.Fatal(err)
+		}
+		c.applyClaims("", applied)
+		zBefore := planFiles(t, z)
+		_, err := c.Carry(testCtx(t), x.file(""), CarryOptions{}, applied)
+		if want := "agent-plan pickup " + z.file(""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("carry gave %v, want a refusal saying %q", err, want)
+		}
+		if after := planFiles(t, z); after != zBefore {
+			t.Errorf("the carry changed the claiming plan:\n%s\nwas\n%s", after, zBefore)
+		}
+	})
+
+	// A /clear hands the next session the plan lastCarriedTo names, and
+	// adds the session to it.
+	t.Run("a session after /clear stays with this host's plan", func(t *testing.T) {
+		t.Parallel()
+		c, x, _ := claimedPlan(t)
+		c.applyClaims("", applied)
+		if got := c.lastCarriedTo(x); got.Name != x.Name {
+			t.Errorf("the plan the work was last carried to is %s, want %s", got.Name, x.Name)
+		}
+	})
+
 	t.Run("only the plan named", func(t *testing.T) {
 		t.Parallel()
 		c, x, _ := claimedPlan(t)

@@ -212,7 +212,12 @@ func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now t
 		return Plan{}, err
 	}
 	if to := props[propCarriedTo]; to != "" {
-		return c.Open(to)
+		target, err := c.Open(to)
+		if err == nil && !target.Own {
+			return Plan{}, refusal.New("%s's work was carried to %s, a plan of %s, which this host does not write. Settle what is still open here, or pick that plan up to go on with its work: `agent-plan pickup %s`",
+				old.Name, target.Name, target.Host, target.file(""))
+		}
+		return target, err
 	}
 	own, err := c.ownPlans()
 	if err != nil {
@@ -327,7 +332,8 @@ func (p Plan) carryLines() []string {
 
 // lastCarriedTo is the plan p's work was last carried to, following each
 // CARRIED_TO on, or p where it was carried nowhere; a plan named that
-// cannot be opened, or one already passed, ends the chain.
+// cannot be opened, one already passed, or another host's, which this
+// host does not write, ends the chain.
 func (c Config) lastCarriedTo(p Plan) Plan {
 	seen := map[string]bool{p.Name: true}
 	for {
@@ -336,7 +342,7 @@ func (c Config) lastCarriedTo(p Plan) Plan {
 			return p
 		}
 		next, err := c.Open(props[propCarriedTo])
-		if err != nil {
+		if err != nil || !next.Own {
 			return p
 		}
 		seen[next.Name], p = true, next
