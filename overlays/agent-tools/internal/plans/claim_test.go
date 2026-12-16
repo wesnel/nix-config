@@ -868,9 +868,10 @@ func TestWithdraw(t *testing.T) {
 // pickup run, over the plans the Goal's budget names: 350 of this host
 // and 350 of another, 50 of whose claims the owner already applied and 1
 // of which is pending. The plans are made once, for every sub-benchmark,
-// and only read by them. The claims are made by real pickups; the plans
-// no one claims are copies of one plan per host, since making each would
-// cost several synced writes and the scan reads only their headings.
+// and only read by them but sync, which runs last since it applies the
+// pending claim. The claims are made by real pickups; the plans no one
+// claims are copies of one plan per host, padded to at least 6 KB, about
+// the median plan's size, since the scan parses each whole file.
 func BenchmarkClaims(b *testing.B) {
 	c := testConfig(b)
 	ctx := testCtx(b)
@@ -893,6 +894,18 @@ func BenchmarkClaims(b *testing.B) {
 	claim(50)
 	for _, host := range []Config{c, away} {
 		src := newPlanIn(ctx, b, host, "filler")
+		for {
+			info, err := os.Stat(src.file(""))
+			if err != nil {
+				b.Fatal(err)
+			}
+			if info.Size() >= 6<<10 {
+				break
+			}
+			if _, err := src.AddEntry(EntryOptions{Section: "Steps", Title: "Add the run loop and its flag", Text: "Done when the loop runs each item once, its flag turns it off, and the tests show both."}, day); err != nil {
+				b.Fatal(err)
+			}
+		}
 		for i := range 298 {
 			name := fmt.Sprintf("%s-filler%d.%s", day.Format("20060102150405"), i, host.Host)
 			for _, suffix := range []string{".org", ".log.org", ".log.org.lock"} {
@@ -924,6 +937,17 @@ func BenchmarkClaims(b *testing.B) {
 		for b.Loop() {
 			if states, problems := x.Claims(); len(states) != 1 || len(problems) != 0 {
 				b.Fatalf("claims %v, problems %q", states, problems)
+			}
+		}
+	})
+	// Sync's pass: the scan, then settling each of the 51 claims, the 50
+	// already applied ones again, as every Sync does.
+	b.Run("sync", func(b *testing.B) {
+		for b.Loop() {
+			for _, line := range c.applyClaims("", later.AddDate(0, 0, 2)) {
+				if strings.HasPrefix(line, "Could not") {
+					b.Fatal(line)
+				}
 			}
 		}
 	})
