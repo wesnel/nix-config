@@ -706,7 +706,7 @@ func TestWithdraw(t *testing.T) {
 		if !strings.Contains(out, x.Name) {
 			t.Errorf("output %q does not name %s", out, x.Name)
 		}
-		if got := lastKind(t, z); got != withdrawnKind {
+		if got := lastKind(t, z); got != "withdrawn" {
 			t.Errorf("last event %s", got)
 		}
 		if props, _ := planHeading(z.file("")); props[propCarriedFrom] != x.Name {
@@ -745,7 +745,7 @@ func TestWithdraw(t *testing.T) {
 		if _, err := away(c).Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:fresh"}, applied); err != nil {
 			t.Fatal(err)
 		}
-		if got := lastKind(t, z); got != claimedKind {
+		if got := lastKind(t, z); got != "claimed" {
 			t.Errorf("last event %s after the second pickup", got)
 		}
 		c.applyClaims("", applied.Add(time.Hour))
