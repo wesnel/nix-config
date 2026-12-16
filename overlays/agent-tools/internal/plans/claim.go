@@ -130,16 +130,13 @@ type claim struct {
 // named only alone unless it is "", and a line for each plan that could
 // not be read for them.
 func (c Config) claims(only string) ([]claim, []string) {
-	all, _, err := c.Plans()
+	others, _, err := c.plans(func(host string) bool { return host != c.Host })
 	if err != nil {
 		return nil, []string{fmt.Sprintf("Could not look for other hosts' claims on this host's plans: %v", err)}
 	}
 	var out []claim
 	var problems []string
-	for _, z := range all {
-		if z.Host == c.Host {
-			continue
-		}
+	for _, z := range others {
 		cl, ok, err := c.claimOf(z, only)
 		switch {
 		case err != nil:

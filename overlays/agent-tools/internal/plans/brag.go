@@ -89,7 +89,7 @@ func (c Config) PendingBrags() ([]BragItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	ps, failed, err := c.plans("")
+	ps, failed, err := c.Plans()
 	if err != nil {
 		return nil, err
 	}
