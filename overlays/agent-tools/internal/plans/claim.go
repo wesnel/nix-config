@@ -437,9 +437,14 @@ func branchesOnOrigin(ctx context.Context, z Plan, host, worktree string) []stri
 		return []string{fmt.Sprintf("Could not check that origin has %s: run pickup in a worktree of %s to check.",
 			strings.Join(branches, " "), strings.Join(repos, " "))}
 	}
+	refs, err := git.In(ctx).Run("-C", worktree, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+	if err != nil {
+		return []string{fmt.Sprintf("Could not read origin's branches in %s: %v", worktree, err)}
+	}
+	onOrigin := strings.Fields(refs)
 	var lines []string
 	for _, b := range branches {
-		if _, err := git.In(ctx).Run("-C", worktree, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+b); err != nil {
+		if !slices.Contains(onOrigin, "refs/remotes/origin/"+b) {
 			lines = append(lines, fmt.Sprintf("%s is not on origin as last fetched, so its commits may be only on %s: push it there, or start it again here.", b, host))
 		}
 	}

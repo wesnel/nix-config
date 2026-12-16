@@ -133,7 +133,7 @@ func TestPickupForeign(t *testing.T) {
 		top := repoDir(t)
 		answerIn(ctx, t, top,
 			gittest.Reply{Args: []string{"remote", "get-url", "origin"}, Stdout: "https://github.com/o/r.git\n"},
-			gittest.Reply{Args: []string{"rev-parse", "-q", "--verify", "refs/remotes/origin/loop"}, Code: 1},
+			gittest.Reply{Args: []string{"for-each-ref", "--format=%(refname)", "refs/remotes/origin/"}, Stdout: "refs/remotes/origin/main\n"},
 			gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"},
 				Stdout: top + "/.git\n" + top + "/.git\n"})
 		out, err := c.Pickup(ctx, x.file(""), PickupOptions{Session: "claude:fresh", Worktree: top}, later)
@@ -146,6 +146,30 @@ func TestPickupForeign(t *testing.T) {
 		mine, _ := c.ownPlans()
 		if props, _ := planHeading(mine[0].file("")); props["WORKTREES"] != top {
 			t.Errorf("WORKTREES %q, want the worktree pickup ran in", props["WORKTREES"])
+		}
+	})
+
+	t.Run("reads origin's branches once for all of the plan's", func(t *testing.T) {
+		t.Parallel()
+		c, x := awayPlan(t)
+		if err := x.SetProperty("", "BRANCHES", []string{"main..loop", "loop..flag"}, later); err != nil {
+			t.Fatal(err)
+		}
+		ctx := testCtx(t)
+		top := repoDir(t)
+		// The fake answers only one read of all origin's refs, so a check
+		// per branch would fail and name both.
+		answerIn(ctx, t, top,
+			gittest.Reply{Args: []string{"remote", "get-url", "origin"}, Stdout: "https://github.com/o/r.git\n"},
+			gittest.Reply{Args: []string{"for-each-ref", "--format=%(refname)", "refs/remotes/origin/"}, Stdout: "refs/remotes/origin/main\nrefs/remotes/origin/loop\n"},
+			gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"},
+				Stdout: top + "/.git\n" + top + "/.git\n"})
+		out, err := c.Pickup(ctx, x.file(""), PickupOptions{Session: "claude:fresh", Worktree: top}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "flag is not on origin") || strings.Contains(out, "loop is not on origin") {
+			t.Errorf("want a warning of flag alone:\n%s", out)
 		}
 	})
 
