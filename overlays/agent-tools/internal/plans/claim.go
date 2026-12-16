@@ -27,7 +27,7 @@ type PickupOptions struct{ Session, Worktree string }
 // picked up as Plan.Pickup says, which refuses it once settled and names
 // the claiming plan. Another host's plan X is claimed: its
 // open work is taken into a plan Z of this host, as a carry's taking half
-// does, a claimed event is logged on Z, and Z is picked up; nothing of X's
+// does, Z is picked up, and a claimed event is logged on Z; nothing of X's
 // is written, since only X's host writes X. A second pickup of X finds
 // the same Z.
 func (c Config) Pickup(ctx context.Context, plan string, o PickupOptions, now time.Time) (string, error) {
@@ -46,12 +46,15 @@ func (c Config) Pickup(ctx context.Context, plan string, o PickupOptions, now ti
 	if o.Session == "" {
 		return "", refusal.New("pickup adds the session it runs in to the plan it takes %s's work into, and none is named. Run it in a Claude Code or Codex session, or pass `--session HARNESS:ID`", x.Name)
 	}
-	z, err := c.claim(ctx, x, o, now)
+	z, watermark, err := c.takeForClaim(ctx, x, o, now)
 	if err != nil {
 		return "", err
 	}
 	out, err := z.Pickup(o.Session, now)
 	if err != nil {
+		return "", err
+	}
+	if err := z.recordClaim(x, watermark, now); err != nil {
 		return "", err
 	}
 	var b strings.Builder
@@ -63,48 +66,53 @@ func (c Config) Pickup(ctx context.Context, plan string, o PickupOptions, now ti
 	return b.String() + out, nil
 }
 
-// claim takes x's open work into the plan of this host carried from x,
-// making it the first time, and logs the claim on it unless it stands.
-// The watermark is read before the work, so an event x gains meanwhile
-// comes after it, where its owner sees it.
-func (c Config) claim(ctx context.Context, x Plan, o PickupOptions, now time.Time) (Plan, error) {
+// takeForClaim takes x's open work into the plan z of this host carried
+// from x, making it the first time, and returns z and the watermark for
+// its claim: the last event of x's log, read before the work, so an event
+// x gains meanwhile comes after it, where its owner sees it.
+func (c Config) takeForClaim(ctx context.Context, x Plan, o PickupOptions, now time.Time) (z Plan, watermark string, err error) {
 	props, err := planHeading(x.file(""))
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, "", err
 	}
 	if to := props[propCarriedTo]; to != "" {
-		return Plan{}, refusal.New("%s's work was carried to %s. Pick that one up: `agent-plan pickup %s`", x.Name, to, x.carriedToFile(to))
+		return Plan{}, "", refusal.New("%s's work was carried to %s. Pick that one up: `agent-plan pickup %s`", x.Name, to, x.carriedToFile(to))
 	}
 	events, err := x.Events()
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, "", err
 	}
-	watermark := ""
 	if len(events) > 0 {
 		watermark = events[len(events)-1].ID
 	}
 	left, err := x.leftOver()
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, "", err
 	}
 	var worktrees []string
 	if o.Worktree != "" {
 		worktrees = []string{o.Worktree}
 	}
-	z, _, err := c.takeWork(ctx, x, left, CarryOptions{worktrees: worktrees}, now)
+	z, _, err = c.takeWork(ctx, x, left, CarryOptions{worktrees: worktrees}, now)
 	if err != nil {
-		return Plan{}, err
+		return Plan{}, "", err
 	}
-	zEvents, err := z.Events()
+	return z, watermark, nil
+}
+
+// recordClaim logs the plan's claim on x, with watermark, unless a claim
+// stands. It is a pickup's last write: a plan without one is half-made,
+// which applyClaims leaves alone and the next pickup of x finishes.
+func (z Plan) recordClaim(x Plan, watermark string, now time.Time) error {
+	events, err := z.Events()
 	if err != nil {
-		return Plan{}, err
+		return err
 	}
-	if !claimStands(zEvents) {
-		if _, err := z.record(Event{Kind: claimedKind, Item: z.Name, Summary: "claims " + x.Name, Watermark: watermark}, now); err != nil {
-			return Plan{}, err
-		}
+	if claimStands(events) {
+		return nil
 	}
-	return z, nil
+	_, err = z.record(Event{Kind: claimedKind, Item: z.Name, Summary: "claims " + x.Name, Watermark: watermark}, now)
+	return err
 }
 
 // claimStands is whether the last claimed or withdrawn event of a plan's

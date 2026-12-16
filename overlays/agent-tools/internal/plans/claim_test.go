@@ -68,7 +68,7 @@ func TestPickupForeign(t *testing.T) {
 		}
 		var claims []Event
 		for _, e := range events {
-			if e.Kind == claimedKind {
+			if e.Kind == "claimed" {
 				claims = append(claims, e)
 			}
 		}
@@ -97,8 +97,32 @@ func TestPickupForeign(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
+		if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == "claimed" }) {
 			t.Errorf("no claim on %s", z.Name)
+		}
+	})
+
+	t.Run("a pickup that fails to take the session claims nothing", func(t *testing.T) {
+		t.Parallel()
+		c, x := awayPlan(t)
+		if _, err := c.Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:two words"}, later); err == nil {
+			t.Fatal("pickup took a session of two words")
+		}
+		mine, err := c.ownPlans()
+		if err != nil || len(mine) != 1 {
+			t.Fatalf("pickup left %d plans of this host: %v", len(mine), err)
+		}
+		if got := itemKeywords(t, mine[0]); got != "S2 TODO, S3 TODO, Q1 ASK, F1 TODO" {
+			t.Errorf("the new plan holds %s", got)
+		}
+		events, err := mine[0].Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			if e.Kind == "claimed" {
+				t.Errorf("a plan no session took claims %s: %+v", x.Name, e)
+			}
 		}
 	})
 
