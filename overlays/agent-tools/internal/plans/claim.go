@@ -37,8 +37,9 @@ func (c Config) Pickup(ctx context.Context, plan string, o PickupOptions, now ti
 		return "", err
 	}
 	if x.Own {
-		applied := c.applyClaims(x.Name, now)
-		out, err := x.Pickup(o.Session, now)
+		foreign, applied := c.claims(x.Name)
+		applied = append(applied, settleClaims(foreign, now)...)
+		out, err := x.pickup(o.Session, now, &claimScan{claims: foreign})
 		if len(applied) > 0 {
 			out = strings.Join(applied, "\n") + "\n" + out
 		}
@@ -201,6 +202,13 @@ func (c Config) claimOf(z Plan, only string) (claim, bool, error) {
 // one is a line of its own, so one plan cannot keep the others unsettled.
 func (c Config) applyClaims(only string, now time.Time) []string {
 	claims, lines := c.claims(only)
+	return append(lines, settleClaims(claims, now)...)
+}
+
+// settleClaims settles each claim's plan to the plan claiming it, as
+// applyClaims says, and says what it did.
+func settleClaims(claims []claim, now time.Time) []string {
+	var lines []string
 	for _, cl := range claims {
 		line, err := cl.apply(now)
 		if err != nil {
@@ -353,6 +361,21 @@ type ClaimState struct {
 // never a missing claim. It reads every other host's plan's heading, so
 // status and brief call it, and Status, which every log calls, does not.
 func (p Plan) Claims() ([]ClaimState, []string) {
+	return p.claimsFrom(nil)
+}
+
+// claimScan is a scan of the other hosts' plans for claims on one plan,
+// handed on by a caller that already made it, such as the owner's pickup,
+// so each of those plans is read once; the caller has already reported
+// the problems it found.
+type claimScan struct {
+	claims   []claim
+	problems []string
+}
+
+// claimsFrom are p's Claims, taking the other hosts' claims on p from
+// scan, or scanning for them when scan is nil.
+func (p Plan) claimsFrom(scan *claimScan) ([]ClaimState, []string) {
 	props, err := planHeading(p.file(""))
 	if err != nil {
 		return nil, []string{fmt.Sprintf("Could not read %s for its claims: %v", p.Name, err)}
@@ -373,13 +396,16 @@ func (p Plan) Claims() ([]ClaimState, []string) {
 				Withdrawn: !claimStands(events)})
 		}
 	}
-	claims, problems := Config{Dir: p.Dir, Host: p.Host}.claims(p.Name)
-	for _, cl := range claims {
+	if scan == nil {
+		claims, problems := Config{Dir: p.Dir, Host: p.Host}.claims(p.Name)
+		scan = &claimScan{claims: claims, problems: problems}
+	}
+	for _, cl := range scan.claims {
 		if props[propCarriedTo] != cl.z.Name {
 			out = append(out, ClaimState{Plan: cl.z.Name, Host: cl.z.Host, Claims: p.Name})
 		}
 	}
-	return out, problems
+	return out, scan.problems
 }
 
 // WithClaims is s, the status of p, with p's Claims and the plans that

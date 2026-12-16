@@ -520,6 +520,25 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	// Each scan of the other hosts' plans names one it could not open, so
+	// the count of those lines is the count of scans.
+	t.Run("the owner's pickup reads the other hosts' plans once", func(t *testing.T) {
+		t.Parallel()
+		c, _, _ := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		stray := "20261017130500-stray.away"
+		if err := os.WriteFile(filepath.Join(c.Dir, stray+".org"), []byte("* Plan\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := c.Pickup(testCtx(t), other.file(""), PickupOptions{Session: "claude:own"}, applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(out, stray); n != 1 {
+			t.Errorf("pickup named %s %d times, want once:\n%s", stray, n, out)
+		}
+	})
+
 	// sync answers git in c's repository as a checkout at origin's tip,
 	// HEAD holding it unless behind, and fails at the commit after the
 	// claims, which is as far as this test follows it.

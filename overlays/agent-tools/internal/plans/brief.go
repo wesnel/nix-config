@@ -11,6 +11,12 @@ import (
 // questions the operator can answer now, the steps done but not verified,
 // how many follow-ups are open, and any structure drift.
 func (p Plan) Brief(now time.Time) (string, error) {
+	return p.brief(now, nil)
+}
+
+// brief is Brief, taking the other hosts' claims on p from scan, as
+// claimsFrom says.
+func (p Plan) brief(now time.Time, scan *claimScan) (string, error) {
 	s, err := p.StatusAt(now)
 	if err != nil {
 		return "", err
@@ -32,7 +38,7 @@ func (p Plan) Brief(now time.Time) (string, error) {
 	for _, line := range p.carryLines() {
 		b.WriteString(line + "\n")
 	}
-	states, problems := p.Claims()
+	states, problems := p.claimsFrom(scan)
 	for _, line := range claimLines(p.Name, states, problems) {
 		b.WriteString(line + "\n")
 	}
