@@ -18,8 +18,12 @@ import (
 var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // redirectionWord is a redirection's operator, with the descriptor before
-// it and a duplicated one after it (2>&1, <&-), and any target attached.
-var redirectionWord = regexp.MustCompile(`^(?:[0-9]+|&)?(?:<<<|<<|<>|<|>>|>\||>)(?:&(?:[0-9]+|-))?`)
+// it and a duplicated one after it (2>&1, <&-) or an & that sends both
+// outputs to the file after it (>& FILE), and any target attached.
+var redirectionWord = regexp.MustCompile(`^(?:[0-9]+|&)?(?:<<<|<<|<>|<|>>|>\||>)(?:&(?:[0-9]+|-)?)?`)
+
+// descriptor is what >& duplicates, given as a word of its own (>& 2).
+var descriptor = regexp.MustCompile(`^(?:[0-9]+|-)$`)
 
 // redirection reads words[i] as a redirection: op is its operator as
 // redirectionWord has it, target the file it names, attached or the next
@@ -34,8 +38,10 @@ func redirection(words []string, i int) (op, target string, n int) {
 		return "", "", 0
 	case len(words[i]) > len(op):
 		return op, words[i][len(op):], 1
-	case strings.Contains(op, "&") && !strings.HasPrefix(op, "&"):
+	case strings.Contains(op, "&") && !strings.HasPrefix(op, "&") && !strings.HasSuffix(op, "&"):
 		return op, "", 1
+	case strings.HasSuffix(op, "&") && i+1 < len(words) && descriptor.MatchString(words[i+1]):
+		return op, "", 2
 	case i+1 < len(words) && !redirectionWord.MatchString(words[i+1]):
 		return op, words[i+1], 2
 	}
