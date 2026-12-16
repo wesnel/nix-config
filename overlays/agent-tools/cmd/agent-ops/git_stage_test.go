@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
 )
 
@@ -79,7 +80,7 @@ func TestGitStageProbe(t *testing.T) {
 // Codex is given it. That Codex enforces it has no test here.
 func TestGitStageSandbox(t *testing.T) {
 	layout := gitstage.Layout{Worktree: "/w/task", GitDir: "/r/.git/worktrees/task", CommonDir: "/r/.git"}
-	args, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops")
+	args, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,17 +112,17 @@ func TestGitStageSandbox(t *testing.T) {
 	}
 	// A TOML table holds each key once, or Codex cannot load the profile.
 	t.Setenv("TMPDIR", "/tmp")
-	if args, err = gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops"); err != nil {
+	if args, err = gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/")); err != nil {
 		t.Fatal(err)
 	}
 	if line = strings.Join(args, " "); strings.Count(line, `"/tmp"=`) != 1 {
 		t.Errorf("profile names /tmp more than once:\n%s", line)
 	}
-	if _, err := gitStageSandbox(layout, "/p/private", "/tmp", "/bin/agent-ops"); err == nil {
+	if _, err := gitStageSandbox(layout, "/p/private", "/tmp", "/bin/agent-ops", env.New("/")); err == nil {
 		t.Error("a path both read and denied reached Codex's configuration")
 	}
 	layout.Worktree = "/w/task\n"
-	if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops"); err == nil {
+	if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/")); err == nil {
 		t.Error("a path with a control character reached Codex's configuration")
 	}
 }

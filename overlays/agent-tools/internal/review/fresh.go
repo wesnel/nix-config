@@ -545,6 +545,46 @@ func (e Unconfined) Error() string { return string(e) }
 // profile names the Codex permissions profile confinement defines.
 const profile = "delegate"
 
+// FilesystemTable is the filesystem table of a Codex permissions profile,
+// as a -c option's value: ":minimal" read, the workspace roots given the
+// access NewFilesystemTable names, and each path Add names. TOML holds each
+// key of a table once; given one twice, Codex reads the whole -c value as a
+// string, and refuses to start.
+type FilesystemTable struct {
+	text  strings.Builder
+	named map[string]string
+}
+
+// NewFilesystemTable is a table whose workspace roots have access workspace.
+func NewFilesystemTable(workspace string) *FilesystemTable {
+	t := &FilesystemTable{named: map[string]string{}}
+	fmt.Fprintf(&t.text, `{":minimal"="read", ":workspace_roots"={"."="%s"}`, workspace)
+	return t
+}
+
+// Add gives path access. Naming a path again with the same access changes
+// nothing; with another, or with a control character TOMLString refuses,
+// it is an error.
+func (t *FilesystemTable) Add(path, access string) error {
+	switch t.named[path] {
+	case "":
+	case access:
+		return nil
+	default:
+		return fmt.Errorf("Codex's sandbox would name %s both %s and %s", path, t.named[path], access)
+	}
+	quoted, err := TOMLString(path)
+	if err != nil {
+		return err
+	}
+	t.named[path] = access
+	fmt.Fprintf(&t.text, `, %s="%s"`, quoted, access)
+	return nil
+}
+
+// String is the table, closed.
+func (t *FilesystemTable) String() string { return t.text.String() + "}" }
+
 // confinement is the Codex configuration a review runs with: commands may
 // read the worktree (Codex's workspace root), what macOS or Linux needs to
 // run them (":minimal"), the Nix store, the codex executable and the parts

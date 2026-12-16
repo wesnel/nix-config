@@ -85,6 +85,15 @@ func (e Env) Get(name string) string {
 	return v
 }
 
+// TempDir is the directory os.TempDir names on Unix, from e's TMPDIR: /tmp
+// where it is unset or empty.
+func (e Env) TempDir() string {
+	if dir := e.Get("TMPDIR"); dir != "" {
+		return dir
+	}
+	return "/tmp"
+}
+
 // Set is e with each "NAME=value" of vars replacing any variable of that name.
 func (e Env) Set(vars ...string) Env {
 	names := make([]string, len(vars))

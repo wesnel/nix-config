@@ -44,14 +44,6 @@ type Mux struct {
 	env      env.Env
 }
 
-// tempDir is the directory os.TempDir names, from e's TMPDIR.
-func tempDir(e env.Env) string {
-	if dir := e.Get("TMPDIR"); dir != "" {
-		return dir
-	}
-	return "/tmp"
-}
-
 // Check refuses when a socket under TMPDIR would be too long for a Unix
 // socket path, which ssh cannot bind. fix ends the refusal, saying how to
 // carry on once TMPDIR is shorter. It reads the environment, and the
@@ -60,7 +52,7 @@ func Check(ctx context.Context, fix string) error {
 	if !takesOptions(ctx, command(ctx)) {
 		return nil
 	}
-	base := filepath.Clean(tempDir(env.From(ctx)))
+	base := filepath.Clean(env.From(ctx).TempDir())
 	if n, limit := longest(base), len(syscall.RawSockaddrUnix{}.Path)-1; n > limit {
 		return refusal.New("SSH's shared connections would need socket paths of up to %d bytes under %s (TMPDIR), "+
 			"more than the %d a Unix socket takes; set a shorter TMPDIR, as `env TMPDIR=/tmp` before the command does, "+
@@ -81,7 +73,7 @@ func Open(ctx context.Context, fix string) (*Mux, error) {
 		return nil, err
 	}
 	e := env.From(ctx)
-	dir, err := os.MkdirTemp(tempDir(e), pattern)
+	dir, err := os.MkdirTemp(e.TempDir(), pattern)
 	if err != nil {
 		return nil, err
 	}
