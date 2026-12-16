@@ -600,6 +600,23 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("pickup of a claimed plan says it settled it before refusing", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		x, err := c.New(ctx, plans.NewOptions{Title: "Mine", Slug: "mine"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := plans.Config{Dir: c.Dir, Host: "other"}
+		if _, err := other.Pickup(ctx, x.Plan, plans.PickupOptions{Session: "claude:away"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh")
+		if code == 0 || !strings.Contains(out, "Settled "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
+			t.Errorf("pickup: %d %q %s", code, out, errs)
+		}
+	})
+
 	t.Run("status names a claim on both sides", func(t *testing.T) {
 		t.Parallel()
 		ctx, c := setup(t)

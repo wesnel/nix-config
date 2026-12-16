@@ -25,7 +25,8 @@ type PickupOptions struct{ Session, Worktree string }
 // Pickup picks the plan plan names up in o's session. A plan of this host
 // is first settled to another host's claim on it, as applyClaims says, then
 // picked up as Plan.Pickup says, which refuses it once settled and names
-// the claiming plan. Another host's plan X is claimed: its
+// the claiming plan; the lines saying what was settled come back with that
+// refusal, so print them before it. Another host's plan X is claimed: its
 // open work is taken into a plan Z of this host, as a carry's taking half
 // does, Z is picked up, and a claimed event is logged on Z; nothing of X's
 // is written, since only X's host writes X. A second pickup of X finds

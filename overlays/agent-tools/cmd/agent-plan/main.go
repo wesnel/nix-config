@@ -1328,10 +1328,10 @@ func runPickup(ctx context.Context, session string, c plans.Config, positional [
 	}
 	c.Pull(ctx)
 	out, err := c.Pickup(ctx, positional[0], plans.PickupOptions{Session: session, Worktree: top}, time.Now())
+	io.WriteString(stdout, out)
 	if err != nil {
 		return report(nil, err)
 	}
-	io.WriteString(stdout, out)
 	return 0
 }
 
