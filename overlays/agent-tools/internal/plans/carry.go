@@ -141,9 +141,16 @@ func (c Config) takeWork(ctx context.Context, old Plan, left leftOver, o CarryOp
 // log says take carried from it, as settleCarried does; an item the plan
 // gained after the taking half read it stays open, even where target has
 // since made an item of its own under the same ID. It writes only the
-// plan, so its owner can run it from the target alone.
+// plan, so its owner can run it from the target alone. A plan already
+// settled to target, every carried item's keyword written, is left
+// without taking its lock, so a Sync applying each standing claim again
+// reads each plan once and writes nothing.
 func (p Plan) settleTo(target Plan, now time.Time) error {
-	open, err := p.leftOver()
+	list, own, err := p.itemsAndEvents()
+	if err != nil {
+		return err
+	}
+	open, err := p.leftOverIn(list, own)
 	if err != nil {
 		return err
 	}
@@ -161,6 +168,12 @@ func (p Plan) settleTo(target Plan, now time.Time) error {
 		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !held[id] })
 	}
 	left := leftOver{steps: in(open.steps), followups: in(open.followups), questions: in(open.questions)}
+	projected := !slices.ContainsFunc(list, func(it item) bool {
+		return stepState(own, it.ID) == kwCarried && it.Keyword != kwCarried
+	})
+	if len(left.ids()) == 0 && projected && p.CarriedTo() == target.Name {
+		return nil
+	}
 	if err := p.markCarried(target, now); err != nil {
 		return err
 	}
@@ -173,14 +186,27 @@ func (p Plan) settleTo(target Plan, now time.Time) error {
 // plan's brief names it. A part, or a part's item, still open it refuses
 // to leave in a plan that takes no new work.
 func (p Plan) leftOver() (leftOver, error) {
-	list, err := p.itemList()
+	list, events, err := p.itemsAndEvents()
 	if err != nil {
 		return leftOver{}, err
+	}
+	return p.leftOverIn(list, events)
+}
+
+func (p Plan) itemsAndEvents() ([]item, []Event, error) {
+	list, err := p.itemList()
+	if err != nil {
+		return nil, nil, err
 	}
 	events, err := p.Events()
 	if err != nil {
-		return leftOver{}, err
+		return nil, nil, err
 	}
+	return list, events, nil
+}
+
+// leftOverIn is leftOver from the plan's items and events, read once.
+func (p Plan) leftOverIn(list []item, events []Event) (leftOver, error) {
 	var l leftOver
 	var parts []string
 	for _, it := range list {

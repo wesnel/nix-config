@@ -409,6 +409,33 @@ func TestCarry(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			"once every carried event is logged, before their keywords": func(t *testing.T, c Config, p Plan) {
+				left, err := p.leftOver()
+				if err != nil {
+					t.Fatal(err)
+				}
+				n, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.markCarried(n, later); err != nil {
+					t.Fatal(err)
+				}
+				if err := n.take(p, left, later); err != nil {
+					t.Fatal(err)
+				}
+				err = p.withLock(func(l *lockedPlan) error {
+					return l.logCarried(n, slices.Concat(left.steps, left.followups), later)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, q := range left.questions {
+					if _, err := p.Decide(q, DecideOptions{Drop: true, Answer: "carried to " + n.Name}, later); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
 		}
 		for name, stop := range stages {
 			t.Run(name, func(t *testing.T) {
