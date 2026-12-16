@@ -382,7 +382,8 @@ operator when the context is large or its cache cold.
 
 Only this host's plans, the files named for it, are yours to change; another
 host's beside them are read-only here, and `agent-plan` refuses to write
-them.
+them. To go on with one here, pick it up, as "Carrying and picking up"
+says.
 
 ## Carrying and picking up
 
@@ -425,6 +426,17 @@ made before the carry and the steps left to verify in the plan carried
 from. Load those skills, read the plan, and go on
 from its ready steps. A plan halted after planning is picked up as it
 stands, without a carry.
+
+Another host's plan X is picked up the same way, and claimed: pickup
+takes X's open work into a plan Z of this host carried from X, logs a
+`claimed` event on Z, and picks Z up, writing nothing of X's. It names
+X's branches origin lacks, which stay on X's host, or says it could not
+check. X's host settles X
+to Z at its next sync or pickup, as a carry would; work logged in X
+since the claim first becomes a question in X. Until then, `status` and
+`brief` on either host show the claim. `agent-plan withdraw Z` takes the
+claim back while X is unsettled; once X is settled to Z, picking Z up on
+X's host moves the work back.
 
 ## Questions for the operator
 
