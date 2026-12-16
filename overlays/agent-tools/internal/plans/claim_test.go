@@ -280,6 +280,22 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("names another host's plan it could not open", func(t *testing.T) {
+		t.Parallel()
+		c, x, _ := claimedPlan(t)
+		stray := "20261017130500-stray.away"
+		if err := os.WriteFile(filepath.Join(c.Dir, stray+".org"), []byte("* Plan\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		lines := c.applyClaims("", applied)
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, stray) }) {
+			t.Errorf("applying the claims said %q, want a line naming %s", lines, stray)
+		}
+		if got := itemKeywords(t, x); !strings.Contains(got, "S2 CARRIED") {
+			t.Errorf("the claimed plan holds %s, want it settled all the same", got)
+		}
+	})
+
 	t.Run("a claim that cannot be applied asks nothing", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
