@@ -174,8 +174,9 @@ type NewOptions struct {
 	// it; where it is "", the plan takes the workstream of the plan it
 	// continues, if any. A part is in its plan's and takes none.
 	Workstream string
-	// carriedFrom is the name of the plan Carry makes this one to take
-	// the work of, written as its CARRIED_FROM; where it is set, the plan
+	// carriedFrom is the name of the plan Carry, or a pickup claiming
+	// another host's plan, makes this one to take the work of, written as
+	// its CARRIED_FROM; it may name another host's plan. Where it is set, the plan
 	// is in carriedWorkstream, that plan's workstream as it stands, or in
 	// none, and Workstream is not read.
 	carriedFrom       string
