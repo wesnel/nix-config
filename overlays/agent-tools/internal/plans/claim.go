@@ -364,8 +364,12 @@ func (p Plan) Claims() ([]ClaimState, []string) {
 			return nil, []string{fmt.Sprintf("Could not read %s's log for its claim: %v", p.Name, err)}
 		}
 		if slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
+			fromProps, err := planHeading(Plan{Dir: p.Dir, Name: from}.file(""))
+			if err != nil {
+				return nil, []string{fmt.Sprintf("Could not read %s to see whether it was settled to %s: %v", from, p.Name, err)}
+			}
 			out = append(out, ClaimState{Plan: p.Name, Host: p.Host, Claims: from,
-				Synced:    Plan{Dir: p.Dir, Name: from}.CarriedTo() == p.Name,
+				Synced:    fromProps[propCarriedTo] == p.Name,
 				Withdrawn: !claimStands(events)})
 		}
 	}

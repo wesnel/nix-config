@@ -641,6 +641,19 @@ func TestClaims(t *testing.T) {
 			t.Errorf("brief does not say what it could not read:\n%s", got)
 		}
 	})
+
+	t.Run("a claimed plan that cannot be read is a problem, not an unsettled claim", func(t *testing.T) {
+		t.Parallel()
+		_, x, z := claimedPlan(t)
+		if err := os.Chmod(x.file(""), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(x.file(""), 0o644) })
+		states, problems := z.Claims()
+		if len(states) != 0 || !slices.ContainsFunc(problems, func(l string) bool { return strings.Contains(l, x.Name) }) {
+			t.Errorf("claims %+v, problems %q, want no claim and a problem naming %s", states, problems, x.Name)
+		}
+	})
 }
 
 // A claim is withdrawn on the host that made it, keeping the claiming
