@@ -227,7 +227,13 @@ have (see status) is refused and writes nothing.
                      or --session) to its SESSIONS once, set it working,
                      and print the skills it works under, its open
                      follow-ups and its brief. Refused for a plan whose
-                     work was carried on, naming the plan that holds it
+                     work was carried on, naming the plan that holds it.
+                     It pulls the plans first. Another host's plan is
+                     claimed: its open work goes to a plan of this host
+                     carried from it, made the first time, with the
+                     worktree pickup runs in, which is picked up; that
+                     host settles its plan to it. It names each branch
+                     origin lacks, or says it could not check
   brief PLAN         what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
                      the operator can answer now, the steps done but not
@@ -903,7 +909,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
-		return runPickup(ctx, lastValue(sessions), stdout, report, wantPlan)
+		return runPickup(ctx, lastValue(sessions), c, positional, stdout, stderr, report)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -1286,9 +1292,9 @@ func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Conf
 
 // runPickup joins this session, or the one --session names, to a plan
 // carried to it, and prints what the session starts from.
-func runPickup(ctx context.Context, session string, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
-	p, ok := wantPlan()
-	if !ok {
+func runPickup(ctx context.Context, session string, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 1 {
+		fmt.Fprintln(stderr, "agent-plan pickup: takes one PLAN")
 		return 2
 	}
 	if session == "" {
@@ -1296,7 +1302,12 @@ func runPickup(ctx context.Context, session string, stdout io.Writer, report fun
 			session = h + ":" + id
 		}
 	}
-	out, err := p.Pickup(session, time.Now())
+	top, _ := checkout(ctx)
+	if strings.ContainsAny(top, " \t") {
+		top = ""
+	}
+	c.Pull(ctx)
+	out, err := c.Pickup(ctx, positional[0], plans.PickupOptions{Session: session, Worktree: top}, time.Now())
 	if err != nil {
 		return report(nil, err)
 	}

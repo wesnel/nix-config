@@ -15,6 +15,12 @@ import (
 func carryFixture(t *testing.T) (Config, Plan) {
 	t.Helper()
 	c := testConfig(t)
+	return c, carryFixtureOn(t, c)
+}
+
+// carryFixtureOn is carryFixture's plan, made by c.
+func carryFixtureOn(t *testing.T, c Config) Plan {
+	t.Helper()
 	p := newPlan(t, c, "loop")
 	must := func(err error) {
 		t.Helper()
@@ -51,7 +57,7 @@ func carryFixture(t *testing.T) (Config, Plan) {
 		_, err := p.Log(e, day)
 		must(err)
 	}
-	return c, p
+	return p
 }
 
 // itemKeywords are the ID and keyword of each item of p's own file, as

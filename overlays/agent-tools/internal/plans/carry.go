@@ -26,7 +26,12 @@ const (
 
 // CarryOptions name the plan Carry makes: its title, slug and goal, each
 // "" for the old plan's.
-type CarryOptions struct{ Title, Slug, Goal, Template string }
+type CarryOptions struct {
+	Title, Slug, Goal, Template string
+	// worktrees are the WORKTREES of a plan made from another host's,
+	// whose own name that host's checkouts.
+	worktrees []string
+}
 
 // Carried is what Carry did: the plan the work went to, the plan it came
 // from, and the items this run moved.
@@ -231,8 +236,12 @@ func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now t
 	if slug == "" {
 		slug = planSlug(old.Name)
 	}
+	worktrees := strings.Fields(props["WORKTREES"])
+	if !old.Own {
+		worktrees = o.worktrees
+	}
 	made, err := c.New(ctx, NewOptions{Title: title, Slug: slug, Repos: strings.Fields(props["REPOSITORIES"]),
-		Branches: strings.Fields(props["BRANCHES"]), Worktrees: strings.Fields(props["WORKTREES"]),
+		Branches: strings.Fields(props["BRANCHES"]), Worktrees: worktrees,
 		Harness: props["HARNESS"], carriedFrom: old.Name, carriedWorkstream: refOf(props["WORKSTREAM"])}, now)
 	if err != nil {
 		return Plan{}, err
