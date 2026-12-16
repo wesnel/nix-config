@@ -202,8 +202,9 @@ func (p Plan) leftOver() (leftOver, error) {
 
 // carryTarget is the plan the old plan's work goes to: the one its
 // CARRIED_TO names; else one of this host's whose CARRIED_FROM names it,
-// made by a run that stopped before CARRIED_TO was written; else a new
-// one.
+// made by a run that stopped before CARRIED_TO was written or by an
+// earlier pickup of another host's plan, whose CARRIED_TO only that host
+// writes; else a new one.
 func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now time.Time) (Plan, error) {
 	props, err := planHeading(old.file(""))
 	if err != nil {
