@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -76,6 +77,9 @@ func TestClaudeRunsCode(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, true)
 			f.setenv("AGENT_REVIEW_CHECKOUT", "/elsewhere")
+			f.setenv("GOMODCACHE", "/host/mod")
+			f.setenv("GOPROXY", "https://proxy.example")
+			f.setenv("GOFLAGS", "-tags=x")
 			dir := t.TempDir()
 			checkout := filepath.Join(dir, "tree")
 			if err := os.Mkdir(checkout, 0o755); err != nil {
@@ -90,6 +94,7 @@ func TestClaudeRunsCode(t *testing.T) {
 			allowed, hasAllowed := flagValue(args, "--allowedTools")
 			settings, _ := flagValue(args, "--settings")
 			gocache := filepath.Join(dir, "gocache")
+			gomod := filepath.Join(dir, "gomod")
 			if !runsCode {
 				checkoutVar := slices.IndexFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "AGENT_REVIEW_CHECKOUT=") })
 				if hasAllowed || !strings.HasSuffix(settings, "/reviewer-settings.json") ||
@@ -107,19 +112,51 @@ func TestClaudeRunsCode(t *testing.T) {
 				t.Fatalf("--settings %q is no JSON: %v", settings, err)
 			}
 			if err := json.Unmarshal([]byte(`{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/secret"],
-				"allowWrite":["`+gocache+`"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
+				"allowWrite":["`+gocache+`","`+gomod+`"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("--settings %v, want %v", got, want)
 			}
-			for _, kv := range []string{"GOCACHE=" + gocache, "AGENT_REVIEW_CHECKOUT=" + checkout} {
+			for _, kv := range []string{"GOCACHE=" + gocache, "GOMODCACHE=" + gomod,
+				"GOPROXY=file:///host/mod/cache/download,https://proxy.example", "GOFLAGS=-tags=x -modcacherw",
+				"AGENT_REVIEW_CHECKOUT=" + checkout} {
 				if !slices.Contains(environ, kv) {
 					t.Errorf("the environment lacks %s", kv)
 				}
 			}
-			if info, err := os.Stat(gocache); err != nil || !info.IsDir() {
-				t.Errorf("no cache directory %s: %v", gocache, err)
+			for _, cache := range []string{gocache, gomod} {
+				if info, err := os.Stat(cache); err != nil || !info.IsDir() {
+					t.Errorf("no cache directory %s: %v", cache, err)
+				}
+			}
+		})
+	}
+}
+
+// A reviewer fetches modules first from the host's download cache, found
+// as go finds its module cache, then from the host's proxy or Go's
+// default, into a cache of its own that it leaves removable.
+func TestReviewerGoVars(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		vars []string
+		want []string
+	}{
+		{"module cache named", []string{"GOMODCACHE=/m", "GOPATH=/p", "GOPROXY=https://x", "GOFLAGS=-v"},
+			[]string{"GOPROXY=file:///m/cache/download,https://x", "GOFLAGS=-v -modcacherw"}},
+		{"first GOPATH entry", []string{"GOPATH=/p" + string(os.PathListSeparator) + "/q"},
+			[]string{"GOPROXY=file:///p/pkg/mod/cache/download,https://proxy.golang.org,direct", "GOFLAGS=-modcacherw"}},
+		{"home", []string{"HOME=/h"},
+			[]string{"GOPROXY=file:///h/go/pkg/mod/cache/download,https://proxy.golang.org,direct", "GOFLAGS=-modcacherw"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := env.New("/", c.vars...)
+			want := append([]string{"GOCACHE=/r/gocache", "GOMODCACHE=/r/gomod"}, c.want...)
+			if got := reviewerGoVars(e, "/r/gocache", "/r/gomod"); !slices.Equal(got, want) {
+				t.Errorf("%v gives %v, want %v", c.vars, got, want)
 			}
 		})
 	}

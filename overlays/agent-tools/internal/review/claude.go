@@ -128,7 +128,7 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	permissions := []string{"--settings", config.Settings}
 	var vars []string
 	if c.RunsCode {
-		if permissions, vars, err = c.codePermissions(config); err != nil {
+		if permissions, vars, err = c.codePermissions(e, config); err != nil {
 			return nil, err
 		}
 	}
@@ -183,12 +183,13 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 //
 // It may run each of the delegate config's commands and c.Commands, with
 // any arguments, and edit inside its checkout alone, which the guard is
-// told through guard.ReviewCheckoutVar. Its Go build cache is its own,
-// gocache beside the checkout, which worktree removes with it, and the only
-// path the settings add to what reviewer-settings.json's sandbox lets it
-// write. --allowedTools takes one comma-separated value, followed by
-// another flag so that it cannot take the prompt as a rule too.
-func (c Claude) codePermissions(config delegateConfig) (flags, vars []string, err error) {
+// told through guard.ReviewCheckoutVar. Its Go build and module caches are
+// its own, gocache and gomod beside the checkout, which worktree removes
+// with it, and the only paths the settings add to what
+// reviewer-settings.json's sandbox lets it write. --allowedTools takes one
+// comma-separated value, followed by another flag so that it cannot take
+// the prompt as a rule too.
+func (c Claude) codePermissions(e env.Env, config delegateConfig) (flags, vars []string, err error) {
 	rules := make([]string, 0, len(config.Commands)+len(c.Commands)+1)
 	for _, command := range slices.Concat(config.Commands, c.Commands) {
 		if strings.TrimSpace(command) == "" || strings.ContainsAny(command, ",()*") {
@@ -199,20 +200,46 @@ func (c Claude) codePermissions(config delegateConfig) (flags, vars []string, er
 	}
 	rules = append(rules, "Edit(/"+c.Checkout+"/**)")
 	gocache := filepath.Join(filepath.Dir(c.Checkout), "gocache")
-	if err := os.MkdirAll(gocache, 0o700); err != nil {
-		return nil, nil, err
+	gomod := filepath.Join(filepath.Dir(c.Checkout), "gomod")
+	for _, dir := range []string{gocache, gomod} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, nil, err
+		}
 	}
-	settings, err := writableSettings(config.Settings, gocache)
+	settings, err := writableSettings(config.Settings, gocache, gomod)
 	if err != nil {
 		return nil, nil, err
 	}
 	return []string{"--settings", settings, "--allowedTools", strings.Join(rules, ",")},
-		[]string{"GOCACHE=" + gocache, guard.ReviewCheckoutVar + "=" + c.Checkout}, nil
+		append(reviewerGoVars(e, gocache, gomod), guard.ReviewCheckoutVar+"="+c.Checkout), nil
 }
 
-// writableSettings is the JSON of the settings file path with dir added to
+// reviewerGoVars point a reviewer's go at the caches gocache and gomod.
+// Modules come first from the download cache of e's module cache, which
+// the sandbox lets it read but not write, then from e's proxy, so a
+// module the host never fetched still builds. -modcacherw leaves gomod
+// writable, which its removal needs.
+func reviewerGoVars(e env.Env, gocache, gomod string) []string {
+	host := e.Get("GOMODCACHE")
+	if host == "" {
+		gopath, _, _ := strings.Cut(e.Get("GOPATH"), string(os.PathListSeparator))
+		if gopath == "" {
+			gopath = filepath.Join(e.Get("HOME"), "go")
+		}
+		host = filepath.Join(gopath, "pkg", "mod")
+	}
+	proxy := e.Get("GOPROXY")
+	if proxy == "" {
+		proxy = "https://proxy.golang.org,direct"
+	}
+	return []string{"GOCACHE=" + gocache, "GOMODCACHE=" + gomod,
+		"GOPROXY=file://" + filepath.Join(host, "cache", "download") + "," + proxy,
+		"GOFLAGS=" + strings.TrimSpace(e.Get("GOFLAGS")+" -modcacherw")}
+}
+
+// writableSettings is the JSON of the settings file path with dirs added to
 // what its sandbox lets a command write.
-func writableSettings(path, dir string) (string, error) {
+func writableSettings(path string, dirs ...string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -234,7 +261,10 @@ func writableSettings(path, dir string) (string, error) {
 		filesystem = next
 	}
 	writable, _ := filesystem["allowWrite"].([]any)
-	filesystem["allowWrite"] = append(writable, dir)
+	for _, dir := range dirs {
+		writable = append(writable, dir)
+	}
+	filesystem["allowWrite"] = writable
 	out, err := json.Marshal(settings)
 	return string(out), err
 }
