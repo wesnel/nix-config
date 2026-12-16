@@ -80,45 +80,78 @@ func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time
 		return Carried{}, refusal.New("%s leaves nothing open to carry. Hand it back with `agent-plan log %s --item %s --kind handed-back`",
 			old.Name, old.file(""), old.Name)
 	}
-	target, err := c.carryTarget(ctx, old, o, now)
+	target, unlinked, err := c.takeWork(ctx, old, left, o, now)
 	if err != nil {
 		return Carried{}, err
 	}
-	if err := target.inherit(old, o, now); err != nil {
+	if err := old.settleTo(target, now); err != nil {
 		return Carried{}, err
+	}
+	return Carried{Plan: target.file(""), ID: target.Name, From: old.Name, Steps: left.steps, Followups: left.followups,
+		Questions: left.questions, Unlinked: unlinked, Prompt: pickupPrompt(target)}, nil
+}
+
+// takeWork is a carry's taking half: it finds or makes the plan old's work
+// goes to, copies left into it and links old from it. It reads old and
+// writes only the target, so it runs on any host; unlinked says why the
+// target does not link old, where old is in the old form. A run stopped
+// here leaves a target whose CARRIED_FROM names old, which carryTarget
+// finds again.
+func (c Config) takeWork(ctx context.Context, old Plan, left leftOver, o CarryOptions, now time.Time) (target Plan, unlinked string, err error) {
+	target, err = c.carryTarget(ctx, old, o, now)
+	if err != nil {
+		return Plan{}, "", err
+	}
+	if err := target.inherit(old, o, now); err != nil {
+		return Plan{}, "", err
 	}
 	if o.Template != "" {
 		if err := c.templateSteps(target, o.Template, left.steps, now); err != nil {
-			return Carried{}, err
+			return Plan{}, "", err
 		}
 	}
-	if err := old.markCarried(target, now); err != nil {
-		return Carried{}, err
-	}
 	if err := target.take(old, left, now); err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
-	if err := old.settleCarried(target, left, now); err != nil {
-		return Carried{}, err
-	}
-	out := Carried{Plan: target.file(""), ID: target.Name, From: old.Name, Steps: left.steps, Followups: left.followups,
-		Questions: left.questions, Prompt: pickupPrompt(target)}
 	why := "Carried from it"
 	if ids := left.ids(); len(ids) > 0 {
 		why += ": " + strings.Join(ids, " ")
 	}
 	data, err := readPlan(old.file(""))
 	if err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
 	if fileID(string(data)) == "" {
-		out.Unlinked = old.Name + " is in the old form, with no file-level ID for an org-roam link to name"
-		return out, nil
+		return target, old.Name + " is in the old form, with no file-level ID for an org-roam link to name", nil
 	}
 	if _, err := c.Link(target.file(""), old.file(""), why, now); err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
-	return out, nil
+	return target, "", nil
+}
+
+// settleTo is a carry's settling half: it writes target as the plan's
+// CARRIED_TO, then settles each of the plan's open items that target
+// holds, as settleCarried does; an item the plan gained after the taking
+// half read it stays open. It writes only the plan, so its owner can run
+// it from the target alone.
+func (p Plan) settleTo(target Plan, now time.Time) error {
+	open, err := p.leftOver()
+	if err != nil {
+		return err
+	}
+	held, err := target.items()
+	if err != nil {
+		return err
+	}
+	in := func(ids []string) []string {
+		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := held[id]; return !ok })
+	}
+	left := leftOver{steps: in(open.steps), followups: in(open.followups), questions: in(open.questions)}
+	if err := p.markCarried(target, now); err != nil {
+		return err
+	}
+	return p.settleCarried(target, left, now)
 }
 
 // leftOver are the items of the plan's own file Carry moves: the steps

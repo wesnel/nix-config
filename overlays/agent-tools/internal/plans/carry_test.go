@@ -761,6 +761,38 @@ func TestCarry(t *testing.T) {
 	}
 }
 
+// A carry's two halves can run apart, as they do across hosts: the
+// settling half, run from a target the taking half made, settles in the
+// old plan exactly the items the target holds, leaves what the old plan
+// gained since open, and writes nothing of the target's.
+func TestCarryHalves(t *testing.T) {
+	t.Parallel()
+	c, old := carryFixture(t)
+	target, _, err := c.takeWork(testCtx(t), old, leftOver{steps: []string{"S2", "S3"}, followups: []string{"F1"}, questions: []string{"Q1"}}, CarryOptions{}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.AddEntry(EntryOptions{Section: "Steps", Title: "Ship it", Text: "Done when shipped."}, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Ask(AskOptions{Question: "Ship today?", Recommendation: "yes"}, later); err != nil {
+		t.Fatal(err)
+	}
+	taken := planFiles(t, target)
+	if err := old.settleTo(target, later); err != nil {
+		t.Fatal(err)
+	}
+	got := itemKeywords(t, old)
+	for _, want := range []string{"S2 CARRIED", "S3 CARRIED", "F1 CARRIED", "Q1 DROPPED", "S5 TODO", "Q3 ASK"} {
+		if !slices.Contains(strings.Split(got, ", "), want) {
+			t.Errorf("after settling, the old plan lacks %q: %s", want, got)
+		}
+	}
+	if after := planFiles(t, target); after != taken {
+		t.Errorf("settling changed the target:\n%s\nwas\n%s", after, taken)
+	}
+}
+
 // A plan's chain is the plans its work was carried from, wherever they
 // were made: one carried from another host's plan reads that plan as not
 // its own, with its decisions, and a plan gone from the directory ends
