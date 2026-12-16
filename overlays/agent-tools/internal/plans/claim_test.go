@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -166,6 +167,22 @@ func claimedPlan(t *testing.T) (c Config, x, z Plan) {
 	return c, x, mine[0]
 }
 
+// replaceIn replaces the one line of file matching pattern with line.
+func replaceIn(t *testing.T, file, pattern, line string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile("(?m)^" + pattern + "$")
+	if n := len(re.FindAllIndex(data, -1)); n != 1 {
+		t.Fatalf("%s has %d lines matching %q, want 1", file, n, pattern)
+	}
+	if err := os.WriteFile(file, re.ReplaceAll(data, []byte(line)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // settledToClaim is carryFixture's plan's keywords once settled to its
 // claim.
 const settledToClaim = "S1 VERIFIED, S2 CARRIED, S3 CARRIED, S4 VERIFIED, Q1 DROPPED, Q2 DECIDED, F1 CARRIED, F2 DONE"
@@ -274,6 +291,30 @@ func TestApplyClaims(t *testing.T) {
 		}
 		if after := planFiles(t, mine); after != before {
 			t.Errorf("a half-made plan changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
+	t.Run("a claim on a link to another host's plan settles nothing", func(t *testing.T) {
+		t.Parallel()
+		c, _, z := claimedPlan(t)
+		y := carryFixtureOn(t, Config{Dir: c.Dir, Host: "away"})
+		linked := "20200101000000-linked." + c.Host
+		if err := os.Symlink(filepath.Base(y.file("")), filepath.Join(c.Dir, linked+".org")); err != nil {
+			t.Fatal(err)
+		}
+		yEvents, err := y.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaceIn(t, z.file(""), ":CARRIED_FROM: .*", ":CARRIED_FROM: "+linked)
+		replaceIn(t, z.log(), ":WATERMARK: .*", ":WATERMARK: "+yEvents[len(yEvents)-1].ID)
+		before := planFiles(t, y)
+		lines := c.applyClaims("", applied)
+		if len(lines) != 1 || !strings.Contains(lines[0], z.Name) || !strings.Contains(lines[0], linked) {
+			t.Errorf("report %q names not the claim and the plan it names", lines)
+		}
+		if after := planFiles(t, y); after != before {
+			t.Errorf("the claim changed another host's plan:\n%s\nwas\n%s", after, before)
 		}
 	})
 

@@ -169,6 +169,11 @@ func (c Config) claimOf(z Plan, only string) (claim, bool, error) {
 	if err != nil {
 		return claim{}, false, fmt.Errorf("it claims %s, which could not be opened: %w", from, err)
 	}
+	// A link in the plans directory can open another host's plan under
+	// this host's name; settling it would write that host's files.
+	if !x.Own || x.Name != from {
+		return claim{}, false, fmt.Errorf("it claims %s, which opens %s, not a plan of this host's", from, x.Name)
+	}
 	cl := claim{x: x, z: z}
 	for _, e := range events {
 		if e.Kind == claimedKind {
