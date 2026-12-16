@@ -565,7 +565,12 @@ func TestApplyClaims(t *testing.T) {
 	t.Run("sync applies them", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
-		s, _ := sync(t, c, false)
+		s, err := sync(t, c, false)
+		// The stop at the commit's first git call shows X was settled
+		// before the commit that sends it was made.
+		if err == nil || !strings.Contains(err.Error(), "stopped here") {
+			t.Errorf("sync: %v, want it to reach the commit and stop there", err)
+		}
 		if x.CarriedTo() != z.Name || len(s.Claims) != 1 {
 			t.Errorf("CARRIED_TO %q, claims %q; want %s and one line", x.CarriedTo(), s.Claims, z.Name)
 		}
