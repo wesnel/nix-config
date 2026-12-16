@@ -729,6 +729,22 @@ func TestWithdraw(t *testing.T) {
 		}
 	})
 
+	t.Run("logs nothing when the claimed plan cannot be read", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if err := os.Chmod(x.file(""), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(x.file(""), 0o644) })
+		before := planFiles(t, z)
+		if _, err := away(c).Withdraw(z.file(""), applied); err == nil || !strings.Contains(err.Error(), x.Name) {
+			t.Errorf("withdraw said %v, want an error naming %s", err, x.Name)
+		}
+		if after := planFiles(t, z); after != before {
+			t.Errorf("withdraw changed the plan:\n%s\nwas\n%s", after, before)
+		}
+	})
+
 	t.Run("refuses a plan with no claim", func(t *testing.T) {
 		t.Parallel()
 		c := testConfig(t)

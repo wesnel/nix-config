@@ -318,7 +318,11 @@ func (c Config) Withdraw(plan string, now time.Time) (string, error) {
 	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
 		return "", refusal.New("%s holds no claim on %s: its pickup stopped before claiming it. Pick %s up again to claim it: `agent-plan pickup %s`", z.Name, from, from, z.carriedToFile(from))
 	}
-	if to := (Plan{Dir: z.Dir, Name: from}).CarriedTo(); to == z.Name {
+	fromProps, err := planHeading(Plan{Dir: z.Dir, Name: from}.file(""))
+	if err != nil {
+		return "", fmt.Errorf("could not read %s to see whether %s settled it: %w", from, host, err)
+	}
+	if fromProps[propCarriedTo] == z.Name {
 		return "", refusal.New("%s already settled %s to %s, so the work is %s's now. To move it back, pick %s up on %s: `agent-plan pickup %s`", host, from, z.Name, z.Name, z.Name, host, z.file(""))
 	}
 	if !claimStands(events) {
