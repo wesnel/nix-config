@@ -137,21 +137,28 @@ func (c Config) takeWork(ctx context.Context, old Plan, left leftOver, o CarryOp
 }
 
 // settleTo is a carry's settling half: it writes target as the plan's
-// CARRIED_TO, then settles each of the plan's open items that target
-// holds, as settleCarried does; an item the plan gained after the taking
-// half read it stays open. It writes only the plan, so its owner can run
-// it from the target alone.
+// CARRIED_TO, then settles each of the plan's open items that target's
+// log says take carried from it, as settleCarried does; an item the plan
+// gained after the taking half read it stays open, even where target has
+// since made an item of its own under the same ID. It writes only the
+// plan, so its owner can run it from the target alone.
 func (p Plan) settleTo(target Plan, now time.Time) error {
 	open, err := p.leftOver()
 	if err != nil {
 		return err
 	}
-	held, err := target.items()
+	events, err := target.Events()
 	if err != nil {
 		return err
 	}
+	held := map[string]bool{}
+	for _, e := range events {
+		if strings.HasSuffix(e.Summary, carriedFromSuffix(p)) {
+			held[e.Item] = true
+		}
+	}
 	in := func(ids []string) []string {
-		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { _, ok := held[id]; return !ok })
+		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !held[id] })
 	}
 	left := leftOver{steps: in(open.steps), followups: in(open.followups), questions: in(open.questions)}
 	if err := p.markCarried(target, now); err != nil {
@@ -582,9 +589,16 @@ func carriedBlock(old Plan, from, ids []string, items map[string]item, carried [
 		}
 		entry := carriedEntry(relevel(slices.Clone(from[at:subtreeEnd(from, at)]), 3), orderedBefore(from, at), carried, now)
 		block = append(block, entry...)
-		events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + "; carried from " + old.Name})
+		events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + carriedFromSuffix(old)})
 	}
 	return block, events, nil
+}
+
+// carriedFromSuffix ends the summary of each event that logs an item
+// carried from old; settleTo finds the items a target took by it, so the
+// two must not drift apart.
+func carriedFromSuffix(old Plan) string {
+	return "; carried from " + old.Name
 }
 
 // relevel is entry with its headings moved by one amount, so its first

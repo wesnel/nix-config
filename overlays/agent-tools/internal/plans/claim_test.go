@@ -254,6 +254,35 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	// Each plan numbers its new items past the highest it holds, so a step
+	// the owner adds to X after the claim and one the claiming host adds
+	// to Z get the same ID.
+	t.Run("a step added on each side under one ID stays open in the claimed plan", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		mid := later.Add(time.Minute)
+		zs, err := z.AddEntry(EntryOptions{Section: "Steps", Title: "Claimer's own"}, mid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var xs Recorded
+		for range 3 {
+			if xs, err = x.AddEntry(EntryOptions{Section: "Steps", Title: "Owner's own"}, mid); err != nil {
+				t.Fatal(err)
+			}
+			if xs.ID == zs.ID {
+				break
+			}
+		}
+		if xs.ID != zs.ID {
+			t.Fatalf("the plans gave %s and %s, not one ID", xs.ID, zs.ID)
+		}
+		c.applyClaims("", applied)
+		if got := itemKeywords(t, x); !strings.Contains(got, "S3 CARRIED") || !strings.Contains(got, xs.ID+" TODO") {
+			t.Errorf("the claimed plan holds %s, want S3 CARRIED and %s TODO", got, xs.ID)
+		}
+	})
+
 	t.Run("a withdrawn claim is not applied", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
