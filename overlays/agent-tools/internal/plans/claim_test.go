@@ -553,7 +553,11 @@ func TestClaims(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out
+		resume, err := p.ResumeBrief(applied, ResumeLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out + "\n=== resume brief\n" + resume
 	}
 
 	t.Run("the claimed plan names a pending claim", func(t *testing.T) {
@@ -564,8 +568,8 @@ func TestClaims(t *testing.T) {
 		if !slices.Equal(states, want) || len(problems) != 0 {
 			t.Errorf("claims %+v, problems %q, want %+v", states, problems, want)
 		}
-		if got := brief(t, x); !strings.Contains(got, "Claimed by "+z.Name) {
-			t.Errorf("brief names no claim:\n%s", got)
+		if got := brief(t, x); strings.Count(got, "Claimed by "+z.Name) != 2 {
+			t.Errorf("brief and resume brief do not each name the claim:\n%s", got)
 		}
 	})
 

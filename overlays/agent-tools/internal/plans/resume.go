@@ -70,6 +70,10 @@ func (p Plan) ResumeBrief(now time.Time, limit int) (string, error) {
 	for _, line := range p.carryLines() {
 		head.WriteString(clip(line, 600) + "\n")
 	}
+	states, problems := p.Claims()
+	for _, line := range claimLines(p.Name, states, problems) {
+		head.WriteString(clip(line, 600) + "\n")
+	}
 	head.WriteString("Goal:\n" + clip(strings.TrimRight(goal, "\n"), limit/4) + "\n")
 
 	p.resumeQuestions(&head, qs, limit)
