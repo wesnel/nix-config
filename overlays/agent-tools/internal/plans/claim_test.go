@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -356,6 +357,104 @@ func TestApplyClaims(t *testing.T) {
 		}
 		if x.CarriedTo() != "" || len(s.Claims) != 0 {
 			t.Errorf("CARRIED_TO %q, claims %q behind origin", x.CarriedTo(), s.Claims)
+		}
+	})
+}
+
+// Each side of a claim reads its state: the claimed plan names the claim
+// its owner has not yet settled, and the claiming plan says whether the
+// owner has, as the copy this host has shows. A brief says the same.
+func TestClaims(t *testing.T) {
+	t.Parallel()
+	applied := later.Add(time.Hour)
+	brief := func(t *testing.T, p Plan) string {
+		t.Helper()
+		out, err := p.Brief(applied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	t.Run("the claimed plan names a pending claim", func(t *testing.T) {
+		t.Parallel()
+		_, x, z := claimedPlan(t)
+		states, problems := x.Claims()
+		want := []ClaimState{{Plan: z.Name, Host: "away", Claims: x.Name}}
+		if !slices.Equal(states, want) || len(problems) != 0 {
+			t.Errorf("claims %+v, problems %q, want %+v", states, problems, want)
+		}
+		if got := brief(t, x); !strings.Contains(got, "Claimed by "+z.Name) {
+			t.Errorf("brief names no claim:\n%s", got)
+		}
+	})
+
+	t.Run("a plan no one claims names none", func(t *testing.T) {
+		t.Parallel()
+		_, x := awayPlan(t)
+		states, problems := x.Claims()
+		if len(states) != 0 || len(problems) != 0 {
+			t.Errorf("claims %+v, problems %q", states, problems)
+		}
+		if got := brief(t, x); strings.Contains(got, "Claimed by") {
+			t.Errorf("brief names a claim:\n%s", got)
+		}
+	})
+
+	t.Run("the claiming plan says whether the owner settled it", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		states, _ := z.Claims()
+		want := []ClaimState{{Plan: z.Name, Host: "away", Claims: x.Name}}
+		if !slices.Equal(states, want) {
+			t.Errorf("before settling, claims %+v, want %+v", states, want)
+		}
+		if got := brief(t, z); !strings.Contains(got, "not settled") {
+			t.Errorf("brief before settling:\n%s", got)
+		}
+		c.applyClaims("", applied)
+		states, _ = z.Claims()
+		want[0].Synced = true
+		if !slices.Equal(states, want) {
+			t.Errorf("after settling, claims %+v, want %+v", states, want)
+		}
+		if got := brief(t, z); !strings.Contains(got, "settled it to this plan") {
+			t.Errorf("brief after settling:\n%s", got)
+		}
+		if states, _ := x.Claims(); len(states) != 0 {
+			t.Errorf("the settled plan still names claims %+v", states)
+		}
+	})
+
+	t.Run("a withdrawn claim is pending nowhere", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := (Config{Dir: c.Dir, Host: "away"}).Withdraw(z.file(""), applied); err != nil {
+			t.Fatal(err)
+		}
+		if states, _ := x.Claims(); len(states) != 0 {
+			t.Errorf("the claimed plan names claims %+v", states)
+		}
+		states, _ := z.Claims()
+		want := []ClaimState{{Plan: z.Name, Host: "away", Claims: x.Name, Withdrawn: true}}
+		if !slices.Equal(states, want) {
+			t.Errorf("claims %+v, want %+v", states, want)
+		}
+	})
+
+	t.Run("a plan that cannot be read is a problem, not no claim", func(t *testing.T) {
+		t.Parallel()
+		_, x, z := claimedPlan(t)
+		if err := os.Chmod(z.file(""), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(z.file(""), 0o644) })
+		states, problems := x.Claims()
+		if len(states) != 0 || len(problems) != 1 || !strings.Contains(problems[0], z.Name) {
+			t.Errorf("claims %+v, problems %q", states, problems)
+		}
+		if got := brief(t, x); !strings.Contains(got, "Could not read "+z.Name) {
+			t.Errorf("brief does not say what it could not read:\n%s", got)
 		}
 	})
 }

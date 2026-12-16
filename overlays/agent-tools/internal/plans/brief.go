@@ -32,6 +32,10 @@ func (p Plan) Brief(now time.Time) (string, error) {
 	for _, line := range p.carryLines() {
 		b.WriteString(line + "\n")
 	}
+	states, problems := p.Claims()
+	for _, line := range claimLines(p.Name, states, problems) {
+		b.WriteString(line + "\n")
+	}
 	b.WriteString("Goal:\n" + goal)
 	b.WriteString("Decided:\n")
 	if len(ds) == 0 {

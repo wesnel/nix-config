@@ -1229,6 +1229,9 @@ func runStatus(format string, stdout io.Writer, report func(any, error) int, wan
 		return 2
 	}
 	s, err := p.Status()
+	if err == nil {
+		s = p.WithClaims(s)
+	}
 	if err != nil || format == "json" {
 		return report(s, err)
 	}

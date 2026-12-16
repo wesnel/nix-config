@@ -315,6 +315,78 @@ func (c Config) Withdraw(plan string, now time.Time) (string, error) {
 	return fmt.Sprintf("Withdrew %s's claim on %s: %s will not settle %s to it, and %s goes on there.", z.Name, from, host, from, from), nil
 }
 
+// ClaimState is a claim of Plan, on host Host, on another host's plan
+// Claims.
+type ClaimState struct {
+	Plan   string `json:"plan"`
+	Host   string `json:"host"`
+	Claims string `json:"claims"`
+	// Synced is whether Claims's CARRIED_TO names Plan in the copy this
+	// host has: its owner has settled it.
+	Synced bool `json:"synced"`
+	// Withdrawn is whether the claim was withdrawn.
+	Withdrawn bool `json:"withdrawn,omitempty"`
+}
+
+// Claims are p's claims: those of other hosts' plans on p its owner has
+// not settled, or p's own on the plan it was carried from on another
+// host. Each plan that could not be read for them is a line of problems,
+// never a missing claim. It reads every other host's plan's heading, so
+// status and brief call it, and Status, which every log calls, does not.
+func (p Plan) Claims() ([]ClaimState, []string) {
+	props, err := planHeading(p.file(""))
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Could not read %s for its claims: %v", p.Name, err)}
+	}
+	var out []ClaimState
+	if from := props[propCarriedFrom]; from != "" && from[strings.LastIndex(from, ".")+1:] != p.Host {
+		events, err := p.Events()
+		if err != nil {
+			return nil, []string{fmt.Sprintf("Could not read %s's log for its claim: %v", p.Name, err)}
+		}
+		if slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
+			out = append(out, ClaimState{Plan: p.Name, Host: p.Host, Claims: from,
+				Synced:    Plan{Dir: p.Dir, Name: from}.CarriedTo() == p.Name,
+				Withdrawn: !claimStands(events)})
+		}
+	}
+	claims, problems := Config{Dir: p.Dir, Host: p.Host}.claims(p.Name)
+	for _, cl := range claims {
+		if props[propCarriedTo] != cl.z.Name {
+			out = append(out, ClaimState{Plan: cl.z.Name, Host: cl.z.Host, Claims: p.Name})
+		}
+	}
+	return out, problems
+}
+
+// WithClaims is s, the status of p, with p's Claims and the plans that
+// could not be read for them.
+func (p Plan) WithClaims(s Status) Status {
+	s.Claims, s.ClaimProblems = p.Claims()
+	return s
+}
+
+// claimLines say the claims and problems of the plan named name, as
+// Claims returns them, for status and brief.
+func claimLines(name string, states []ClaimState, problems []string) []string {
+	var out []string
+	for _, s := range states {
+		host := s.Claims[strings.LastIndex(s.Claims, ".")+1:]
+		switch {
+		case s.Plan != name:
+			out = append(out, fmt.Sprintf("Claimed by %s on %s: %s settles this plan to it at its next sync or pickup, asking first about work done here since. To keep the work here, withdraw it on %s: `agent-plan withdraw %s`",
+				s.Plan, s.Host, host, s.Host, s.Plan))
+		case s.Withdrawn:
+			out = append(out, fmt.Sprintf("Claim on %s withdrawn: %s goes on with it.", s.Claims, host))
+		case s.Synced:
+			out = append(out, fmt.Sprintf("Claims %s: %s settled it to this plan.", s.Claims, host))
+		default:
+			out = append(out, fmt.Sprintf("Claims %s: %s has not settled it to this plan, as this host's copy shows; it does at its next sync or pickup.", s.Claims, host))
+		}
+	}
+	return append(out, problems...)
+}
+
 // withdrawnKind is the kind of the event that withdraws a plan's claim.
 const withdrawnKind = "withdrawn"
 
