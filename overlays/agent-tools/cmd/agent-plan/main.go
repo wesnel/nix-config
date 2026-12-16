@@ -157,7 +157,9 @@ have (see status) is refused and writes nothing.
                      WORKTREES, BRANCHES, PULL_REQUESTS or OWNERS value, or a
                      References entry or Related link, the log does not
                      give), Related links to no file-level ID of an Org file
-                     in the plans' repository, and structure
+                     in the plans' repository, another host's claim on PLAN
+                     not yet settled, or PLAN's own claim and whether its
+                     owner settled it (also in brief), and structure
                      drift (a top-level heading but one * Plan; a section
                      not a plan's, or twice; a heading under Goal, Related or
                      Verification; a References entry without a URL; an
