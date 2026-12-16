@@ -6,6 +6,7 @@
   git,
   gnupg,
   lib,
+  mandoc,
   nodejs,
   openssh,
   rustc,
@@ -77,6 +78,22 @@
       EOF
     '';
 
+    # git-red-check(1), which `git red-check --help` shows, is its -h usage
+    # as written, its NAME the usage's first sentence.
+    postInstall = ''
+      "$out/bin/git-red-check" -h >usage
+      mkdir -p "$out/share/man/man1"
+      {
+        echo '.TH GIT-RED-CHECK 1'
+        echo '.SH NAME'
+        echo "git-red-check \- $(awk 'BEGIN { RS = "" } NR == 2 { gsub(/\n/, " "); sub(/\. .*/, ""); print; exit }' usage)"
+        echo '.SH DESCRIPTION'
+        echo '.nf'
+        sed -e 's/\\/\\e/g' -e 's/-/\\-/g' -e 's/^/\\\&/' usage
+        echo '.fi'
+      } >"$out/share/man/man1/git-red-check.1"
+    '';
+
     # The guard's TestMain links the real ssh, which TestKeyTouch runs as
     # ssh -G. The page tests run the Agent plans page's own grammar check
     # with node; without it they skip that one. The lima-mcp tests' stand-in
@@ -104,6 +121,21 @@
           cat "$GITENV_BANNED_CALLS" >&2
           exit 1
         fi
+      '';
+      # `git red-check --help` finds the page postInstall writes, as the
+      # operator's git and man do, and shows its NAME.
+      doInstallCheck = true;
+      nativeInstallCheckInputs = [git mandoc];
+      installCheckPhase = ''
+        runHook preInstallCheck
+        HOME="$TMPDIR" PATH="$out/bin:$PATH" MANPATH="$out/share/man" MANPAGER=cat PAGER=cat \
+          git red-check --help >page 2>&1 || status=$?
+        if [[ ''${status:-0} != 0 ]] || ! grep -q 'git-red-check - ' page; then
+          echo "agent-tools: git red-check --help exited ''${status:-0} without git-red-check(1)'s NAME:" >&2
+          cat page >&2
+          exit 1
+        fi
+        runHook postInstallCheck
       '';
     };
 

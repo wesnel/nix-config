@@ -118,7 +118,9 @@ red, and the failure points at what broke. Everything below follows from that.
   changed, or the tests failed without the change only to build, or with no
   build command to say whether they built): say which in the report rather
   than claim a red run. Where the operator has configured no settings for the
-  repository, pass `--test`, `--build` and `--test-files`.
+  repository, pass `--test`, `--build` and `--test-files`, as for a Go
+  module:
+  `git red-check --test 'go test {packages}' --build 'go vet {packages}' --test-files '**/*_test.go' HEAD`.
 - For a bug, write the test from the symptom the report describes (the wrong
   output, the crash, the lost write), not from the line that changed. The
   next regression may come from somewhere else.
