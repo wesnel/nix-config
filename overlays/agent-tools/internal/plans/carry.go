@@ -64,7 +64,8 @@ func (l leftOver) ids() []string { return slices.Concat(l.steps, l.followups, l.
 // run left, so a run stopped anywhere is finished by running it again,
 // and a run with nothing left to move changes nothing. It refuses while a
 // part's steps are open, since a part's work is its sub-agent's to settle
-// or hand back, and a plan with nothing to carry.
+// or hand back, a plan with nothing to carry, and another host's plan,
+// whose work Config.Pickup takes to this host instead.
 func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time.Time) (Carried, error) {
 	old, err := c.Open(plan)
 	if err != nil {

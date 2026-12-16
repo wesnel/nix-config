@@ -396,7 +396,8 @@ have (see status) is refused and writes nothing.
                      question DROPPED; PLAN then takes no new work. Run
                      again, it finishes a run that stopped and otherwise
                      changes nothing. Refused while a part's steps are open,
-                     and for a plan with nothing open
+                     for a plan with nothing open, and for another host's
+                     plan, whose work pickup takes to this host
   related PLAN [--json]
                      the plans, any host's, related to PLAN, and why, as
                      "- hard|soft [linked] NAME (TITLE): EVIDENCE"; writes
@@ -1309,7 +1310,8 @@ func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Conf
 }
 
 // runPickup joins this session, or the one --session names, to a plan
-// carried to it, and prints what the session starts from.
+// carried to it, or claims another host's plan into one of this host's,
+// as plans.Config.Pickup says, and prints what the session starts from.
 func runPickup(ctx context.Context, session string, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 1 {
 		fmt.Fprintln(stderr, "agent-plan pickup: takes one PLAN")
