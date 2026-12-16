@@ -337,12 +337,16 @@ func checkSessionPrivilege(name string, args []string) string {
 	return ""
 }
 
+// environmentRead is secretRead for a dump of the whole environment,
+// naming the reads of one setting the guard allows.
+const environmentRead = secretRead + " For Go settings use `go env NAME`; for one variable use `printenv NAME`."
+
 func checkSessionEnvironment(name string, args []string) string {
 	switch name {
 	case "env", "printenv":
 		names := bareArgs(args)
 		if len(names) == 0 {
-			return secretRead
+			return environmentRead
 		}
 		for _, n := range names {
 			if name == "printenv" && secretName.MatchString(n) {
@@ -351,11 +355,11 @@ func checkSessionEnvironment(name string, args []string) string {
 		}
 	case "export", "declare", "typeset":
 		if len(args) == 0 || hasFlag(args, "-p") {
-			return secretRead
+			return environmentRead
 		}
 	case "set":
 		if len(args) == 0 {
-			return secretRead
+			return environmentRead
 		}
 	}
 	return ""
