@@ -22,7 +22,7 @@ import (
 
 var day = time.Date(2026, 10, 14, 13, 5, 0, 0, time.Local)
 
-func testConfig(t *testing.T) Config {
+func testConfig(t testing.TB) Config {
 	t.Helper()
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	return Config{Dir: filepath.Join(dir, "notes", "agents"), Host: "box"}

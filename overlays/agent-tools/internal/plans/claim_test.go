@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -582,5 +583,70 @@ func TestWithdraw(t *testing.T) {
 		c, _, z := claimedPlan(t)
 		_, err := c.Withdraw(z.file(""), applied)
 		refusedSaying(t, err, "away")
+	})
+}
+
+// BenchmarkClaims measures the claim scan status, brief, Sync and
+// pickup run, over the plans the Goal's budget names: 350 of this host
+// and 350 of another, 50 of whose claims the owner already applied and 1
+// of which is pending. The plans are made once, for every sub-benchmark,
+// and only read by them. The claims are made by real pickups; the plans
+// no one claims are copies of one plan per host, since making each would
+// cost several synced writes and the scan reads only their headings.
+func BenchmarkClaims(b *testing.B) {
+	c := testConfig(b)
+	ctx := testCtx(b)
+	away := Config{Dir: c.Dir, Host: "away"}
+	claim := func(i int) {
+		x := newPlanIn(ctx, b, c, fmt.Sprintf("claimed%d", i))
+		if _, err := x.AddEntry(EntryOptions{Section: "Steps", Title: "Add the loop", Text: "Done when it runs."}, day); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := away.Pickup(ctx, x.file(""), PickupOptions{Session: "claude:fresh"}, later.Add(time.Duration(i)*time.Minute)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for i := range 50 {
+		claim(i)
+	}
+	if lines := c.applyClaims("", later.AddDate(0, 0, 1)); len(lines) != 50 {
+		b.Fatalf("applying the claims said %d lines, not 50: %q", len(lines), lines)
+	}
+	claim(50)
+	for _, host := range []Config{c, away} {
+		src := newPlanIn(ctx, b, host, "filler")
+		for i := range 298 {
+			name := fmt.Sprintf("%s-filler%d.%s", day.Format("20060102150405"), i, host.Host)
+			for _, suffix := range []string{".org", ".log.org", ".log.org.lock"} {
+				data, err := os.ReadFile(filepath.Join(c.Dir, src.Name+suffix))
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(c.Dir, name+suffix), data, 0o644); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+	if all, _, err := c.Plans(); err != nil || len(all) != 700 {
+		b.Fatalf("made %d plans, not 700: %v", len(all), err)
+	}
+	b.Run("scan", func(b *testing.B) {
+		for b.Loop() {
+			if claims, problems := c.claims(""); len(claims) != 51 || len(problems) != 0 {
+				b.Fatalf("%d claims, problems %q", len(claims), problems)
+			}
+		}
+	})
+	b.Run("status", func(b *testing.B) {
+		x, err := c.Open(filepath.Join(c.Dir, fmt.Sprintf("%s-claimed50.box.org", day.Format("20060102150405"))))
+		if err != nil {
+			b.Fatal(err)
+		}
+		for b.Loop() {
+			if states, problems := x.Claims(); len(states) != 1 || len(problems) != 0 {
+				b.Fatalf("claims %v, problems %q", states, problems)
+			}
+		}
 	})
 }
