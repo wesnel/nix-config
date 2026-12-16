@@ -674,6 +674,24 @@ func TestClaims(t *testing.T) {
 		}
 	})
 
+	// The owner settles X while the claiming host, not yet pulled, logs
+	// its withdrawal, as two hosts syncing at once can leave them.
+	t.Run("a claim withdrawn after its owner settled it says the work is the claim's", func(t *testing.T) {
+		t.Parallel()
+		c, _, z := claimedPlan(t)
+		c.applyClaims("", applied)
+		if _, err := z.record(Event{Kind: withdrawnKind, Item: z.Name}, applied); err != nil {
+			t.Fatal(err)
+		}
+		got := brief(t, z)
+		if !strings.Contains(got, "settled it to this plan") {
+			t.Errorf("brief:\n%s\nwant it to say the owner settled the plan to it", got)
+		}
+		if strings.Contains(got, "goes on with it") {
+			t.Errorf("brief:\n%s\nsays the owner goes on with a plan it settled", got)
+		}
+	})
+
 	t.Run("a plan that cannot be read is a problem, not no claim", func(t *testing.T) {
 		t.Parallel()
 		_, x, z := claimedPlan(t)

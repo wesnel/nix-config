@@ -425,10 +425,14 @@ func claimLines(name string, states []ClaimState, problems []string) []string {
 		case s.Plan != name:
 			out = append(out, fmt.Sprintf("Claimed by %s on %s: %s settles this plan to it at its next sync or pickup, asking first about work done here since. To keep the work here, withdraw it on %s: `agent-plan withdraw %s`",
 				s.Plan, s.Host, host, s.Host, s.Plan))
-		case s.Withdrawn:
-			out = append(out, fmt.Sprintf("Claim on %s withdrawn: %s goes on with it.", s.Claims, host))
+		// Synced comes first: a withdrawal logged before this host pulled
+		// the owner's settling leaves both, and the work is then this plan's.
+		case s.Synced && s.Withdrawn:
+			out = append(out, fmt.Sprintf("Claims %s: %s settled it to this plan before the withdrawal reached it, so the work is this plan's. To move it back, pick this plan up on %s: `agent-plan pickup %s`", s.Claims, host, host, s.Plan))
 		case s.Synced:
 			out = append(out, fmt.Sprintf("Claims %s: %s settled it to this plan.", s.Claims, host))
+		case s.Withdrawn:
+			out = append(out, fmt.Sprintf("Claim on %s withdrawn: %s goes on with it.", s.Claims, host))
 		default:
 			out = append(out, fmt.Sprintf("Claims %s: %s has not settled it to this plan, as this host's copy shows; it does at its next sync or pickup.", s.Claims, host))
 		}
