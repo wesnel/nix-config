@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,19 +158,31 @@ func TestPickupForeign(t *testing.T) {
 		}
 		ctx := testCtx(t)
 		top := repoDir(t)
-		// The fake answers only one read of all origin's refs, so a check
-		// per branch would fail and name both.
 		answerIn(ctx, t, top,
 			gittest.Reply{Args: []string{"remote", "get-url", "origin"}, Stdout: "https://github.com/o/r.git\n"},
 			gittest.Reply{Args: []string{"for-each-ref", "--format=%(refname)", "refs/remotes/origin/"}, Stdout: "refs/remotes/origin/main\nrefs/remotes/origin/loop\n"},
 			gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"},
 				Stdout: top + "/.git\n" + top + "/.git\n"})
+		a := ctx.Value(answersKey{}).(*answers)
+		a.mu.Lock()
+		script := a.byDir[top]
+		var reads atomic.Int32
+		a.byDir[top] = func(dir string, env []string, in []byte, args []string) ([]byte, string, int) {
+			if len(args) > 0 && args[0] == "for-each-ref" {
+				reads.Add(1)
+			}
+			return script(dir, env, in, args)
+		}
+		a.mu.Unlock()
 		out, err := c.Pickup(ctx, x.file(""), PickupOptions{Session: "claude:fresh", Worktree: top}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out, "flag is not on origin") || strings.Contains(out, "loop is not on origin") {
 			t.Errorf("want a warning of flag alone:\n%s", out)
+		}
+		if n := reads.Load(); n != 1 {
+			t.Errorf("origin's refs read %d times, want once for both branches", n)
 		}
 	})
 
