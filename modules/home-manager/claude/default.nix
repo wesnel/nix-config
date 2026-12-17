@@ -888,7 +888,9 @@ in {
 
         # A shell call that failed: when the sandbox refused git a write
         # under .git/worktrees/NAME, names the fix, entering that worktree
-        # with EnterWorktree, and prints nothing for any other failure.
+        # with EnterWorktree or, from a session in another worktree,
+        # starting a fresh session there with agent-spawn; prints nothing
+        # for any other failure.
         hooks.PostToolUseFailure = [
           {
             matcher = "Bash";
