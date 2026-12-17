@@ -64,14 +64,18 @@ func (l leftOver) ids() []string { return slices.Concat(l.steps, l.followups, l.
 // run left, so a run stopped anywhere is finished by running it again,
 // and a run with nothing left to move changes nothing. It refuses while a
 // part's steps are open, since a part's work is its sub-agent's to settle
-// or hand back, a plan with nothing to carry, and another host's plan,
-// whose work Config.Pickup takes to this host instead.
+// or hand back, a plan with nothing to carry, another host's plan,
+// whose work Config.Pickup takes to this host instead, and, once
+// settleClaimed has settled it there, a plan another host's pickup claimed.
 func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time.Time) (Carried, error) {
 	old, err := c.Open(plan)
 	if err != nil {
 		return Carried{}, err
 	}
 	if err := old.checkOwn(); err != nil {
+		return Carried{}, err
+	}
+	if err := c.settleClaimed(old, now); err != nil {
 		return Carried{}, err
 	}
 	left, err := old.leftOver()
@@ -95,6 +99,23 @@ func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time
 	}
 	return Carried{Plan: target.file(""), ID: target.Name, From: old.Name, Steps: left.steps, Followups: left.followups,
 		Questions: left.questions, Unlinked: unlinked, Prompt: pickupPrompt(target)}, nil
+}
+
+// settleClaimed settles old to another host's claim on it, as applyClaims
+// does, and then refuses, naming the claiming plan, when old is settled to
+// one: its work went there, so a carry here would copy it twice. A claim
+// that lost to old's own carry elsewhere leaves that carry to finish.
+func (c Config) settleClaimed(old Plan, now time.Time) error {
+	foreign, _ := c.claims(old.Name)
+	lines := settleClaims(foreign, now)
+	to := old.CarriedTo()
+	i := slices.IndexFunc(foreign, func(cl claim) bool { return cl.z.Name == to })
+	if i < 0 {
+		return nil
+	}
+	z := foreign[i].z
+	return refusal.New("%s%s is settled to %s, which %s's pickup claimed it for, so its work goes on there. To take it back, pick that plan up here: `agent-plan pickup %s`",
+		strings.Join(append(lines, ""), "\n"), old.Name, z.Name, z.Host, z.file(""))
 }
 
 // takeWork is a carry's taking half: it finds or makes the plan old's work

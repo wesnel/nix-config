@@ -552,6 +552,43 @@ func TestApplyClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("the owner's carry settles the plan to the claim and refuses", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		before, err := c.ownPlans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Carry(testCtx(t), x.file(""), CarryOptions{}, applied)
+		if err == nil || !strings.Contains(err.Error(), z.Name) {
+			t.Errorf("carry of a claimed plan: %v, want a refusal naming %s", err, z.Name)
+		}
+		if x.CarriedTo() != z.Name {
+			t.Errorf("CARRIED_TO %q, want %s", x.CarriedTo(), z.Name)
+		}
+		if after, err := c.ownPlans(); err != nil || len(after) != len(before) {
+			t.Errorf("carry made a plan here: %d plans, was %d (%v)", len(after), len(before), err)
+		}
+	})
+
+	// A claim that lost to the owner's own carry leaves that carry to be
+	// finished, as a carry stopped before it settled the plan.
+	t.Run("the owner's carry of a plan carried elsewhere goes on", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		if err := x.markCarried(other, later); err != nil {
+			t.Fatal(err)
+		}
+		to, err := c.Carry(testCtx(t), x.file(""), CarryOptions{}, applied)
+		if err != nil {
+			t.Fatalf("carry: %v", err)
+		}
+		if to.ID != other.Name || x.CarriedTo() != other.Name {
+			t.Errorf("carried to %s, CARRIED_TO %q, want %s, not %s", to.ID, x.CarriedTo(), other.Name, z.Name)
+		}
+	})
+
 	// Each scan of the other hosts' plans names one it could not open, so
 	// the count of those lines is the count of scans.
 	t.Run("the owner's pickup reads the other hosts' plans once", func(t *testing.T) {

@@ -396,8 +396,10 @@ have (see status) is refused and writes nothing.
                      question DROPPED; PLAN then takes no new work. Run
                      again, it finishes a run that stopped and otherwise
                      changes nothing. Refused while a part's steps are open,
-                     for a plan with nothing open, and for another host's
-                     plan, whose work pickup takes to this host
+                     for a plan with nothing open, for another host's
+                     plan, whose work pickup takes to this host, and,
+                     once it has settled PLAN to it, for a plan another
+                     host's pickup claimed
   related PLAN [--json]
                      the plans, any host's, related to PLAN, and why, as
                      "- hard|soft [linked] NAME (TITLE): EVIDENCE"; writes
