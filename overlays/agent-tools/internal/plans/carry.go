@@ -144,7 +144,7 @@ func (c Config) takeWork(ctx context.Context, old Plan, left leftOver, o CarryOp
 // plan, so its owner can run it from the target alone. A plan already
 // settled to target, every carried item's keyword written, is left
 // without taking its lock, so a Sync applying each standing claim again
-// reads each plan once and writes nothing.
+// writes nothing.
 func (p Plan) settleTo(target Plan, now time.Time) error {
 	list, own, err := p.itemsAndEvents()
 	if err != nil {

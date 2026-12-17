@@ -221,8 +221,9 @@ func settleClaims(claims []claim, now time.Time) []string {
 	return lines
 }
 
-// apply settles x to z. Work x's host did after the claim on items z
-// holds is first a question in x naming z, which a rerun finds again.
+// apply settles x to z. It first lists every event of x's log after the
+// claim's watermark, on any item, in a question in x naming z, which a
+// rerun finds again.
 // An x already carried to z is settled again, which finishes a settling
 // cut short and changes nothing otherwise; one carried elsewhere is left.
 func (cl claim) apply(now time.Time) (string, error) {
