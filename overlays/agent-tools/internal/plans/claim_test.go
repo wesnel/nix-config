@@ -963,14 +963,22 @@ func TestWithdraw(t *testing.T) {
 // of which is pending. The plans are made once, for every sub-benchmark,
 // and only read by them but sync, which runs last since it applies the
 // pending claim. The claims are made by real pickups; the plans no one
-// claims are copies of one plan per host, padded to at least 6 KB, about
-// the median plan's size, since the scan parses each whole file.
+// claims are copies of one plan per host. Every plan is at least 6 KB,
+// about the median plan's size: the scan reads only each plan's first
+// heading, but status reads its own plan whole, and Sync settles each
+// claimed pair by reading both whole.
 func BenchmarkClaims(b *testing.B) {
 	c := testConfig(b)
 	ctx := testCtx(b)
 	away := Config{Dir: c.Dir, Host: "away"}
+	// A Goal of 6 KB, which the pickup carries into Z with the step.
+	goal := strings.Repeat("Run each item of the loop once, and let its flag turn the loop off.\n", 90) +
+		"Builds on: the loop.\nQualities: none moves.\nLikely next changes: a second flag."
 	claim := func(i int) {
 		x := newPlanIn(ctx, b, c, fmt.Sprintf("claimed%d", i))
+		if _, err := x.SetSection("", "Goal", goal, day); err != nil {
+			b.Fatal(err)
+		}
 		if _, err := x.AddEntry(EntryOptions{Section: "Steps", Title: "Add the loop", Text: "Done when it runs."}, day); err != nil {
 			b.Fatal(err)
 		}
@@ -1022,14 +1030,35 @@ func BenchmarkClaims(b *testing.B) {
 			}
 		}
 	})
-	b.Run("status", func(b *testing.B) {
-		x, err := c.Open(filepath.Join(c.Dir, fmt.Sprintf("%s-claimed50.box.org", day.Format("20060102150405"))))
+	file := filepath.Join(c.Dir, fmt.Sprintf("%s-claimed50.box.org", day.Format("20060102150405")))
+	// What reading the claims adds to status and brief.
+	b.Run("claims", func(b *testing.B) {
+		x, err := c.Open(file)
 		if err != nil {
 			b.Fatal(err)
 		}
 		for b.Loop() {
 			if states, problems := x.Claims(); len(states) != 1 || len(problems) != 0 {
 				b.Fatalf("claims %v, problems %q", states, problems)
+			}
+		}
+	})
+	// What agent-plan status does after its Pull, which reaches origin
+	// and is left out: open the plan, read its status and claims, and
+	// render them.
+	b.Run("status", func(b *testing.B) {
+		for b.Loop() {
+			x, err := c.Open(file)
+			if err != nil {
+				b.Fatal(err)
+			}
+			s, err := x.Status()
+			if err != nil {
+				b.Fatal(err)
+			}
+			s = x.WithClaims(s)
+			if len(s.Claims) != 1 || len(s.ClaimProblems) != 0 || s.Org() == "" {
+				b.Fatalf("claims %v, problems %q", s.Claims, s.ClaimProblems)
 			}
 		}
 	})
