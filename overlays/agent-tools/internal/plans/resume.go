@@ -71,9 +71,15 @@ func (p Plan) ResumeBrief(now time.Time, limit int) (string, error) {
 		head.WriteString(clip(line, 600) + "\n")
 	}
 	states, problems := p.Claims()
+	var claims []string
 	for _, line := range claimLines(p.Name, states, problems) {
-		head.WriteString(clip(line, 600) + "\n")
+		claims = append(claims, clip(line, 600))
 	}
+	// The claims share a quarter of the limit, so many of them cannot
+	// push the Goal past it.
+	head.WriteString(fitLines(claims, limit/4, func(rest []string) string {
+		return fmt.Sprintf("%d more claim lines: `agent-plan status %s` lists them.", len(rest), p.Name)
+	}))
 	head.WriteString("Goal:\n" + clip(strings.TrimRight(goal, "\n"), limit/4) + "\n")
 
 	p.resumeQuestions(&head, qs, limit)

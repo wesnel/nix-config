@@ -1356,9 +1356,12 @@ func runBrief(resume bool, stdout io.Writer, report func(any, error) int, wantPl
 	if !ok {
 		return 2
 	}
-	brief, err := p.Brief(time.Now())
+	var brief string
+	var err error
 	if resume {
 		brief, err = p.ResumeBrief(time.Now(), plans.ResumeLimit)
+	} else {
+		brief, err = p.Brief(time.Now())
 	}
 	if err != nil {
 		return report(nil, err)

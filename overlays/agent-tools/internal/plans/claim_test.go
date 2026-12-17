@@ -740,6 +740,29 @@ func TestClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("many claim problems leave the resume brief its goal", func(t *testing.T) {
+		t.Parallel()
+		_, x := awayPlan(t)
+		for i := range 120 {
+			name := filepath.Join(filepath.Dir(x.file("")), fmt.Sprintf("20261016%06d-unreadable-plan-with-a-long-name.box.org", i))
+			if err := os.WriteFile(name, nil, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		goal, err := x.Goal("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _, _ := strings.Cut(goal, "\n")
+		got, err := x.ResumeBrief(later, ResumeLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, "Could not") || !strings.Contains(got, "Goal:\n"+first) {
+			t.Errorf("resume brief does not name the problems and keep the goal %q:\n%s", first, got)
+		}
+	})
+
 	t.Run("a claim that cannot be applied is a problem, not a pending claim", func(t *testing.T) {
 		t.Parallel()
 		_, x, z := claimedPlan(t)
