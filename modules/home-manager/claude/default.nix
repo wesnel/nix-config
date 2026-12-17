@@ -159,7 +159,9 @@ with lib; let
   # denied reads leave visible, as the host sandbox allows: with sockets
   # blocked, Claude Code's seccomp helper needs a capability that Ubuntu's
   # AppArmor profile for /usr/bin/bwrap denies, and every Bash call fails
-  # before it runs. A sandbox no project can loosen, and no exclusions,
+  # before it runs. So the denied reads there add hostControlSockets, each
+  # of which code from the change under review could use to act as the
+  # operator on the host. A sandbox no project can loosen, and no exclusions,
   # allow rules or hooks; through a gateway, its settings too, and with the
   # collector, its telemetry. Each reviewer's hook rides in its agent entry.
   reviewerSettings =
@@ -170,7 +172,7 @@ with lib; let
             enabled = true;
             failIfUnavailable = true;
             allowUnsandboxedCommands = false;
-            filesystem.denyRead = hostSandbox.filesystem.denyRead;
+            filesystem.denyRead = hostSandbox.filesystem.denyRead ++ optionals (!darwin) hostControlSockets;
             network =
               {allowedDomains = hostSandbox.network.allowedDomains;}
               // optionalAttrs (!darwin) {allowAllUnixSockets = true;};
@@ -182,6 +184,22 @@ with lib; let
       jq -e . <<<"$json" > $out
       jq -e '.sandbox.excludedCommands == null and .permissions.allow == null and .hooks == null' $out > /dev/null
     '';
+
+  # Linux sockets that control the host (containers, system services, the
+  # Nix daemon, a local SSH server), by path: a socket named nowhere here
+  # stays reachable from a headless reviewer. /var/run is /run. Claude
+  # Code's own proxy sockets under /tmp must stay reachable.
+  hostControlSockets = [
+    "/run/docker.sock"
+    "/run/ngrok/docker.sock"
+    "/run/containerd"
+    "/run/dbus"
+    "/run/snapd.socket"
+    "/run/snapd-snap.socket"
+    "/run/lxd-installer.socket"
+    "/run/ssh-unix-local"
+    "/nix/var/nix/daemon-socket"
+  ];
 
   # Read is not hooked, so credentials are denied it by rule: each path a
   # prefix, so one rule matches a file whose name it starts, and another
