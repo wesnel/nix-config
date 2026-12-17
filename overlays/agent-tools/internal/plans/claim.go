@@ -3,6 +3,7 @@ package plans
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -391,7 +392,12 @@ func (p Plan) claimsFrom(scan *claimScan) ([]ClaimState, []string) {
 	var refused error
 	checked := false
 	for _, cl := range scan.claims {
-		if props[propCarriedTo] == cl.z.Name {
+		switch to := props[propCarriedTo]; to {
+		case cl.z.Name:
+			continue
+		case "":
+		default:
+			problems = append(problems, fmt.Sprintf("%s on %s claims this plan, but its work was carried to %s, so the claim will not be applied. Withdraw it on %s: `agent-plan withdraw %s`", cl.z.Name, cl.z.Host, to, cl.z.Host, cl.z.file("")))
 			continue
 		}
 		if !checked {
@@ -421,7 +427,13 @@ func (p Plan) claimMade(props map[string]string) ([]ClaimState, []string) {
 	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
 		return nil, nil
 	}
-	fromProps, err := planHeading(Plan{Dir: p.Dir, Name: from}.file(""))
+	// The owner's scan opens only a plan with both files, so one without
+	// its log is never settled.
+	x := Plan{Dir: p.Dir, Name: from}
+	fromProps, err := planHeading(x.file(""))
+	if err == nil {
+		_, err = os.Stat(x.log())
+	}
 	if err != nil {
 		return nil, []string{fmt.Sprintf("Could not read %s to see whether it was settled to %s: %v", from, p.Name, err)}
 	}

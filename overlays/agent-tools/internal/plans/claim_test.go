@@ -788,6 +788,31 @@ func TestClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("a claimed plan carried elsewhere is a problem, not a pending claim", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		if err := x.markCarried(other, later); err != nil {
+			t.Fatal(err)
+		}
+		states, problems := x.Claims()
+		if len(states) != 0 || len(problems) != 1 || !strings.Contains(problems[0], z.Name) || !strings.Contains(problems[0], other.Name) {
+			t.Errorf("claims %+v, problems %q, want no claim and a problem naming %s and %s", states, problems, z.Name, other.Name)
+		}
+	})
+
+	t.Run("a claimed plan without its log is a problem, not an unsettled claim", func(t *testing.T) {
+		t.Parallel()
+		_, x, z := claimedPlan(t)
+		if err := os.Remove(x.log()); err != nil {
+			t.Fatal(err)
+		}
+		states, problems := z.Claims()
+		if len(states) != 0 || !slices.ContainsFunc(problems, func(l string) bool { return strings.Contains(l, x.Name) }) {
+			t.Errorf("claims %+v, problems %q, want no claim and a problem naming %s", states, problems, x.Name)
+		}
+	})
+
 	t.Run("an unreadable plan carried from leaves the claims on this one", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
