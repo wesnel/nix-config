@@ -434,7 +434,8 @@ up, and last logs a `claimed` event on Z, writing nothing of X's; a Z
 without one is half-made, and the next pickup of X finishes it. It names
 X's branches origin lacks, which stay on X's host, or says it could not
 check. X's host settles X
-to Z at its next sync or pickup, as a carry would; work logged in X
+to Z at its next sync, pickup or carry of X, as a carry would, and that
+carry then refuses, naming Z; work logged in X
 since the claim first becomes a question in X. Until then, `status` and
 `brief` on either host show the claim. Meanwhile X and Z each give new
 items their own next IDs, so one ID can name different items in each:
