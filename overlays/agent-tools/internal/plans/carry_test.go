@@ -439,6 +439,7 @@ func TestCarry(t *testing.T) {
 		}
 		for name, stop := range stages {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				c, p := carryFixture(t)
 				stop(t, c, p)
 				got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
