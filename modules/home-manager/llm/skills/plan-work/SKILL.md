@@ -428,8 +428,9 @@ from its ready steps. A plan halted after planning is picked up as it
 stands, without a carry.
 
 Another host's plan X is picked up the same way, and claimed: pickup
-takes X's open work into a plan Z of this host carried from X, logs a
-`claimed` event on Z, and picks Z up, writing nothing of X's. It names
+takes X's open work into a plan Z of this host carried from X, picks Z
+up, and last logs a `claimed` event on Z, writing nothing of X's; a Z
+without one is half-made, and the next pickup of X finishes it. It names
 X's branches origin lacks, which stay on X's host, or says it could not
 check. X's host settles X
 to Z at its next sync or pickup, as a carry would; work logged in X
