@@ -988,7 +988,7 @@ func matchPlan(props map[string]string, o FindOptions, worktree string) []string
 		}
 	}
 	for _, v := range worktrees {
-		if worktree != "" && filepath.Clean(v) == worktree {
+		if worktree != "" && (filepath.Clean(v) == worktree || resolved(v) == worktree) {
 			matched = append(matched, "worktree")
 			break
 		}

@@ -1036,13 +1036,15 @@ in {
             # Holds every session to the baseline: what is the operator's to do.
             # A reviewer agent's own hook adds its reading rules. Every tool
             # that runs a command or writes a file belongs here: Monitor runs a
-            # shell command as Bash does, and ExitWorktree can delete a
-            # worktree and its branch. MCP tools are held to the guard's
+            # shell command as Bash does, ExitWorktree can delete a worktree
+            # and its branch, and EnterWorktree grants writes to a worktree's
+            # git directory, so it is refused for another session's or
+            # agent's worktree. MCP tools are held to the guard's
             # mcp.json: on a server it lists, reads pass, listed writes ask and
             # the rest are refused; every tool on a server it does not list
             # asks. A hook that cannot run, or input it cannot read, denies.
             {
-              matcher = "Bash|Monitor|ExitWorktree|Edit|Write|MultiEdit|NotebookEdit|Artifact|mcp__.*";
+              matcher = "Bash|Monitor|EnterWorktree|ExitWorktree|Edit|Write|MultiEdit|NotebookEdit|Artifact|mcp__.*";
               hooks = [
                 {
                   type = "command";
