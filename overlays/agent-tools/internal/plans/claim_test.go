@@ -739,6 +739,44 @@ func TestClaims(t *testing.T) {
 			t.Errorf("claims %+v, problems %q, want no claim and a problem naming %s", states, problems, x.Name)
 		}
 	})
+
+	t.Run("a claim that cannot be applied is a problem, not a pending claim", func(t *testing.T) {
+		t.Parallel()
+		_, x, z := claimedPlan(t)
+		if _, err := x.AddEntry(EntryOptions{Section: "Distribution", Title: "A part"}, later); err != nil {
+			t.Fatal(err)
+		}
+		states, problems := x.Claims()
+		if len(states) != 0 || len(problems) != 1 || !strings.Contains(problems[0], z.Name) || !strings.Contains(problems[0], "P1") {
+			t.Errorf("claims %+v, problems %q, want no claim and a problem naming %s and the open part", states, problems, z.Name)
+		}
+	})
+
+	t.Run("an unreadable plan carried from leaves the claims on this one", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		if _, err := c.Pickup(testCtx(t), z.file(""), PickupOptions{Session: "claude:back"}, applied); err != nil {
+			t.Fatal(err)
+		}
+		mine, err := c.ownPlans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(mine, func(p Plan) bool { return p.Name != x.Name })
+		if len(mine) != 2 || i < 0 {
+			t.Fatalf("this host has plans %v, want %s and the one claiming %s", mine, x.Name, z.Name)
+		}
+		w := mine[i]
+		if err := os.Chmod(x.file(""), 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(x.file(""), 0o644) })
+		states, problems := z.Claims()
+		want := ClaimState{Plan: w.Name, Host: c.Host, Claims: z.Name}
+		if !slices.Contains(states, want) || !slices.ContainsFunc(problems, func(l string) bool { return strings.Contains(l, x.Name) }) {
+			t.Errorf("claims %+v, problems %q, want %+v and a problem naming %s", states, problems, want, x.Name)
+		}
+	})
 }
 
 // A claim is withdrawn on the host that made it, keeping the claiming

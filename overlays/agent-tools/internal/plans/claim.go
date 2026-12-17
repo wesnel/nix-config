@@ -374,38 +374,59 @@ type claimScan struct {
 }
 
 // claimsFrom are p's Claims, taking the other hosts' claims on p from
-// scan, or scanning for them when scan is nil.
+// scan, or scanning for them when scan is nil. A plan it cannot read, and
+// a claim on p that apply would refuse, are problems, never states.
 func (p Plan) claimsFrom(scan *claimScan) ([]ClaimState, []string) {
 	props, err := planHeading(p.file(""))
 	if err != nil {
 		return nil, []string{fmt.Sprintf("Could not read %s for its claims: %v", p.Name, err)}
 	}
-	var out []ClaimState
-	if from := props[propCarriedFrom]; from != "" && from[strings.LastIndex(from, ".")+1:] != p.Host {
-		events, err := p.Events()
-		if err != nil {
-			return nil, []string{fmt.Sprintf("Could not read %s's log for its claim: %v", p.Name, err)}
-		}
-		if slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
-			fromProps, err := planHeading(Plan{Dir: p.Dir, Name: from}.file(""))
-			if err != nil {
-				return nil, []string{fmt.Sprintf("Could not read %s to see whether it was settled to %s: %v", from, p.Name, err)}
-			}
-			out = append(out, ClaimState{Plan: p.Name, Host: p.Host, Claims: from,
-				Synced:    fromProps[propCarriedTo] == p.Name,
-				Withdrawn: !claimStands(events)})
-		}
-	}
+	out, problems := p.claimMade(props)
 	if scan == nil {
-		claims, problems := Config{Dir: p.Dir, Host: p.Host}.claims(p.Name)
-		scan = &claimScan{claims: claims, problems: problems}
+		claims, found := Config{Dir: p.Dir, Host: p.Host}.claims(p.Name)
+		scan = &claimScan{claims: claims, problems: found}
 	}
+	problems = append(problems, scan.problems...)
+	var refused error
+	checked := false
 	for _, cl := range scan.claims {
-		if props[propCarriedTo] != cl.z.Name {
-			out = append(out, ClaimState{Plan: cl.z.Name, Host: cl.z.Host, Claims: p.Name})
+		if props[propCarriedTo] == cl.z.Name {
+			continue
 		}
+		if !checked {
+			_, refused = p.leftOver()
+			checked = true
+		}
+		if refused != nil {
+			problems = append(problems, fmt.Sprintf("%s on %s claims this plan, but it cannot be settled to it: %v", cl.z.Name, cl.z.Host, refused))
+			continue
+		}
+		out = append(out, ClaimState{Plan: cl.z.Name, Host: cl.z.Host, Claims: p.Name})
 	}
-	return out, scan.problems
+	return out, problems
+}
+
+// claimMade is the claim p, a plan of props, makes on another host's
+// plan it was carried from, if any, and what kept it from being read.
+func (p Plan) claimMade(props map[string]string) ([]ClaimState, []string) {
+	from := props[propCarriedFrom]
+	if from == "" || from[strings.LastIndex(from, ".")+1:] == p.Host {
+		return nil, nil
+	}
+	events, err := p.Events()
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Could not read %s's log for its claim: %v", p.Name, err)}
+	}
+	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
+		return nil, nil
+	}
+	fromProps, err := planHeading(Plan{Dir: p.Dir, Name: from}.file(""))
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Could not read %s to see whether it was settled to %s: %v", from, p.Name, err)}
+	}
+	return []ClaimState{{Plan: p.Name, Host: p.Host, Claims: from,
+		Synced:    fromProps[propCarriedTo] == p.Name,
+		Withdrawn: !claimStands(events)}}, nil
 }
 
 // WithClaims is s, the status of p, with p's Claims and the plans that
