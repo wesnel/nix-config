@@ -512,7 +512,9 @@ have (see status) is refused and writes nothing.
   sync [--pull] [--settle DURATION]
                      take the other hosts' plans by fast-forwarding the
                      checked-out branch; then, if HEAD holds the remote's
-                     branch, commit this host's plan files and workstreams
+                     branch, settle the claims other hosts' pickups made on
+                     this host's plans, as a carry would, and commit this
+                     host's plan files and workstreams
                      and nothing else
                      onto it, authored by the git user.name and user.email
                      (agent-plan sync <agent-plan@HOST.invalid> where there

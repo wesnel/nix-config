@@ -633,7 +633,10 @@ runs `agent-plan sync`: it first takes the other hosts' plans by fast-forwarding
 checked-out branch to the remote's. Then, only if HEAD holds the remote's
 branch, it commits this host's plan files, unsigned, as "Sync plans from
 HOST", on top of the remote's branch, building the commit in an index of
-its own, pushes that commit, and fast-forwards again. Sync authors
+its own, pushes that commit, and fast-forwards again. Before committing,
+it settles each claim another host's pickup made on this host's plans,
+writing those plans as a carry would, and logs what it settled or could
+not. Sync authors
 the commit as the notes clone's `user.name` and `user.email`, so GitHub
 links it to the operator's account, and falls back to
 `agent-plan sync <agent-plan@HOST.invalid>` as author where git has no
