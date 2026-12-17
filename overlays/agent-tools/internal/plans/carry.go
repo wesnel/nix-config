@@ -577,15 +577,9 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		had, err := p.Events()
+		logged, err := p.loggedFrom(old)
 		if err != nil {
 			return err
-		}
-		logged := map[string]bool{}
-		for _, e := range had {
-			if strings.HasSuffix(e.Summary, carriedFromSuffix(old)) {
-				logged[e.Item] = true
-			}
 		}
 		var events []Event
 		for _, s := range []struct {
@@ -597,9 +591,6 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 				return err
 			}
 			events = append(events, toLog...)
-			if len(block) == 0 {
-				continue
-			}
 			if err := l.appendToSection(s.section, block); err != nil {
 				return err
 			}
@@ -613,15 +604,34 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 	})
 }
 
+// loggedFrom are the IDs of the plan's events that log an item carried
+// from old.
+func (p Plan) loggedFrom(old Plan) (map[string]bool, error) {
+	had, err := p.Events()
+	if err != nil {
+		return nil, err
+	}
+	logged := map[string]bool{}
+	for _, e := range had {
+		if strings.HasSuffix(e.Summary, carriedFromSuffix(old)) {
+			logged[e.Item] = true
+		}
+	}
+	return logged, nil
+}
+
 // carriedBlock is the entries of ids, from old's file lines from, that
 // items does not hold yet, as carriedEntry carries them, and the event of
 // kind that logs each id logged does not hold, so a rerun after a run
 // stopped between writing the entries and logging them logs the rest.
+// An id items holds under another title is the target's own item, which
+// took the same ID; it is neither copied nor logged, so settling leaves
+// old's item open.
 func carriedBlock(old Plan, from, ids []string, items map[string]item, logged map[string]bool, carried []string, kind string, now time.Time) ([]string, []Event, error) {
 	var block []string
 	var events []Event
 	for _, id := range ids {
-		_, held := items[id]
+		have, held := items[id]
 		if held && logged[id] {
 			continue
 		}
@@ -630,11 +640,15 @@ func carriedBlock(old Plan, from, ids []string, items map[string]item, logged ma
 			return nil, nil, refusal.New("%s has no heading for %s, which it was to carry. Run `agent-plan status %s` and report what it lists", old.file(""), id, old.file(""))
 		}
 		entry := carriedEntry(relevel(slices.Clone(from[at:subtreeEnd(from, at)]), 3), orderedBefore(from, at), carried, now)
+		title := lineTitle(entry[0], planKeywords)
+		if held && sectionTitle(have.heading) != title {
+			continue
+		}
 		if !held {
 			block = append(block, entry...)
 		}
 		if !logged[id] {
-			events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + carriedFromSuffix(old)})
+			events = append(events, Event{Kind: kind, Item: id, Summary: title + carriedFromSuffix(old)})
 		}
 	}
 	return block, events, nil
@@ -685,8 +699,11 @@ func orderedBefore(lines []string, at int) []string {
 }
 
 // appendToSection writes block at the end of the plan file's `** name`
-// section, refusing a file without one.
+// section, refusing a file without one; an empty block writes nothing.
 func (l *lockedPlan) appendToSection(name string, block []string) error {
+	if len(block) == 0 {
+		return nil
+	}
 	file := l.p.file("")
 	return l.edit(file, func(lines []string) ([]string, error) {
 		_, end, ok := section(lines, name)

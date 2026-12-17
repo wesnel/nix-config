@@ -827,22 +827,54 @@ func TestCarryHalves(t *testing.T) {
 	}
 }
 
-// A taking half stopped after writing an item's heading and before
-// logging it is finished by running it again, so the settling half
-// settles that item too.
-func TestTakeAfterHeadingOnly(t *testing.T) {
+// A taking half run where the target already holds an item's ID settles
+// that item only when the target's entry is the one it carried.
+func TestTakeHeld(t *testing.T) {
 	t.Parallel()
-	c, old := carryFixture(t)
-	target := newPlan(t, c, "take")
-	addItems(t, target.file(""), "** Steps", "S2")
-	if err := target.take(old, leftOver{steps: []string{"S2"}}, later); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.settleTo(target, later); err != nil {
-		t.Fatal(err)
-	}
-	if got := itemKeywords(t, old); !slices.Contains(strings.Split(got, ", "), "S2 CARRIED") {
-		t.Errorf("after settling, the old plan's S2 is not carried: %s", got)
+	for _, tc := range []struct {
+		name, heading string
+		carried       bool
+	}{
+		// A run stopped after writing the heading and before logging it
+		// is finished by running it again.
+		{"interrupted copy", "*** TODO Add the flag", true},
+		// The target made a step of its own that took the same ID.
+		{"other item with the ID", "*** TODO Pin the version", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, old := carryFixture(t)
+			target := newPlan(t, c, "take")
+			file := target.file("")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Replace(string(data), "** Steps\n", "** Steps\n"+tc.heading+"\n:PROPERTIES:\n:CUSTOM_ID: S2\n:END:\n", 1)
+			if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := target.take(old, leftOver{steps: []string{"S2", "S3"}}, later); err != nil {
+				t.Fatal(err)
+			}
+			if err := old.settleTo(target, later); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(itemKeywords(t, old), ", ")
+			if !slices.Contains(got, "S3 CARRIED") {
+				t.Fatalf("after settling, the old plan's S3 is not carried: %q", got)
+			}
+			if slices.Contains(got, "S2 CARRIED") != tc.carried {
+				t.Errorf("after settling, the old plan's S2 carried is %v, want %v: %v", !tc.carried, tc.carried, got)
+			}
+			after, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(after), tc.heading+"\n") {
+				t.Errorf("the target's own S2 heading %q changed:\n%s", tc.heading, after)
+			}
+		})
 	}
 }
 
