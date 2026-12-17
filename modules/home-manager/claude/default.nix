@@ -161,7 +161,9 @@ with lib; let
   # AppArmor profile for /usr/bin/bwrap denies, and every Bash call fails
   # before it runs. So the denied reads there add hostControlSockets, each
   # of which code from the change under review could use to act as the
-  # operator on the host. A sandbox no project can loosen, and no exclusions,
+  # operator on the host. A reviewer that runs the change's code also has
+  # /tmp and /run hidden, but for its own directories, by agent-review's
+  # runSandbox. A sandbox no project can loosen, and no exclusions,
   # allow rules or hooks; through a gateway, its settings too, and with the
   # collector, its telemetry. Each reviewer's hook rides in its agent entry.
   reviewerSettings =

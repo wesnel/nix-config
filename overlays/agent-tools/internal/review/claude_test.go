@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -111,8 +112,21 @@ func TestClaudeRunsCode(t *testing.T) {
 			if err := json.Unmarshal([]byte(settings), &got); err != nil {
 				t.Fatalf("--settings %q is no JSON: %v", settings, err)
 			}
-			if err := json.Unmarshal([]byte(`{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/secret"],
-				"allowWrite":["`+gocache+`","`+gomod+`"],"denyWrite":["/repo/.git"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
+			filesystem := `"denyRead":["/secret"],"allowWrite":["` + gocache + `","` + gomod + `"]`
+			if runtime.GOOS == "linux" {
+				i := slices.IndexFunc(environ, func(kv string) bool { return strings.HasPrefix(kv, "TMPDIR=") })
+				if i < 0 {
+					t.Fatal("the environment lacks TMPDIR")
+				}
+				tmp := strings.TrimPrefix(environ[i], "TMPDIR=")
+				if _, err := os.Stat(tmp); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the run's TMPDIR %s outlived it: %v", tmp, err)
+				}
+				filesystem = `"denyRead":["/secret","/tmp","/run"],"allowRead":["` + tmp + `","` + dir + `","/repo/.git","/run/current-system","/run/wrappers"],` +
+					`"allowWrite":["` + gocache + `","` + gomod + `","` + tmp + `"]`
+			}
+			if err := json.Unmarshal([]byte(`{"sandbox":{"enabled":true,"filesystem":{`+filesystem+
+				`,"denyWrite":["/repo/.git"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -202,11 +216,11 @@ func TestClaudeRunsCodeWithoutGitDir(t *testing.T) {
 	}
 }
 
-// The cache directory joins what the settings' sandbox already lets a
-// command write, and the git directory what it denies, each made where the
-// settings name none, and settings whose sandbox is no object are refused
-// rather than replaced.
-func TestWritableSettings(t *testing.T) {
+// Each path joins its list in the settings' sandbox filesystem, after what
+// the list already holds, each list and object made where the settings
+// name none, and settings whose sandbox is no object are refused rather
+// than replaced.
+func TestSandboxSettings(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, settings, want string }{
 		{name: "none", settings: `{"model":"m"}`,
@@ -221,12 +235,39 @@ func TestWritableSettings(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.settings), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := writableSettings(path, []string{"/c"}, []string{"/g"})
+			got, err := sandboxSettings(path, map[string][]string{"allowWrite": {"/c"}, "denyWrite": {"/g"}})
 			switch {
 			case c.want == "" && err == nil:
 				t.Errorf("%s was not refused: %s", c.settings, got)
 			case c.want != "" && got != c.want:
 				t.Errorf("%s with /c writable and /g not is %s (%v), want %s", c.settings, got, err, c.want)
+			}
+		})
+	}
+}
+
+// A code-running reviewer writes its caches and never its git directory.
+// On Linux, where its sandbox lets it reach every unix socket it can see,
+// it sees nothing of /tmp and /run, which hold other sessions' proxy
+// sockets and the host's control sockets, but its own temporary
+// directory, its run directory and its git directory, wherever those are.
+func TestRunSandbox(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		goos string
+		want map[string][]string
+	}{
+		{"linux", map[string][]string{
+			"allowWrite": {"/r/gocache", "/r/gomod", "/tmp/ar-1"}, "denyWrite": {"/g"},
+			"denyRead":  {"/tmp", "/run"},
+			"allowRead": {"/tmp/ar-1", "/r", "/g", "/run/current-system", "/run/wrappers"}}},
+		{"darwin", map[string][]string{
+			"allowWrite": {"/r/gocache", "/r/gomod"}, "denyWrite": {"/g"}}},
+	} {
+		t.Run(c.goos, func(t *testing.T) {
+			t.Parallel()
+			if got := runSandbox(c.goos, "/r", "/g", "/tmp/ar-1"); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the sandbox paths on %s are %v, want %v", c.goos, got, c.want)
 			}
 		})
 	}

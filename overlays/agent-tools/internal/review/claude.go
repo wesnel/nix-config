@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -131,9 +133,11 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 	permissions := []string{"--settings", config.Settings}
 	var vars []string
 	if c.RunsCode {
-		if permissions, vars, err = c.codePermissions(e, config); err != nil {
+		var cleanup func()
+		if permissions, vars, cleanup, err = c.codePermissions(e, config); err != nil {
 			return nil, err
 		}
+		defer cleanup()
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
@@ -189,35 +193,51 @@ func ClaudeRun(ctx context.Context, c Claude) (*CodexReply, error) {
 // told through guard.ReviewCheckoutVar. Its Go build and module caches are
 // its own, gocache and gomod beside the checkout, which worktree removes
 // with it, and the only paths the settings add to what
-// reviewer-settings.json's sandbox lets it write. --allowedTools takes one
+// reviewer-settings.json's sandbox lets it write, with, on Linux, its
+// TMPDIR, a directory of its own that cleanup removes once the run ends.
+// runSandbox says what else its sandbox adds. --allowedTools takes one
 // comma-separated value, followed by another flag so that it cannot take
 // the prompt as a rule too.
-func (c Claude) codePermissions(e env.Env, config delegateConfig) (flags, vars []string, err error) {
+func (c Claude) codePermissions(e env.Env, config delegateConfig) (flags, vars []string, cleanup func(), err error) {
 	rules := make([]string, 0, len(config.Commands)+len(c.Commands)+1)
 	for _, command := range slices.Concat(config.Commands, c.Commands) {
 		if strings.TrimSpace(command) == "" || strings.ContainsAny(command, ",()*") {
-			return nil, nil, fmt.Errorf("the reviewer command %q is empty or holds one of , ( ) *, "+
+			return nil, nil, nil, fmt.Errorf("the reviewer command %q is empty or holds one of , ( ) *, "+
 				"which Claude Code's allow rules cannot hold", command)
 		}
 		rules = append(rules, "Bash("+command+":*)")
 	}
 	if c.GitDir == "" {
-		return nil, nil, errors.New("a reviewer that runs code needs its checkout's git directory, to deny it writes")
+		return nil, nil, nil, errors.New("a reviewer that runs code needs its checkout's git directory, to deny it writes")
 	}
 	rules = append(rules, "Edit(/"+c.Checkout+"/**)")
-	gocache := filepath.Join(filepath.Dir(c.Checkout), "gocache")
-	gomod := filepath.Join(filepath.Dir(c.Checkout), "gomod")
+	run := filepath.Dir(c.Checkout)
+	gocache := filepath.Join(run, "gocache")
+	gomod := filepath.Join(run, "gomod")
 	for _, dir := range []string{gocache, gomod} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
-	settings, err := writableSettings(config.Settings, []string{gocache, gomod}, []string{c.GitDir})
-	if err != nil {
-		return nil, nil, err
+	vars = append(reviewerGoVars(e, gocache, gomod), guard.ReviewCheckoutVar+"="+c.Checkout)
+	var tmp string
+	cleanup = func() {}
+	if runtime.GOOS == "linux" {
+		// Claude Code's proxy sockets go in TMPDIR, and a unix socket's
+		// path holds at most 107 bytes, which a directory beside the
+		// checkout can leave too few of: hence a short one in TMPDIR.
+		if tmp, err = os.MkdirTemp(cmp.Or(e.Get("TMPDIR"), "/tmp"), "ar-"); err != nil {
+			return nil, nil, nil, err
+		}
+		cleanup = func() { _ = os.RemoveAll(tmp) }
+		vars = append(vars, "TMPDIR="+tmp)
 	}
-	return []string{"--settings", settings, "--allowedTools", strings.Join(rules, ",")},
-		append(reviewerGoVars(e, gocache, gomod), guard.ReviewCheckoutVar+"="+c.Checkout), nil
+	settings, err := sandboxSettings(config.Settings, runSandbox(runtime.GOOS, run, c.GitDir, tmp))
+	if err != nil {
+		cleanup()
+		return nil, nil, nil, err
+	}
+	return []string{"--settings", settings, "--allowedTools", strings.Join(rules, ",")}, vars, cleanup, nil
 }
 
 // reviewerGoVars point a reviewer's go at the caches gocache and gomod.
@@ -243,9 +263,34 @@ func reviewerGoVars(e env.Env, gocache, gomod string) []string {
 		"GOFLAGS=" + strings.TrimSpace(e.Get("GOFLAGS")+" -modcacherw")}
 }
 
-// writableSettings is the JSON of the settings file path with dirs added to
-// what its sandbox lets a command write and denied to what it does not.
-func writableSettings(path string, dirs, denied []string) (string, error) {
+// runSandbox is what a code-running reviewer's sandbox adds, by
+// sandbox.filesystem key, on goos: its caches in run to write, gitDir
+// never to write.
+//
+// On Linux, where reviewer-settings.json lets commands reach every unix
+// socket they can see, it also hides /tmp and /run, which hold other
+// Claude Code sessions' proxy sockets, whose allow lists are wider than
+// the reviewer's, and the host's control sockets, under names no deny
+// list can know in advance. It sees there only tmp, its TMPDIR, where
+// Claude Code puts its own proxy sockets, which its commands need; run
+// and gitDir, wherever they are; and the NixOS system profile and setuid
+// wrappers, which NixOS puts on PATH.
+func runSandbox(goos, run, gitDir, tmp string) map[string][]string {
+	add := map[string][]string{
+		"allowWrite": {filepath.Join(run, "gocache"), filepath.Join(run, "gomod")},
+		"denyWrite":  {gitDir},
+	}
+	if goos == "linux" {
+		add["allowWrite"] = append(add["allowWrite"], tmp)
+		add["denyRead"] = []string{"/tmp", "/run"}
+		add["allowRead"] = []string{tmp, run, gitDir, "/run/current-system", "/run/wrappers"}
+	}
+	return add
+}
+
+// sandboxSettings is the JSON of the settings file path with each list of
+// add appended to the sandbox.filesystem list of its key.
+func sandboxSettings(path string, add map[string][]string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -266,7 +311,7 @@ func writableSettings(path string, dirs, denied []string) (string, error) {
 		}
 		filesystem = next
 	}
-	for key, paths := range map[string][]string{"allowWrite": dirs, "denyWrite": denied} {
+	for key, paths := range add {
 		list, _ := filesystem[key].([]any)
 		for _, path := range paths {
 			list = append(list, path)
