@@ -964,9 +964,9 @@ func TestWithdraw(t *testing.T) {
 // and only read by them but sync, which runs last since it applies the
 // pending claim. The claims are made by real pickups; the plans no one
 // claims are copies of one plan per host. Every plan is at least 6 KB,
-// about the median plan's size: the scan reads only each plan's first
-// heading, but status reads its own plan whole, and Sync settles each
-// claimed pair by reading both whole.
+// about the median plan's size: the scan reads each plan whole but
+// parses only its first heading, status reads and parses its own plan
+// whole, and Sync settles each claimed pair by reading both whole.
 func BenchmarkClaims(b *testing.B) {
 	c := testConfig(b)
 	ctx := testCtx(b)
