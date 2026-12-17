@@ -577,16 +577,26 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 		if err != nil {
 			return err
 		}
+		had, err := p.Events()
+		if err != nil {
+			return err
+		}
+		logged := map[string]bool{}
+		for _, e := range had {
+			if strings.HasSuffix(e.Summary, carriedFromSuffix(old)) {
+				logged[e.Item] = true
+			}
+		}
 		var events []Event
 		for _, s := range []struct {
 			section, kind string
 			ids           []string
 		}{{"Steps", "planned", left.steps}, {"Questions", "asked", left.questions}, {"Follow-ups", "discovered", left.followups}} {
-			block, logged, err := carriedBlock(old, from, s.ids, items, carried, s.kind, now)
+			block, toLog, err := carriedBlock(old, from, s.ids, items, logged, carried, s.kind, now)
 			if err != nil {
 				return err
 			}
-			events = append(events, logged...)
+			events = append(events, toLog...)
 			if len(block) == 0 {
 				continue
 			}
@@ -605,12 +615,14 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 
 // carriedBlock is the entries of ids, from old's file lines from, that
 // items does not hold yet, as carriedEntry carries them, and the event of
-// kind that logs each.
-func carriedBlock(old Plan, from, ids []string, items map[string]item, carried []string, kind string, now time.Time) ([]string, []Event, error) {
+// kind that logs each id logged does not hold, so a rerun after a run
+// stopped between writing the entries and logging them logs the rest.
+func carriedBlock(old Plan, from, ids []string, items map[string]item, logged map[string]bool, carried []string, kind string, now time.Time) ([]string, []Event, error) {
 	var block []string
 	var events []Event
 	for _, id := range ids {
-		if _, ok := items[id]; ok {
+		_, held := items[id]
+		if held && logged[id] {
 			continue
 		}
 		at := headingWithID(from, id)
@@ -618,8 +630,12 @@ func carriedBlock(old Plan, from, ids []string, items map[string]item, carried [
 			return nil, nil, refusal.New("%s has no heading for %s, which it was to carry. Run `agent-plan status %s` and report what it lists", old.file(""), id, old.file(""))
 		}
 		entry := carriedEntry(relevel(slices.Clone(from[at:subtreeEnd(from, at)]), 3), orderedBefore(from, at), carried, now)
-		block = append(block, entry...)
-		events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + carriedFromSuffix(old)})
+		if !held {
+			block = append(block, entry...)
+		}
+		if !logged[id] {
+			events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + carriedFromSuffix(old)})
+		}
 	}
 	return block, events, nil
 }

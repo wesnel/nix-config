@@ -826,6 +826,25 @@ func TestCarryHalves(t *testing.T) {
 	}
 }
 
+// A taking half stopped after writing an item's heading and before
+// logging it is finished by running it again, so the settling half
+// settles that item too.
+func TestTakeAfterHeadingOnly(t *testing.T) {
+	t.Parallel()
+	c, old := carryFixture(t)
+	target := newPlan(t, c, "take")
+	addItems(t, target.file(""), "** Steps", "S2")
+	if err := target.take(old, leftOver{steps: []string{"S2"}}, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.settleTo(target, later); err != nil {
+		t.Fatal(err)
+	}
+	if got := itemKeywords(t, old); !slices.Contains(strings.Split(got, ", "), "S2 CARRIED") {
+		t.Errorf("after settling, the old plan's S2 is not carried: %s", got)
+	}
+}
+
 // A plan's chain is the plans its work was carried from, wherever they
 // were made: one carried from another host's plan reads that plan as not
 // its own, with its decisions, and a plan gone from the directory ends
