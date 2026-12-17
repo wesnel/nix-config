@@ -350,9 +350,10 @@ type ClaimState struct {
 	Plan   string `json:"plan"`
 	Host   string `json:"host"`
 	Claims string `json:"claims"`
-	// Synced is whether Claims's CARRIED_TO names Plan in the copy this
-	// host has: its owner has settled it.
-	Synced bool `json:"synced"`
+	// SettledTo is Claims's CARRIED_TO in the copy this host has: Plan
+	// once its owner settled the claim, another plan when its owner
+	// carried it there instead, and empty while the claim waits.
+	SettledTo string `json:"settledTo,omitempty"`
 	// Withdrawn is whether the claim was withdrawn.
 	Withdrawn bool `json:"withdrawn,omitempty"`
 }
@@ -438,7 +439,7 @@ func (p Plan) claimMade(props map[string]string) ([]ClaimState, []string) {
 		return nil, []string{fmt.Sprintf("Could not read %s to see whether it was settled to %s: %v", from, p.Name, err)}
 	}
 	return []ClaimState{{Plan: p.Name, Host: p.Host, Claims: from,
-		Synced:    fromProps[propCarriedTo] == p.Name,
+		SettledTo: fromProps[propCarriedTo],
 		Withdrawn: !claimStands(events)}}, nil
 }
 
@@ -459,12 +460,14 @@ func claimLines(name string, states []ClaimState, problems []string) []string {
 		case s.Plan != name:
 			out = append(out, fmt.Sprintf("Claimed by %s on %s: %s settles this plan to it at its next sync or pickup, asking first about work done here since. To keep the work here, withdraw it on %s: `agent-plan withdraw %s`",
 				s.Plan, s.Host, host, s.Host, s.Plan))
-		// Synced comes first: a withdrawal logged before this host pulled
+		// Settling comes first: a withdrawal logged before this host pulled
 		// the owner's settling leaves both, and the work is then this plan's.
-		case s.Synced && s.Withdrawn:
+		case s.SettledTo == s.Plan && s.Withdrawn:
 			out = append(out, fmt.Sprintf("Claims %s: %s settled it to this plan before the withdrawal reached it, so the work is this plan's. To move it back, pick this plan up on %s: `agent-plan pickup %s`", s.Claims, host, host, s.Plan))
-		case s.Synced:
+		case s.SettledTo == s.Plan:
 			out = append(out, fmt.Sprintf("Claims %s: %s settled it to this plan.", s.Claims, host))
+		case s.SettledTo != "" && !s.Withdrawn:
+			out = append(out, fmt.Sprintf("Claims %s: %s carried it to %s, not to this plan, so the claim will never be applied and this plan's copies of its items duplicate those in %s. Withdraw it: `agent-plan withdraw %s`", s.Claims, host, s.SettledTo, s.SettledTo, s.Plan))
 		case s.Withdrawn:
 			out = append(out, fmt.Sprintf("Claim on %s withdrawn: %s goes on with it.", s.Claims, host))
 		default:

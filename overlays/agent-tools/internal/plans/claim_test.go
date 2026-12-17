@@ -678,7 +678,7 @@ func TestClaims(t *testing.T) {
 		}
 		c.applyClaims("", applied)
 		states, _ = z.Claims()
-		want[0].Synced = true
+		want[0].SettledTo = z.Name
 		if !slices.Equal(states, want) {
 			t.Errorf("after settling, claims %+v, want %+v", states, want)
 		}
@@ -687,6 +687,26 @@ func TestClaims(t *testing.T) {
 		}
 		if states, _ := x.Claims(); len(states) != 0 {
 			t.Errorf("the settled plan still names claims %+v", states)
+		}
+	})
+
+	// The owner carried X to a plan of its own before applying the claim,
+	// so the claim will never be applied: Z says so, not that it waits.
+	t.Run("the claiming plan says its claimed plan was carried elsewhere", func(t *testing.T) {
+		t.Parallel()
+		c, x, z := claimedPlan(t)
+		other := newPlan(t, c, "other")
+		if err := x.markCarried(other, later); err != nil {
+			t.Fatal(err)
+		}
+		states, problems := z.Claims()
+		want := []ClaimState{{Plan: z.Name, Host: "away", Claims: x.Name, SettledTo: other.Name}}
+		if !slices.Equal(states, want) || len(problems) != 0 {
+			t.Errorf("claims %+v, problems %q, want %+v", states, problems, want)
+		}
+		got := brief(t, z)
+		if strings.Contains(got, "not settled") || strings.Count(got, other.Name) < 2 || strings.Count(got, "agent-plan withdraw "+z.Name) != 2 {
+			t.Errorf("brief and resume brief:\n%s\nwant each to name %s and how to withdraw %s, not a pending claim", got, other.Name, z.Name)
 		}
 	})
 
