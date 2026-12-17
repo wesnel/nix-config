@@ -4,6 +4,7 @@ package redcheck
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -332,10 +333,11 @@ func (r *Result) Exit() int {
 // of suites and Fixups, each in a fresh checkout. Completed failures do not
 // stop later checks; execution errors return no result.
 //
-// Each suite of each commit is checked in its own detached worktree under the repository's
-// git directory, which a sandbox that lets git create a worktree at all lets
-// it write. The worktree is removed afterwards, also on error or when ctx is
-// cancelled. No ref, index or file of the caller's worktrees is touched.
+// Each suite of each commit is checked in its own detached checkout, a
+// repository under ctx's TMPDIR that borrows the checked repository's
+// objects, so nothing is written in the repository's git directory. The
+// checkout is removed afterwards, also on error or when ctx is cancelled.
+// No ref, index or file of the caller's worktrees is touched.
 //
 // git and the commands run in ctx's Env, from whose directory the
 // repository is found where opts.Dir is "".
@@ -417,7 +419,7 @@ func runChecks(ctx context.Context, top, common, rev string, opts Options) (*Tip
 	result := &TipChecks{Base: base, Tip: tip, Checks: []CheckResult{}}
 	for _, check := range opts.Checks {
 		fmt.Fprintf(opts.Log, "git-red-check: %s: check %s\n", short(tip), check.Name)
-		out, err := runCheck(ctx, top, common, tip, check.Command, opts.Lines)
+		out, err := runCheck(ctx, common, tip, check.Command, opts.Lines)
 		if err != nil {
 			return nil, fmt.Errorf("check %q: %w", check.Name, err)
 		}
@@ -426,13 +428,12 @@ func runChecks(ctx context.Context, top, common, rev string, opts Options) (*Tip
 	return result, nil
 }
 
-func runCheck(ctx context.Context, top, common, tip, command string, lines int) (*Run, error) {
-	w := git.In(ctx)
-	wt, err := addWorktree(w, top, common, tip)
+func runCheck(ctx context.Context, common, tip, command string, lines int) (*Run, error) {
+	wt, err := addScratch(ctx, common, tip)
 	if err != nil {
 		return nil, err
 	}
-	defer wt.remove(w, top)
+	defer wt.remove()
 	out, err := run(ctx, wt.path, command, lines)
 	if err == nil && out.Exit < 0 {
 		return nil, fmt.Errorf("command terminated by a signal")
@@ -581,11 +582,11 @@ func runSuite(ctx context.Context, top, common, parent, commit string, suite Sui
 	suite = suite.withPackages(tests.kept())
 	w := git.In(ctx)
 
-	wt, err := addWorktree(w, top, common, parent)
+	wt, err := addScratch(ctx, common, parent)
 	if err != nil {
 		return err
 	}
-	defer wt.remove(w, top)
+	defer wt.remove()
 
 	// The parent with the suite's tests: what they see without the change.
 	// Restoring a file the commit deletes deletes it.
@@ -654,42 +655,58 @@ func changedFiles(w git.Where, top, from, to, filter string, pathspecs []string)
 	return files, nil
 }
 
-type worktree struct{ path, admin, common string }
+// scratch is a throwaway checkout: a repository of its own in a new
+// directory under TMPDIR that borrows the checked repository's objects.
+type scratch struct{ path string }
 
-// addWorktree checks commit out, detached, in a new directory under
-// <common>/red-check, with w's git.
-func addWorktree(w git.Where, top, common, commit string) (*worktree, error) {
-	parent := filepath.Join(common, "red-check")
-	if err := os.MkdirAll(parent, 0o755); err != nil { //nolint:gosec // holds checkouts of the repository, in its git directory
-		return nil, err
-	}
-	path, err := os.MkdirTemp(parent, short(commit)+"-")
+// addScratch checks commit out, detached, in a new repository under ctx's
+// TMPDIR (else /tmp) whose objects/info/alternates names common's objects,
+// with ctx's git. It writes nothing in common, since Claude Code's sandbox
+// leaves common's worktrees directory read-only. The new repository takes
+// common's object format, but none of its config, such as its filters, and
+// none of its refs.
+func addScratch(ctx context.Context, common, commit string) (*scratch, error) {
+	w := git.In(ctx)
+	path, err := os.MkdirTemp(scratchParent(ctx), "red-check-"+short(commit)+"-")
 	if err != nil {
 		return nil, err
 	}
-	wt := &worktree{path: path, common: common}
-	if _, err := w.RunLong(nil, "-C", top, "worktree", "add", "--quiet", "--detach", path, commit); err != nil {
-		wt.remove(w, top)
+	s := &scratch{path: path}
+	if err := s.fill(w, common, commit); err != nil {
+		s.remove()
 		return nil, err
 	}
-	wt.admin, _ = w.Run("-C", path, "rev-parse", "--path-format=absolute", "--git-dir")
-	return wt, nil
+	return s, nil
 }
 
-// remove deletes the worktree and git's record of it, by hand if the test
-// command left it in a state `git worktree remove` refuses. w runs git.
-func (wt *worktree) remove(w git.Where, top string) {
-	if _, err := w.RunLong(nil, "-C", top, "worktree", "remove", "--force", "--force", wt.path); err != nil {
-		os.RemoveAll(wt.path)
-		// Only git's own record of a worktree, never where a damaged
-		// worktree's .git file might point.
-		if wt.admin != "" && filepath.Dir(wt.admin) == filepath.Join(wt.common, "worktrees") {
-			os.RemoveAll(wt.admin)
-		}
-	}
-	// Left in place while another check is using it.
-	os.Remove(filepath.Dir(wt.path))
+// scratchParent is the directory addScratch makes its repositories in:
+// ctx's TMPDIR, else /tmp, never the process's own TMPDIR.
+func scratchParent(ctx context.Context) string {
+	return cmp.Or(env.From(ctx).Get("TMPDIR"), "/tmp")
 }
+
+func (s *scratch) fill(w git.Where, common, commit string) error {
+	format, err := w.Run("-C", common, "rev-parse", "--show-object-format")
+	if err != nil {
+		return err
+	}
+	if _, err := w.RunLong(nil, "-C", s.path, "init", "--object-format="+strings.TrimSpace(format), "--quiet"); err != nil {
+		return err
+	}
+	info := filepath.Join(s.path, ".git", "objects", "info")
+	if err := os.MkdirAll(info, 0o755); err != nil { //nolint:gosec // git's own mode for it
+		return err
+	}
+	alternates := []byte(filepath.Join(common, "objects") + "\n")
+	if err := os.WriteFile(filepath.Join(info, "alternates"), alternates, 0o644); err != nil { //nolint:gosec // git's own mode for it
+		return err
+	}
+	_, err = w.RunLong(nil, "-C", s.path, "checkout", "--quiet", "--force", "--detach", commit)
+	return err
+}
+
+// remove deletes the checkout, its repository included.
+func (s *scratch) remove() { os.RemoveAll(s.path) }
 
 // run runs command with sh in dir, in its own process group so that
 // cancelling ctx stops everything it started, and keeps the end of its

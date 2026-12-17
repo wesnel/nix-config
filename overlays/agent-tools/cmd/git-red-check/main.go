@@ -27,7 +27,7 @@ const usage = `usage: git red-check [--test CMD (--test-files GLOB | --inline-te
 
 Checks that the tests a commit changes test the commit. A commit runs each
 test suite whose test files it changes, but for one whose commands hold
-{packages} when it deletes them all: in a throwaway worktree at the
+{packages} when it deletes them all: in a throwaway checkout at the
 commit's parent plus only that suite's tests, the suite's test command
 must fail; at the commit itself, it must pass. REV defaults to HEAD; a range
 checks each non-merge commit in it against its own parent.
@@ -81,9 +81,9 @@ after another check fails. Suite flags do not override checks or bypass
 settings validation. Checks-only clones work; without suites or checks,
 nothing runs. A command runs the commit's code: run it in a
 sandbox when the commit is not trusted. Nothing is committed, signed or
-pushed, and no ref or file of the caller's worktrees changes; each
-throwaway worktree, under the git directory's red-check/, is removed
-afterwards.
+pushed, and nothing in the repository's git directory or the caller's
+worktrees changes; each throwaway checkout, a repository under TMPDIR
+(/tmp when it is unset) that borrows the repository's objects, is removed afterwards.
 
 Writes JSON on stdout: the suites, and each commit's verdict, the worst of
 its suites', with each suite it ran: that suite's verdict, why it falls
