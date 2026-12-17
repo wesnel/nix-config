@@ -85,6 +85,9 @@ type Claude struct {
 	// Checkout is the worktree of TIP the reviewer reads, its working
 	// directory.
 	Checkout string
+	// GitDir is the git directory Checkout's worktrees share, which a run
+	// with RunsCode may not write: its refs and config are the operator's.
+	GitDir string
 	// Agent is its agent in review-agents.json.
 	Agent   string
 	Prompt  string
@@ -198,6 +201,9 @@ func (c Claude) codePermissions(e env.Env, config delegateConfig) (flags, vars [
 		}
 		rules = append(rules, "Bash("+command+":*)")
 	}
+	if c.GitDir == "" {
+		return nil, nil, errors.New("a reviewer that runs code needs its checkout's git directory, to deny it writes")
+	}
 	rules = append(rules, "Edit(/"+c.Checkout+"/**)")
 	gocache := filepath.Join(filepath.Dir(c.Checkout), "gocache")
 	gomod := filepath.Join(filepath.Dir(c.Checkout), "gomod")
@@ -206,7 +212,7 @@ func (c Claude) codePermissions(e env.Env, config delegateConfig) (flags, vars [
 			return nil, nil, err
 		}
 	}
-	settings, err := writableSettings(config.Settings, gocache, gomod)
+	settings, err := writableSettings(config.Settings, []string{gocache, gomod}, []string{c.GitDir})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -238,8 +244,8 @@ func reviewerGoVars(e env.Env, gocache, gomod string) []string {
 }
 
 // writableSettings is the JSON of the settings file path with dirs added to
-// what its sandbox lets a command write.
-func writableSettings(path string, dirs ...string) (string, error) {
+// what its sandbox lets a command write and denied to what it does not.
+func writableSettings(path string, dirs, denied []string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
@@ -260,11 +266,13 @@ func writableSettings(path string, dirs ...string) (string, error) {
 		}
 		filesystem = next
 	}
-	writable, _ := filesystem["allowWrite"].([]any)
-	for _, dir := range dirs {
-		writable = append(writable, dir)
+	for key, paths := range map[string][]string{"allowWrite": dirs, "denyWrite": denied} {
+		list, _ := filesystem[key].([]any)
+		for _, path := range paths {
+			list = append(list, path)
+		}
+		filesystem[key] = list
 	}
-	filesystem["allowWrite"] = writable
 	out, err := json.Marshal(settings)
 	return string(out), err
 }

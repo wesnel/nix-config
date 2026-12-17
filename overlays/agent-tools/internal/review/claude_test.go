@@ -85,7 +85,7 @@ func TestClaudeRunsCode(t *testing.T) {
 			if err := os.Mkdir(checkout, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ClaudeRun(f.ctx(t), Claude{Checkout: checkout, Agent: "security-reviewer", Prompt: "Review.",
+			if _, err := ClaudeRun(f.ctx(t), Claude{Checkout: checkout, GitDir: "/repo/.git", Agent: "security-reviewer", Prompt: "Review.",
 				Schema: []byte(`{}`), Timeout: time.Minute, Log: io.Discard,
 				RunsCode: runsCode, Commands: []string{"make check-changed"}}); err != nil {
 				t.Fatal(err)
@@ -112,7 +112,7 @@ func TestClaudeRunsCode(t *testing.T) {
 				t.Fatalf("--settings %q is no JSON: %v", settings, err)
 			}
 			if err := json.Unmarshal([]byte(`{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/secret"],
-				"allowWrite":["`+gocache+`","`+gomod+`"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
+				"allowWrite":["`+gocache+`","`+gomod+`"],"denyWrite":["/repo/.git"]}},"permissions":{"deny":["Read(/secret)"]}}`), &want); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, want) {
@@ -183,15 +183,36 @@ func TestReviewerCommandRefused(t *testing.T) {
 	}
 }
 
+// A reviewer that runs code is not started without the git directory its
+// settings deny it, where TestClaudeRunsCode starts one with it.
+func TestClaudeRunsCodeWithoutGitDir(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, true)
+	checkout := filepath.Join(t.TempDir(), "tree")
+	if err := os.Mkdir(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ClaudeRun(f.ctx(t), Claude{Checkout: checkout, Agent: "security-reviewer", Prompt: "Review.",
+		Schema: []byte(`{}`), Timeout: time.Minute, Log: io.Discard, RunsCode: true})
+	if err == nil || !strings.Contains(err.Error(), "git directory") {
+		t.Errorf("ClaudeRun without a git directory: %v, want it refused for that", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.log, "security-reviewer-args-1")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("claude ran without a git directory to deny: %v", err)
+	}
+}
+
 // The cache directory joins what the settings' sandbox already lets a
-// command write, made where the settings name none, and settings whose
-// sandbox is no object are refused rather than replaced.
+// command write, and the git directory what it denies, each made where the
+// settings name none, and settings whose sandbox is no object are refused
+// rather than replaced.
 func TestWritableSettings(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, settings, want string }{
-		{name: "none", settings: `{"model":"m"}`, want: `{"model":"m","sandbox":{"filesystem":{"allowWrite":["/c"]}}}`},
-		{name: "some", settings: `{"sandbox":{"filesystem":{"allowWrite":["/a"]}}}`,
-			want: `{"sandbox":{"filesystem":{"allowWrite":["/a","/c"]}}}`},
+		{name: "none", settings: `{"model":"m"}`,
+			want: `{"model":"m","sandbox":{"filesystem":{"allowWrite":["/c"],"denyWrite":["/g"]}}}`},
+		{name: "some", settings: `{"sandbox":{"filesystem":{"allowWrite":["/a"],"denyWrite":["/d"]}}}`,
+			want: `{"sandbox":{"filesystem":{"allowWrite":["/a","/c"],"denyWrite":["/d","/g"]}}}`},
 		{name: "no object", settings: `{"sandbox":true}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -200,12 +221,12 @@ func TestWritableSettings(t *testing.T) {
 			if err := os.WriteFile(path, []byte(c.settings), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := writableSettings(path, "/c")
+			got, err := writableSettings(path, []string{"/c"}, []string{"/g"})
 			switch {
 			case c.want == "" && err == nil:
 				t.Errorf("%s was not refused: %s", c.settings, got)
 			case c.want != "" && got != c.want:
-				t.Errorf("%s with /c writable is %s (%v), want %s", c.settings, got, err, c.want)
+				t.Errorf("%s with /c writable and /g not is %s (%v), want %s", c.settings, got, err, c.want)
 			}
 		})
 	}
@@ -240,6 +261,10 @@ func TestReviewersThatRunCode(t *testing.T) {
 			allowed, _ := flagValue(args, "--allowedTools")
 			if strings.Contains(allowed, "Bash(make check-changed:*)") != c.runsCode {
 				t.Errorf("--allowedTools %q, want the clone's command there: %v", allowed, c.runsCode)
+			}
+			settings, _ := flagValue(args, "--settings")
+			if denied := strings.Contains(settings, `"denyWrite":["`+f.common+`"]`); denied != c.runsCode {
+				t.Errorf("--settings %q, want %s denied writes: %v", settings, f.common, c.runsCode)
 			}
 		})
 	}

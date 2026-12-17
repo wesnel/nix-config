@@ -582,7 +582,7 @@ func checkoutWhere(r *span, runsCode bool) string {
 	if runsCode {
 		text += " It is yours alone and removed after the review: run the change's tests in it, and edit its files " +
 			"to try to break the change, such as a mutant the tests should kill, then run them again. You may edit " +
-			"nothing outside it."
+			"nothing outside it, and git cannot write its repository: undo an edit by editing it back."
 	}
 	return text
 }

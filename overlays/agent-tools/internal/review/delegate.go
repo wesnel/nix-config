@@ -807,7 +807,7 @@ func runType(ctx context.Context, s *source, r *span, base inputs, t string, tes
 		}
 		var reply *CodexReply
 		if ty.claude {
-			reply, err = ClaudeRun(ctx, Claude{Checkout: wt, Agent: ty.agent, Prompt: text, Schema: schema, Timeout: timeout, Log: log,
+			reply, err = ClaudeRun(ctx, Claude{Checkout: wt, GitDir: r.common, Agent: ty.agent, Prompt: text, Schema: schema, Timeout: timeout, Log: log,
 				RunsCode: runsCode, Commands: in.commands, availability: base.availability})
 			run.refusedIn(reply)
 		} else {
