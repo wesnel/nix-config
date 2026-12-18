@@ -304,13 +304,14 @@ report. Propose comments with `agent-pr draft-comment PR --finding F
   operator reports recovery and you run
   `agent-review availability --clear claude` (or `codex`).
 - Each review in `notRun` (exit 4): run `agent-review --print-prompt
-  --reviewer TYPE` with the same plan, range and files, including
-  `--red-check FILE` for configured checks, and give what it prints, with
-  none of your own reasoning, to the sub-agent stderr names: in Claude
+  --reviewer TYPE --out /tmp/NAME.md` with the same plan, range and
+  files, including `--red-check FILE` for configured checks; it prints
+  only the file's path, and refuses a file that already exists. Tell the sub-agent stderr names, with none of
+  your own reasoning, to read that file and do what it says: in Claude
   Code a new one of the reviewer agent type it names; in Codex, whose
   roles cannot hold a reviewer to reading, a default `spawn_agent` whose
   task says it only reads. For `agent-review ask`, add `--print-prompt`
-  to the same command. A diagram's prompt holds a drawing task and a
+  to the same command. A diagram's file holds a drawing task and a
   critique task, each for a sub-agent of its own. Name each such review,
   and the harness it ran in, in the hand-back.
 

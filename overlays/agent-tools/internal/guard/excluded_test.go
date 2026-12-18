@@ -123,6 +123,52 @@ func TestExcludedAlone(t *testing.T) {
 			}
 		})
 	}
+	// A line chaining agent-plan logs, as one logging several events does,
+	// is told log's batch form; one piping or redirecting agent-review, as
+	// one keeping a prompt out of the context does, its --out form. Each
+	// line is still refused, and neither form is named where it does not
+	// fit.
+	for _, c := range []struct{ line, says, not string }{
+		{"agent-plan log /p.org --item S1 --kind started && agent-plan log /p.org --item S1 --kind done",
+			"`agent-plan log PLAN --events-file FILE`", "--out"},
+		{"agent-plan log /p.org --item S1 --kind done; agent-plan log /p.org --item S2 --kind started",
+			"`agent-plan log PLAN --events-file FILE`", "--out"},
+		{"agent-plan log /p.org --item S1 --kind done | cat", "may run sandboxed", "--events-file"},
+		{"cd " + work + " && agent-plan log /p.org --item S1 --kind done", "absolute paths", "--events-file"},
+		{"agent-plan log /p.org --item S1 --kind done > out.json", "may run sandboxed", "--events-file"},
+		{"agent-review --print-prompt --plan /p.org main..topic > prompt.md", "`agent-review --print-prompt --out FILE`",
+			"--events-file"},
+		{"agent-review --plan /p.org main..topic | tail -5", "`agent-review --print-prompt --out FILE`", "--events-file"},
+		{"agent-review --plan /p.org main..topic 2>&1", "`agent-review --print-prompt --out FILE`", "--events-file"},
+		{"true && agent-review --plan /p.org main..topic", "may run sandboxed", "--out"},
+		// Inside a shell's script, the script and each shell's around it are
+		// judged.
+		{"bash -c 'agent-review --print-prompt --plan /p.org main..topic > prompt.md'",
+			"`agent-review --print-prompt --out FILE`", "--events-file"},
+		{`bash -c 'bash -c "agent-review --print-prompt --plan /p.org main..topic" | cat'`,
+			"`agent-review --print-prompt --out FILE`", "--events-file"},
+		{"bash -c 'agent-plan log /p.org --item S1 --kind started && agent-plan log /p.org --item S1 --kind done'",
+			"`agent-plan log PLAN --events-file FILE`", "--out"},
+		// Only the command holding the review, at each level, is judged: a
+		// pipe elsewhere does not keep its prompt out of the context.
+		{"echo x | cat; agent-review --plan /p.org main..topic", "may run sandboxed", "--out"},
+		{`bash -c 'echo x | cat; bash -c "agent-review --plan /p.org main..topic"'`, "may run sandboxed", "--out"},
+		// Only the review itself takes --out.
+		{"agent-review ask --print-prompt --question /tmp/q.md code.txt > prompt.md", "may run sandboxed", "--out"},
+		{"agent-review > /tmp/p.md ask --print-prompt --question q.md f", "may run sandboxed", "--out"},
+		{"agent-review >& /tmp/p.md ask --print-prompt --question q.md f", "may run sandboxed", "--out"},
+		{"agent-review show owner/repo#12 | head -5", "may run sandboxed", "--out"},
+		{"agent-pr wait ci 5 && agent-pr wait ci 6", "may run sandboxed", "--events-file"},
+	} {
+		t.Run(caseName(true, c.line), func(t *testing.T) {
+			t.Parallel()
+			decision, reason := hook(t, c.line, false)
+			if decision != "deny" || !strings.Contains(reason, c.says) || strings.Contains(reason, c.not) ||
+				!saysInstead(reason) {
+				t.Errorf("decision %q, reason %q, want deny holding %q and not %q", decision, reason, c.says, c.not)
+			}
+		})
+	}
 	// Syntax Claude Code reads as more than one command even inside quotes,
 	// each beside a line it was seen running outside the sandbox, so a
 	// refusal is the syntax's and not the line's.

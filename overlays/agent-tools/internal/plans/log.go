@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -290,6 +291,59 @@ func (p Plan) Log(e Event, now time.Time) (Event, error) {
 	return e, nil
 }
 
+// BatchError is LogBatch's refusal of one event, by its index in the
+// batch.
+type BatchError struct {
+	Index int
+	Err   error
+}
+
+func (b *BatchError) Error() string { return fmt.Sprintf("event %d: %v", b.Index+1, b.Err) }
+func (b *BatchError) Unwrap() error { return b.Err }
+
+// LogBatch logs events in order as Log logs each, under one lock and in one
+// append: each is checked as Log checks it, and one refused logs none, its
+// BatchError naming it. A hand-back is refused: it is logged alone, where
+// the hook that asks for the session's retro sees it.
+func (p Plan) LogBatch(events []Event, now time.Time) ([]Event, error) {
+	if len(events) == 0 {
+		return nil, refusal.New("a batch with no event logs nothing. Give it one JSON event a line, or log one with `agent-plan log PLAN --item ID --kind KIND`")
+	}
+	if err := p.checkOwn(); err != nil {
+		return nil, err
+	}
+	out := make([]Event, len(events))
+	err := p.withLock(func(l *lockedPlan) error {
+		var text strings.Builder
+		for i, e := range events {
+			var err error
+			switch {
+			case toolKinds[e.Kind] != "":
+				err = refusal.New("%s", toolKinds[e.Kind])
+			case e.Kind == handedBack:
+				err = refusal.New("a hand-back is logged alone, so the hook that asks for the retro sees it. Log it with `agent-plan log %s --item %s --kind %s`",
+					p.file(""), e.Item, handedBack)
+			default:
+				err = l.p.check(e)
+			}
+			if err != nil {
+				return &BatchError{Index: i, Err: err}
+			}
+			out[i] = stamp(e, now)
+			text.WriteString(eventText(out[i]))
+		}
+		if err := l.append(text.String()); err != nil {
+			return err
+		}
+		l.projectBatch(out, now)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // record is Log for any kind, the tools' too.
 func (p Plan) record(e Event, now time.Time) (Event, error) {
 	if err := p.checkOwn(); err != nil {
@@ -300,15 +354,75 @@ func (p Plan) record(e Event, now time.Time) (Event, error) {
 		if e, err = l.log(e, now); err != nil {
 			return err
 		}
-		if e.Kind == "observed" || e.Kind == "acknowledged" {
-			return nil
-		}
-		if err := l.project(e.Item, now); err != nil {
-			e.Note = fmt.Sprintf("the event is logged, but not %s's heading keyword: %v", e.Item, err)
-		}
+		l.projectEvent(&e, now)
 		return nil
 	})
 	return e, err
+}
+
+// projectEvent writes the keyword the log gives e's item, as project does,
+// for the kinds that change it; a keyword it cannot write leaves e logged
+// and says so in its Note.
+func (l *lockedPlan) projectEvent(e *Event, now time.Time) {
+	if e.Kind == "observed" || e.Kind == "acknowledged" {
+		return
+	}
+	if err := l.project(e.Item, now); err != nil {
+		e.Note = unwritten(e.Item, err)
+	}
+}
+
+// unwritten is the Note of an event logged whose item id's heading
+// keyword could not be written, for err.
+func unwritten(id string, err error) string {
+	return fmt.Sprintf("the event is logged, but not %s's heading keyword: %v", id, err)
+}
+
+// changesKeyword reports whether e asks for a heading keyword: its item's
+// is the log's projection, and its kind moves it.
+func changesKeyword(e Event) bool {
+	return e.Kind != "observed" && e.Kind != "acknowledged" && projected(e.Item)
+}
+
+// projectBatch writes the keywords of a batch's items, logged as out, as
+// the same events logged one at a time write them: each item's heading
+// takes in turn the keyword the log gives it after each of its events, in
+// one edit, so a step reopened and closed again takes a new CLOSED time.
+// A keyword it cannot write, or a log it cannot read again, leaves the
+// events logged and says so in their Notes.
+func (l *lockedPlan) projectBatch(out []Event, now time.Time) {
+	all, err := l.p.Events()
+	if err != nil {
+		noteUnwritten(out, "", err)
+		return
+	}
+	var ids []string
+	states := map[string][]string{}
+	for _, e := range out {
+		if !changesKeyword(e) {
+			continue
+		}
+		if _, ok := states[e.Item]; !ok {
+			ids = append(ids, e.Item)
+		}
+		at := slices.IndexFunc(all, func(a Event) bool { return a.ID == e.ID })
+		states[e.Item] = append(states[e.Item], stepState(all[:at+1], e.Item))
+	}
+	for _, id := range ids {
+		if err := l.projectThrough(id, states[id], now); err != nil {
+			noteUnwritten(out, id, err)
+		}
+	}
+}
+
+// noteUnwritten notes err on each of out's events that change a heading
+// keyword, only item's unless item is "".
+func noteUnwritten(out []Event, item string, err error) {
+	for i, e := range out {
+		if changesKeyword(e) && (item == "" || e.Item == item) {
+			out[i].Note = unwritten(e.Item, err)
+		}
+	}
 }
 
 // projected reports whether id's heading keyword is the log's projection:
@@ -328,22 +442,33 @@ func (l *lockedPlan) project(id string, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	return l.projectThrough(id, []string{stepState(events, id)}, now)
+}
+
+// projectThrough writes each keyword of states in turn into id's heading,
+// as project writes one, in one edit, skipping one the heading already
+// has.
+func (l *lockedPlan) projectThrough(id string, states []string, now time.Time) error {
 	items, err := l.p.items()
 	if err != nil {
 		return err
 	}
 	it, ok := items[id]
-	if !ok || it.Keyword == stepState(events, id) {
+	if !ok || !slices.ContainsFunc(states, func(s string) bool { return s != it.Keyword }) {
 		return nil
 	}
-	state := stepState(events, id)
 	return l.edit(it.File, func(lines []string) ([]string, error) {
 		at := headingWithID(lines, id)
 		ks := fileKeywords(strings.Join(lines, "\n"))
-		if at < 0 || !ks.all[state] {
+		was, set := it.Keyword, false
+		for _, state := range states {
+			if at >= 0 && state != was && ks.all[state] {
+				lines, was, set = setKeyword(lines, at, state, ks, now), state, true
+			}
+		}
+		if !set {
 			return lines, nil
 		}
-		lines = setKeyword(lines, at, state, ks, now)
 		return updateCookie(lines, at, ks), nil
 	})
 }
@@ -353,8 +478,14 @@ func (l *lockedPlan) log(e Event, now time.Time) (Event, error) {
 	if err := l.p.check(e); err != nil {
 		return Event{}, err
 	}
-	e.ID, e.Time = uuid.New(), now.Format("[2006-01-02 Mon 15:04]")
+	e = stamp(e, now)
 	return e, l.append(eventText(e))
+}
+
+// stamp is e with a new event ID and now's time.
+func stamp(e Event, now time.Time) Event {
+	e.ID, e.Time = uuid.New(), now.Format("[2006-01-02 Mon 15:04]")
+	return e
 }
 
 // Reseal accepts a log changed other than through Log: it appends a

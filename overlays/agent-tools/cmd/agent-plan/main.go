@@ -80,6 +80,14 @@ have (see status) is refused and writes nothing.
                      different labels do not match, an empty one matches.
                      Applies to done and verified. --commit alone records
                      only a subject
+  log PLAN --events-file F
+                     log the events F holds, in order and in one call: each
+                     line one JSON object whose keys are log's flags, as
+                     {"item": "S1", "kind": "done", "revision": "HEAD"},
+                     blank lines skipped. Each is checked as log checks it,
+                     and one refused logs none, naming its line. A
+                     hand-back, the only event with --command and --dir, is
+                     logged alone. F is read as --text-file's file is
   commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID] [--item ID]
                      JSON exact associations from every readable host's plans,
                      or PLAN, matched by object ID and resolved through signing
@@ -526,17 +534,18 @@ OUTCOME: ` + strings.Join(plans.Outcomes, ", ") + `
 // --text-file may name a file in.
 var scratchRoots = guard.ScratchRoots
 
-// readTextFile is the text in the file --text-file names. agent-plan runs
-// outside Claude Code's sandbox and plans are pushed to the plans'
-// remote, so the file must be in the caller's worktree or a scratch root,
-// and not a credential, as checkedfile.Read checks.
-func readTextFile(ctx context.Context, path string) (string, error) {
+// readTextFile is the text in the file path, which flag (--text-file,
+// --events-file or --tape) names. agent-plan runs outside Claude Code's
+// sandbox and plans are pushed to the plans' remote, so the file must be
+// in the caller's worktree or a scratch root, and not a credential, as
+// checkedfile.Read checks.
+func readTextFile(ctx context.Context, flag, path string) (string, error) {
 	roots := scratchRoots(ctx)
 	if top, _ := checkout(ctx); top != "" {
 		roots = append(roots, top)
 	}
 	data, err := checkedfile.Read(ctx, path, roots)
-	write := "write the text to a file of its own under $TMPDIR, and pass that as `--text-file FILE`"
+	write := "write it to a file of its own under $TMPDIR, and pass that as `" + flag + " FILE`"
 	switch {
 	case errors.Is(err, checkedfile.ErrLinked):
 		return "", refusal.New("%s has other hard links, which may be anywhere, so where it is cannot be told from its name; %s", path, write)
@@ -821,6 +830,9 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	flags.Var(&branches, "branch", "")
 	flags.Var(&trees, "worktree", "")
 	flags.Var(&sessions, "session", "")
+	// batch is nil unless --events-file is given, even as "".
+	var batch *string
+	flags.Func("events-file", "", func(file string) error { batch = &file; return nil })
 	positional, code, ok := parse(command, flags, args, stdout, stderr)
 	if !ok {
 		return code
@@ -879,7 +891,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "log":
 		return runLog(ctx, plans.Event{Kind: *kind, Item: *item, Summary: *summary, Role: *role, Agent: *agent,
 			Branch: branch, Commit: *commit, Evidence: *evidence, Review: *review, Outcome: *outcome,
-			Command: *run, Dir: *runDir}, *revision, report, wantPlan)
+			Command: *run, Dir: *runDir}, *revision, batch, report, wantPlan)
 	case "commits":
 		return runCommits(e, *item, *revision, repos, c, positional, report)
 	case "resolve-commit":
@@ -1055,25 +1067,118 @@ func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional 
 	return report(made, err)
 }
 
-func runLog(ctx context.Context, e plans.Event, revision string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+func runLog(ctx context.Context, e plans.Event, revision string, batch *string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+	if batch != nil {
+		return runLogBatch(ctx, *batch, report, wantPlan)
+	}
 	p, ok := wantPlan()
 	if !ok {
 		return 2
 	}
-
-	if revision != "" {
-		top, _ := checkout(ctx)
-		identity, err := plans.CommitIdentity(ctx, top, revision)
-		if err != nil {
-			return report(nil, err)
-		}
-		e.Repository, e.Revision, e.Worktree = identity.Repository, identity.Revision, identity.Worktree
-		if e.Commit != "" && e.Commit != identity.Commit {
-			return report(nil, fmt.Errorf("--commit does not match --revision's subject"))
-		}
-		e.Commit = identity.Commit
+	e, err := withRevision(ctx, e, revision)
+	if err != nil {
+		return report(nil, err)
 	}
 	return report(p.Log(e, time.Now()))
+}
+
+// withRevision is e recording the exact commit revision names in the
+// caller's worktree, as --revision gives it, or e as it is without one.
+func withRevision(ctx context.Context, e plans.Event, revision string) (plans.Event, error) {
+	if revision == "" {
+		return e, nil
+	}
+	top, _ := checkout(ctx)
+	identity, err := plans.CommitIdentity(ctx, top, revision)
+	if err != nil {
+		return e, err
+	}
+	e.Repository, e.Revision, e.Worktree = identity.Repository, identity.Revision, identity.Worktree
+	if e.Commit != "" && e.Commit != identity.Commit {
+		return e, fmt.Errorf("--commit does not match --revision's subject")
+	}
+	e.Commit = identity.Commit
+	return e, nil
+}
+
+// eventFlags are log's flags for one event, which each line of
+// --events-file gives in their place.
+var eventFlags = []string{"item", "kind", "summary", "role", "agent", "branch", "commit", "revision", "evidence", "review",
+	"outcome", "command", "dir"}
+
+// batchEvent is a line of --events-file: log's flags for one event, by
+// name, but --command and --dir, which only a hand-back takes, and a
+// hand-back is logged alone.
+type batchEvent struct {
+	Item     string `json:"item"`
+	Kind     string `json:"kind"`
+	Summary  string `json:"summary"`
+	Role     string `json:"role"`
+	Agent    string `json:"agent"`
+	Branch   string `json:"branch"`
+	Commit   string `json:"commit"`
+	Revision string `json:"revision"`
+	Evidence string `json:"evidence"`
+	Review   string `json:"review"`
+	Outcome  string `json:"outcome"`
+}
+
+// runLogBatch logs each event a line of file holds, as log --events-file:
+// all of them, or none and the refusal of the first line refused.
+func runLogBatch(ctx context.Context, file string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
+	p, ok := wantPlan()
+	if !ok {
+		return 2
+	}
+	text, err := readTextFile(ctx, "--events-file", file)
+	if err != nil {
+		return report(nil, err)
+	}
+	var events []plans.Event
+	var lines []int
+	for i, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		e, err := parseEvent(ctx, line)
+		if err != nil {
+			return report(nil, atLine(file, i+1, err))
+		}
+		events, lines = append(events, e), append(lines, i+1)
+	}
+	logged, err := p.LogBatch(events, time.Now())
+	if b := (*plans.BatchError)(nil); errors.As(err, &b) {
+		err = atLine(file, lines[b.Index], b.Err)
+	}
+	return report(logged, err)
+}
+
+// parseEvent is the event a line of --events-file gives.
+func parseEvent(ctx context.Context, line string) (plans.Event, error) {
+	d := json.NewDecoder(strings.NewReader(line))
+	d.DisallowUnknownFields()
+	var b batchEvent
+	err := d.Decode(&b)
+	if err == nil {
+		if _, end := d.Token(); end != io.EOF {
+			err = errors.New("more follows the object")
+		}
+	}
+	if err != nil {
+		return plans.Event{}, refusal.New("it is not one JSON object of log's flags (%v). Write each event on a line of its own, as "+
+			"`{\"item\": \"S1\", \"kind\": \"done\", \"revision\": \"HEAD\"}`", err)
+	}
+	return withRevision(ctx, plans.Event{Kind: b.Kind, Item: b.Item, Summary: b.Summary, Role: b.Role, Agent: b.Agent,
+		Branch: b.Branch, Commit: b.Commit, Evidence: b.Evidence, Review: b.Review, Outcome: b.Outcome}, b.Revision)
+}
+
+// atLine is err about line n of file, a refusal still if it was one.
+func atLine(file string, n int, err error) error {
+	var r refusal.Refusal
+	if errors.As(err, &r) {
+		return refusal.New("%s line %d: %s", file, n, r)
+	}
+	return fmt.Errorf("%s line %d: %w", file, n, err)
 }
 
 func runCommits(e env.Env, item string, revision string, repos multi, c plans.Config, positional []string, report func(any, error) int) int {
@@ -1365,7 +1470,7 @@ func runDropFile(ctx context.Context, file string, o plans.DecideOptions, given 
 		fmt.Fprint(stderr, "agent-plan decide: --text-file takes --drop and no PLAN, QID, --answer or --supersedes: each line of the file is PLAN QID REASON\n")
 		return 2
 	}
-	text, err := readTextFile(ctx, file)
+	text, err := readTextFile(ctx, "--text-file", file)
 	if err != nil {
 		return report(nil, err)
 	}
@@ -1652,7 +1757,7 @@ func runVisual(ctx context.Context, o plans.VisualOptions, span, drawing, tape s
 		o.Entry = positional[1]
 	}
 	if tape != "" {
-		if o.Tape, err = readTextFile(ctx, tape); err != nil {
+		if o.Tape, err = readTextFile(ctx, "--tape", tape); err != nil {
 			return report(nil, err)
 		}
 	}
@@ -1752,7 +1857,26 @@ func commandFlags(command string, flags *flag.FlagSet, unset bool, signPlan stri
 		fmt.Fprintf(stderr, "agent-plan %s: --text is step's, part's, edit's, section's and digest's\n", command)
 		return nil, false
 	}
-	return given, visualFlags(command, given, stderr) && notesFlags(command, given, stderr)
+	return given, visualFlags(command, given, stderr) && notesFlags(command, given, stderr) && batchFlags(command, given, stderr)
+}
+
+// batchFlags reports whether --events-file, if given, comes with log and
+// none of the flags its lines give.
+func batchFlags(command string, given map[string]bool, stderr io.Writer) bool {
+	if !given["events-file"] {
+		return true
+	}
+	if command != "log" {
+		fmt.Fprintf(stderr, "agent-plan %s: --events-file is log's\n", command)
+		return false
+	}
+	for _, name := range eventFlags {
+		if given[name] {
+			fmt.Fprintf(stderr, "agent-plan log: --events-file gives each event's flags in its lines, so --%s goes there\n", name)
+			return false
+		}
+	}
+	return true
 }
 
 // planFlags reports whether command takes the --plan and --workstream
@@ -1798,7 +1922,7 @@ func commandText(ctx context.Context, command, textFile string, text, context *s
 		fmt.Fprintf(stderr, "agent-plan %s: --text-file takes the place of --text and --context; give one of them\n", command)
 		return 2
 	}
-	data, err := readTextFile(ctx, textFile)
+	data, err := readTextFile(ctx, "--text-file", textFile)
 	if err != nil {
 		return cli.Report("agent-plan", nil, err, 0, stdout, stderr)
 	}
