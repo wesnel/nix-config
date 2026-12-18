@@ -212,6 +212,8 @@ func TestSessionRules(t *testing.T) {
 		{false, "sops -e x.yaml"},
 		{false, "pass ls"},
 		{false, "printenv PATH"},
+		{false, "go env GOPATH"},
+		{false, "go env GOMODCACHE GOPATH"},
 		{false, "env FOO=1 go test ./..."},
 		{false, "export FOO=1"},
 		{false, "set -euo pipefail"},
@@ -351,6 +353,46 @@ func TestEnvSearch(t *testing.T) {
 	ctx = env.With(t.Context(), env.New("", append(vars, "GH_TOKEN=ghp_x")...))
 	if judge(ctx, "", "env | grep GH") == "" {
 		t.Error("a search matching GH_TOKEN's line passed")
+	}
+}
+
+// TestEnvironmentReadAdvice covers the refusal of a read of the whole
+// environment, which names the forms that read one setting instead; a
+// read of one credential is refused without them.
+func TestEnvironmentReadAdvice(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	vars := append([]string{"PATH=/usr/bin", "GOPATH=/go", "GH_TOKEN=ghp_x"},
+		hostpaths.TestBaked(filepath.Join(root, "config"), filepath.Join(root, "state"))...)
+	ctx := env.With(t.Context(), env.New("", vars...))
+	cases := []struct {
+		advice  bool
+		command string
+	}{
+		{true, "env"},
+		{true, "env -0"},
+		{true, "printenv"},
+		{true, "env | grep GH"},
+		{true, "printenv | grep -v ZZZ"},
+		{true, "export"},
+		{true, "export -p"},
+		{true, "declare -p"},
+		{true, "typeset -p"},
+		{true, "set"},
+		{false, "printenv GITHUB_TOKEN"},
+	}
+	for _, c := range cases {
+		t.Run(caseName(c.advice, c.command), func(t *testing.T) {
+			t.Parallel()
+			reason := judge(ctx, "", c.command)
+			want := "This reads a credential, which stays out of the session. Use the tool that holds it (`gh`, `agent-pr`, `git`), or ask the operator for what you need from it."
+			if c.advice {
+				want += " For Go settings use `go env NAME`; for one variable use `printenv NAME`."
+			}
+			if reason != want {
+				t.Errorf("%q: reason %q, want %q", c.command, reason, want)
+			}
+		})
 	}
 }
 
