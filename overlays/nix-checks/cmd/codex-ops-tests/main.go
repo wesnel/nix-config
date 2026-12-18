@@ -31,7 +31,7 @@ import (
 var expected = func() []string {
 	names := []string{"agent_spawn"}
 	for _, name := range strings.Fields("new log set unfile ask decide followup step part edit after section " +
-		"visual digest brag reference link postpone carry pickup sign_id workstream_new workstream_list find status " +
+		"visual digest brag reference link postpone carry pickup withdraw sign_id workstream_new workstream_list find status " +
 		"waiting acknowledge audit") {
 		names = append(names, "agent_plan_"+name)
 	}

@@ -145,6 +145,7 @@ func planTools() []mcpTool {
 		makeTool("postpone", []string{"plan", "item"}, plan, item, flag("until"), boolFlag("clear", "clear the postponement")),
 		makeTool("carry", []string{"plan"}, plan, prose("title"), flag("slug"), prose("text"), flag("template")),
 		makeTool("pickup", []string{"plan"}, plan, flag("session")),
+		makeTool("withdraw", []string{"plan"}, plan),
 		makeTool("sign-id", nil, plan, list("branch"), flag("session"), flag("base")),
 		makeTool("workstream new", nil, title, prose("summary")),
 		makeTool("workstream list", nil, boolFlag("json", "return JSON")),

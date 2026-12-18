@@ -39,7 +39,7 @@ type answersKey struct{}
 
 // testCtx is t.Context() with git answered by the replies the test gives
 // answerIn, outside any repository until it gives some.
-func testCtx(t *testing.T) context.Context {
+func testCtx(t testing.TB) context.Context {
 	a := &answers{byDir: map[string]git.Answer{}}
 	return git.Fake(context.WithValue(t.Context(), answersKey{}, a), a.answer)
 }
@@ -98,7 +98,7 @@ func (a *answers) answer(dir string, e []string, stdin []byte, args []string) ([
 
 // newPlanIn is newPlan made with ctx's git, for a test that gives it
 // replies.
-func newPlanIn(ctx context.Context, t *testing.T, c Config, slug string) Plan {
+func newPlanIn(ctx context.Context, t testing.TB, c Config, slug string) Plan {
 	t.Helper()
 	made, err := c.New(ctx, NewOptions{Title: "Add the loop", Slug: slug, Repos: []string{"o/r"},
 		Branches: []string{"main..loop"}, Worktrees: []string{"/w/loop"}, Sessions: []string{"claude:abc"},

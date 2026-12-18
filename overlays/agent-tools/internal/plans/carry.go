@@ -26,7 +26,12 @@ const (
 
 // CarryOptions name the plan Carry makes: its title, slug and goal, each
 // "" for the old plan's.
-type CarryOptions struct{ Title, Slug, Goal, Template string }
+type CarryOptions struct {
+	Title, Slug, Goal, Template string
+	// worktrees are the WORKTREES of a plan made from another host's,
+	// whose own name that host's checkouts.
+	worktrees []string
+}
 
 // Carried is what Carry did: the plan the work went to, the plan it came
 // from, and the items this run moved.
@@ -59,13 +64,18 @@ func (l leftOver) ids() []string { return slices.Concat(l.steps, l.followups, l.
 // run left, so a run stopped anywhere is finished by running it again,
 // and a run with nothing left to move changes nothing. It refuses while a
 // part's steps are open, since a part's work is its sub-agent's to settle
-// or hand back, and a plan with nothing to carry.
+// or hand back, a plan with nothing to carry, another host's plan,
+// whose work Config.Pickup takes to this host instead, and, once
+// settleClaimed has settled it there, a plan another host's pickup claimed.
 func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time.Time) (Carried, error) {
 	old, err := c.Open(plan)
 	if err != nil {
 		return Carried{}, err
 	}
 	if err := old.checkOwn(); err != nil {
+		return Carried{}, err
+	}
+	if err := c.settleClaimed(old, now); err != nil {
 		return Carried{}, err
 	}
 	left, err := old.leftOver()
@@ -80,45 +90,115 @@ func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time
 		return Carried{}, refusal.New("%s leaves nothing open to carry. Hand it back with `agent-plan log %s --item %s --kind handed-back`",
 			old.Name, old.file(""), old.Name)
 	}
-	target, err := c.carryTarget(ctx, old, o, now)
+	target, unlinked, err := c.takeWork(ctx, old, left, o, now)
 	if err != nil {
 		return Carried{}, err
 	}
-	if err := target.inherit(old, o, now); err != nil {
+	if err := old.settleTo(target, now); err != nil {
 		return Carried{}, err
+	}
+	return Carried{Plan: target.file(""), ID: target.Name, From: old.Name, Steps: left.steps, Followups: left.followups,
+		Questions: left.questions, Unlinked: unlinked, Prompt: pickupPrompt(target)}, nil
+}
+
+// settleClaimed settles old to another host's claim on it, as applyClaims
+// does, and then refuses, naming the claiming plan, when old is settled to
+// one: its work went there, so a carry here would copy it twice. A claim
+// that lost to old's own carry elsewhere leaves that carry to finish.
+func (c Config) settleClaimed(old Plan, now time.Time) error {
+	foreign, _ := c.claims(old.Name)
+	lines := settleClaims(foreign, now)
+	to := old.CarriedTo()
+	i := slices.IndexFunc(foreign, func(cl claim) bool { return cl.z.Name == to })
+	if i < 0 {
+		return nil
+	}
+	z := foreign[i].z
+	return refusal.New("%s%s is settled to %s, which %s's pickup claimed it for, so its work goes on there. To take it back, pick that plan up here: `agent-plan pickup %s`",
+		strings.Join(append(lines, ""), "\n"), old.Name, z.Name, z.Host, z.file(""))
+}
+
+// takeWork is a carry's taking half: it finds or makes the plan old's work
+// goes to, copies left into it and links old from it. It reads old and
+// writes only the target, so it runs on any host; unlinked says why the
+// target does not link old, where old is in the old form. A run stopped
+// here leaves a target whose CARRIED_FROM names old, which carryTarget
+// finds again.
+func (c Config) takeWork(ctx context.Context, old Plan, left leftOver, o CarryOptions, now time.Time) (target Plan, unlinked string, err error) {
+	target, err = c.carryTarget(ctx, old, o, now)
+	if err != nil {
+		return Plan{}, "", err
+	}
+	if err := target.inherit(old, o, now); err != nil {
+		return Plan{}, "", err
 	}
 	if o.Template != "" {
 		if err := c.templateSteps(target, o.Template, left.steps, now); err != nil {
-			return Carried{}, err
+			return Plan{}, "", err
 		}
 	}
-	if err := old.markCarried(target, now); err != nil {
-		return Carried{}, err
-	}
 	if err := target.take(old, left, now); err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
-	if err := old.settleCarried(target, left, now); err != nil {
-		return Carried{}, err
-	}
-	out := Carried{Plan: target.file(""), ID: target.Name, From: old.Name, Steps: left.steps, Followups: left.followups,
-		Questions: left.questions, Prompt: pickupPrompt(target)}
 	why := "Carried from it"
 	if ids := left.ids(); len(ids) > 0 {
 		why += ": " + strings.Join(ids, " ")
 	}
 	data, err := readPlan(old.file(""))
 	if err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
 	if fileID(string(data)) == "" {
-		out.Unlinked = old.Name + " is in the old form, with no file-level ID for an org-roam link to name"
-		return out, nil
+		return target, old.Name + " is in the old form, with no file-level ID for an org-roam link to name", nil
 	}
 	if _, err := c.Link(target.file(""), old.file(""), why, now); err != nil {
-		return Carried{}, err
+		return Plan{}, "", err
 	}
-	return out, nil
+	return target, "", nil
+}
+
+// settleTo is a carry's settling half: it writes target as the plan's
+// CARRIED_TO, then settles each of the plan's open items that target's
+// log says take carried from it, as settleCarried does; an item the plan
+// gained after the taking half read it stays open, even where target has
+// since made an item of its own under the same ID. It writes only the
+// plan, so its owner can run it from the target alone. A plan already
+// settled to target, every carried item's keyword written, is left
+// without taking its lock, so a Sync applying each standing claim again
+// writes nothing.
+func (p Plan) settleTo(target Plan, now time.Time) error {
+	list, own, err := p.itemsAndEvents()
+	if err != nil {
+		return err
+	}
+	open, err := p.leftOverIn(list, own)
+	if err != nil {
+		return err
+	}
+	events, err := target.Events()
+	if err != nil {
+		return err
+	}
+	held := map[string]bool{}
+	for _, e := range events {
+		if strings.HasSuffix(e.Summary, carriedFromSuffix(p)) {
+			held[e.Item] = true
+		}
+	}
+	in := func(ids []string) []string {
+		return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !held[id] })
+	}
+	left := leftOver{steps: in(open.steps), followups: in(open.followups), questions: in(open.questions)}
+	projected := !slices.ContainsFunc(list, func(it item) bool {
+		return stepState(own, it.ID) == kwCarried && it.Keyword != kwCarried
+	})
+	if len(left.ids()) == 0 && projected && p.CarriedTo() == target.Name {
+		return nil
+	}
+	if err := p.markCarried(target, now); err != nil {
+		return err
+	}
+	return p.settleCarried(target, left, now)
 }
 
 // leftOver are the items of the plan's own file Carry moves: the steps
@@ -127,14 +207,27 @@ func (c Config) Carry(ctx context.Context, plan string, o CarryOptions, now time
 // plan's brief names it. A part, or a part's item, still open it refuses
 // to leave in a plan that takes no new work.
 func (p Plan) leftOver() (leftOver, error) {
-	list, err := p.itemList()
+	list, events, err := p.itemsAndEvents()
 	if err != nil {
 		return leftOver{}, err
+	}
+	return p.leftOverIn(list, events)
+}
+
+func (p Plan) itemsAndEvents() ([]item, []Event, error) {
+	list, err := p.itemList()
+	if err != nil {
+		return nil, nil, err
 	}
 	events, err := p.Events()
 	if err != nil {
-		return leftOver{}, err
+		return nil, nil, err
 	}
+	return list, events, nil
+}
+
+// leftOverIn is leftOver from the plan's items and events, read once.
+func (p Plan) leftOverIn(list []item, events []Event) (leftOver, error) {
 	var l leftOver
 	var parts []string
 	for _, it := range list {
@@ -164,15 +257,21 @@ func (p Plan) leftOver() (leftOver, error) {
 
 // carryTarget is the plan the old plan's work goes to: the one its
 // CARRIED_TO names; else one of this host's whose CARRIED_FROM names it,
-// made by a run that stopped before CARRIED_TO was written; else a new
-// one.
+// made by a run that stopped before CARRIED_TO was written or by an
+// earlier pickup of another host's plan, whose CARRIED_TO only that host
+// writes; else a new one.
 func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now time.Time) (Plan, error) {
 	props, err := planHeading(old.file(""))
 	if err != nil {
 		return Plan{}, err
 	}
 	if to := props[propCarriedTo]; to != "" {
-		return c.Open(to)
+		target, err := c.Open(to)
+		if err == nil && !target.Own {
+			return Plan{}, refusal.New("%s's work was carried to %s, a plan of %s, which this host does not write. Settle what is still open here, or pick that plan up to go on with its work: `agent-plan pickup %s`",
+				old.Name, target.Name, target.Host, target.file(""))
+		}
+		return target, err
 	}
 	own, err := c.ownPlans()
 	if err != nil {
@@ -198,8 +297,12 @@ func (c Config) carryTarget(ctx context.Context, old Plan, o CarryOptions, now t
 	if slug == "" {
 		slug = planSlug(old.Name)
 	}
+	worktrees := strings.Fields(props["WORKTREES"])
+	if !old.Own {
+		worktrees = o.worktrees
+	}
 	made, err := c.New(ctx, NewOptions{Title: title, Slug: slug, Repos: strings.Fields(props["REPOSITORIES"]),
-		Branches: strings.Fields(props["BRANCHES"]), Worktrees: strings.Fields(props["WORKTREES"]),
+		Branches: strings.Fields(props["BRANCHES"]), Worktrees: worktrees,
 		Harness: props["HARNESS"], carriedFrom: old.Name, carriedWorkstream: refOf(props["WORKSTREAM"])}, now)
 	if err != nil {
 		return Plan{}, err
@@ -219,13 +322,17 @@ func planSlug(name string) string {
 }
 
 // carriedFrom is the plan the plan's CARRIED_FROM names, or a Plan with no
-// name where it names none.
+// name where it names none. Its host is the one its name ends in, which
+// is another host's where the work was picked up across hosts; it is
+// this host's own only where that host is p's and p is.
 func (p Plan) carriedFrom() (Plan, error) {
 	props, err := planHeading(p.file(""))
-	if err != nil || props[propCarriedFrom] == "" {
+	name := props[propCarriedFrom]
+	if err != nil || name == "" {
 		return Plan{}, err
 	}
-	return Plan{Dir: p.Dir, Name: props[propCarriedFrom], Host: p.Host, Own: p.Own, Repo: p.Repo}, nil
+	host := name[strings.LastIndex(name, ".")+1:]
+	return Plan{Dir: p.Dir, Name: name, Host: host, Own: p.Own && host == p.Host, Repo: p.Repo}, nil
 }
 
 // CarriedTo is the name of the plan the plan's work was carried to, or ""
@@ -277,21 +384,26 @@ func (p Plan) carryLines() []string {
 	return out
 }
 
-// lastCarriedTo is the plan p's work was last carried to, following each
-// CARRIED_TO on, or p where it was carried nowhere; a plan named that
-// cannot be opened, or one already passed, ends the chain.
+// lastCarriedTo is the last of this host's plans along p's chain of
+// CARRIED_TO, or p where it was carried nowhere: another host's plan, which
+// this host does not write, is passed through, and a plan named that cannot
+// be opened, or one already passed, ends the chain.
 func (c Config) lastCarriedTo(p Plan) Plan {
+	last := p
 	seen := map[string]bool{p.Name: true}
 	for {
 		props, err := planHeading(p.file(""))
 		if err != nil || props[propCarriedTo] == "" || seen[props[propCarriedTo]] {
-			return p
+			return last
 		}
 		next, err := c.Open(props[propCarriedTo])
 		if err != nil {
-			return p
+			return last
 		}
 		seen[next.Name], p = true, next
+		if next.Own {
+			last = next
+		}
 	}
 }
 
@@ -486,19 +598,20 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 		if err != nil {
 			return err
 		}
+		logged, err := p.loggedFrom(old)
+		if err != nil {
+			return err
+		}
 		var events []Event
 		for _, s := range []struct {
 			section, kind string
 			ids           []string
 		}{{"Steps", "planned", left.steps}, {"Questions", "asked", left.questions}, {"Follow-ups", "discovered", left.followups}} {
-			block, logged, err := carriedBlock(old, from, s.ids, items, carried, s.kind, now)
+			block, toLog, err := carriedBlock(old, from, s.ids, items, logged, carried, s.kind, now)
 			if err != nil {
 				return err
 			}
-			events = append(events, logged...)
-			if len(block) == 0 {
-				continue
-			}
+			events = append(events, toLog...)
 			if err := l.appendToSection(s.section, block); err != nil {
 				return err
 			}
@@ -512,14 +625,35 @@ func (p Plan) take(old Plan, left leftOver, now time.Time) error {
 	})
 }
 
+// loggedFrom are the IDs of the plan's events that log an item carried
+// from old.
+func (p Plan) loggedFrom(old Plan) (map[string]bool, error) {
+	had, err := p.Events()
+	if err != nil {
+		return nil, err
+	}
+	logged := map[string]bool{}
+	for _, e := range had {
+		if strings.HasSuffix(e.Summary, carriedFromSuffix(old)) {
+			logged[e.Item] = true
+		}
+	}
+	return logged, nil
+}
+
 // carriedBlock is the entries of ids, from old's file lines from, that
 // items does not hold yet, as carriedEntry carries them, and the event of
-// kind that logs each.
-func carriedBlock(old Plan, from, ids []string, items map[string]item, carried []string, kind string, now time.Time) ([]string, []Event, error) {
+// kind that logs each id logged does not hold, so a rerun after a run
+// stopped between writing the entries and logging them logs the rest.
+// An id items holds under another title is the target's own item, which
+// took the same ID; it is neither copied nor logged, so settling leaves
+// old's item open.
+func carriedBlock(old Plan, from, ids []string, items map[string]item, logged map[string]bool, carried []string, kind string, now time.Time) ([]string, []Event, error) {
 	var block []string
 	var events []Event
 	for _, id := range ids {
-		if _, ok := items[id]; ok {
+		have, held := items[id]
+		if held && logged[id] {
 			continue
 		}
 		at := headingWithID(from, id)
@@ -527,10 +661,25 @@ func carriedBlock(old Plan, from, ids []string, items map[string]item, carried [
 			return nil, nil, refusal.New("%s has no heading for %s, which it was to carry. Run `agent-plan status %s` and report what it lists", old.file(""), id, old.file(""))
 		}
 		entry := carriedEntry(relevel(slices.Clone(from[at:subtreeEnd(from, at)]), 3), orderedBefore(from, at), carried, now)
-		block = append(block, entry...)
-		events = append(events, Event{Kind: kind, Item: id, Summary: lineTitle(entry[0], planKeywords) + "; carried from " + old.Name})
+		title := lineTitle(entry[0], planKeywords)
+		if held && sectionTitle(have.heading) != title {
+			continue
+		}
+		if !held {
+			block = append(block, entry...)
+		}
+		if !logged[id] {
+			events = append(events, Event{Kind: kind, Item: id, Summary: title + carriedFromSuffix(old)})
+		}
 	}
 	return block, events, nil
+}
+
+// carriedFromSuffix ends the summary of each event that logs an item
+// carried from old; settleTo finds the items a target took by it, so the
+// two must not drift apart.
+func carriedFromSuffix(old Plan) string {
+	return "; carried from " + old.Name
 }
 
 // relevel is entry with its headings moved by one amount, so its first
@@ -571,8 +720,11 @@ func orderedBefore(lines []string, at int) []string {
 }
 
 // appendToSection writes block at the end of the plan file's `** name`
-// section, refusing a file without one.
+// section, refusing a file without one; an empty block writes nothing.
 func (l *lockedPlan) appendToSection(name string, block []string) error {
+	if len(block) == 0 {
+		return nil
+	}
 	file := l.p.file("")
 	return l.edit(file, func(lines []string) ([]string, error) {
 		_, end, ok := section(lines, name)

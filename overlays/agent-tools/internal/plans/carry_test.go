@@ -15,6 +15,12 @@ import (
 func carryFixture(t *testing.T) (Config, Plan) {
 	t.Helper()
 	c := testConfig(t)
+	return c, carryFixtureOn(t, c)
+}
+
+// carryFixtureOn is carryFixture's plan, made by c.
+func carryFixtureOn(t *testing.T, c Config) Plan {
+	t.Helper()
 	p := newPlan(t, c, "loop")
 	must := func(err error) {
 		t.Helper()
@@ -51,7 +57,7 @@ func carryFixture(t *testing.T) (Config, Plan) {
 		_, err := p.Log(e, day)
 		must(err)
 	}
-	return c, p
+	return p
 }
 
 // itemKeywords are the ID and keyword of each item of p's own file, as
@@ -403,9 +409,37 @@ func TestCarry(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
+			"once every carried event is logged, before their keywords": func(t *testing.T, c Config, p Plan) {
+				left, err := p.leftOver()
+				if err != nil {
+					t.Fatal(err)
+				}
+				n, err := c.carryTarget(testCtx(t), p, CarryOptions{}, later)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.markCarried(n, later); err != nil {
+					t.Fatal(err)
+				}
+				if err := n.take(p, left, later); err != nil {
+					t.Fatal(err)
+				}
+				err = p.withLock(func(l *lockedPlan) error {
+					return l.logCarried(n, slices.Concat(left.steps, left.followups), later)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, q := range left.questions {
+					if _, err := p.Decide(q, DecideOptions{Drop: true, Answer: "carried to " + n.Name}, later); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
 		}
 		for name, stop := range stages {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				c, p := carryFixture(t)
 				stop(t, c, p)
 				got, err := c.Carry(testCtx(t), p.File(), CarryOptions{}, later)
@@ -759,4 +793,142 @@ func TestCarry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A carry's two halves can run apart, as they do across hosts: the
+// settling half, run from a target the taking half made, settles in the
+// old plan exactly the items the target holds, leaves what the old plan
+// gained since open, and writes nothing of the target's.
+func TestCarryHalves(t *testing.T) {
+	t.Parallel()
+	c, old := carryFixture(t)
+	target, _, err := c.takeWork(testCtx(t), old, leftOver{steps: []string{"S2", "S3"}, followups: []string{"F1"}, questions: []string{"Q1"}}, CarryOptions{}, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.AddEntry(EntryOptions{Section: "Steps", Title: "Ship it", Text: "Done when shipped."}, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Ask(AskOptions{Question: "Ship today?", Recommendation: "yes"}, later); err != nil {
+		t.Fatal(err)
+	}
+	taken := planFiles(t, target)
+	if err := old.settleTo(target, later); err != nil {
+		t.Fatal(err)
+	}
+	got := itemKeywords(t, old)
+	for _, want := range []string{"S2 CARRIED", "S3 CARRIED", "F1 CARRIED", "Q1 DROPPED", "S5 TODO", "Q3 ASK"} {
+		if !slices.Contains(strings.Split(got, ", "), want) {
+			t.Errorf("after settling, the old plan lacks %q: %s", want, got)
+		}
+	}
+	if after := planFiles(t, target); after != taken {
+		t.Errorf("settling changed the target:\n%s\nwas\n%s", after, taken)
+	}
+}
+
+// A taking half run where the target already holds an item's ID settles
+// that item only when the target's entry is the one it carried.
+func TestTakeHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, heading string
+		carried       bool
+	}{
+		// A run stopped after writing the heading and before logging it
+		// is finished by running it again.
+		{"interrupted copy", "*** TODO Add the flag", true},
+		// The target made a step of its own that took the same ID.
+		{"other item with the ID", "*** TODO Pin the version", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, old := carryFixture(t)
+			target := newPlan(t, c, "take")
+			file := target.file("")
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := strings.Replace(string(data), "** Steps\n", "** Steps\n"+tc.heading+"\n:PROPERTIES:\n:CUSTOM_ID: S2\n:END:\n", 1)
+			if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := target.take(old, leftOver{steps: []string{"S2", "S3"}}, later); err != nil {
+				t.Fatal(err)
+			}
+			if err := old.settleTo(target, later); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Split(itemKeywords(t, old), ", ")
+			if !slices.Contains(got, "S3 CARRIED") {
+				t.Fatalf("after settling, the old plan's S3 is not carried: %q", got)
+			}
+			if slices.Contains(got, "S2 CARRIED") != tc.carried {
+				t.Errorf("after settling, the old plan's S2 carried is %v, want %v: %v", !tc.carried, tc.carried, got)
+			}
+			after, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(after), tc.heading+"\n") {
+				t.Errorf("the target's own S2 heading %q changed:\n%s", tc.heading, after)
+			}
+		})
+	}
+}
+
+// A plan's chain is the plans its work was carried from, wherever they
+// were made: one carried from another host's plan reads that plan as not
+// its own, with its decisions, and a plan gone from the directory ends
+// the chain.
+func TestCarriedChain(t *testing.T) {
+	t.Parallel()
+	carriedFrom := func(t *testing.T, c Config, from string) Plan {
+		t.Helper()
+		made, err := c.New(testCtx(t), NewOptions{Title: "Take the loop", Slug: "take", carriedFrom: from}, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Open(made.Plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Run("another host's plan", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		x := newPlan(t, Config{Dir: c.Dir, Host: "away"}, "loop")
+		if _, err := x.Ask(AskOptions{Question: "Rename it?", Recommendation: "yes"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.Decide("Q1", DecideOptions{Answer: "yes"}, day); err != nil {
+			t.Fatal(err)
+		}
+		z := carriedFrom(t, c, x.Name)
+		chain, err := z.carriedChain()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(chain) != 1 || chain[0].Name != x.Name || chain[0].Host != "away" || chain[0].Own {
+			t.Fatalf("the chain of a plan carried from away's %s: %+v", x.Name, chain)
+		}
+		brief, err := z.Brief(later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "Decided in " + x.Name + ":\n- Q1 :: Rename it? yes\n"; !strings.Contains(brief, want) {
+			t.Errorf("the brief lacks %q:\n%s", want, brief)
+		}
+	})
+	t.Run("a missing plan ends it", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		z := carriedFrom(t, c, "20261001000000-gone.away")
+		chain, err := z.carriedChain()
+		if err != nil || len(chain) != 0 {
+			t.Errorf("the chain of a plan carried from a missing one: %+v, %v", chain, err)
+		}
+	})
 }

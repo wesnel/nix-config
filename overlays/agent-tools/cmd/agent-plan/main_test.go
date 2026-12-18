@@ -573,6 +573,80 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
+	t.Run("withdraw", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		x, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh"); code != 0 {
+			t.Fatalf("pickup: %d %s", code, errs)
+		}
+		all, _, err := c.Plans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := slices.IndexFunc(all, func(p plans.Plan) bool { return p.Host == "box" })
+		if z < 0 {
+			t.Fatal("pickup made no plan of this host")
+		}
+		code, out, errs := agentPlan(ctx, t, "", "withdraw", all[z].File())
+		if code != 0 || !strings.Contains(out, "Withdrew "+all[z].Name+"'s claim on "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
+			t.Errorf("withdraw: %d %q %s", code, out, errs)
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "withdraw"); code != 2 || !strings.Contains(errs, "withdraw PLAN") {
+			t.Errorf("withdraw without a plan: %d %s", code, errs)
+		}
+	})
+
+	t.Run("pickup of a claimed plan says it settled it before refusing", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		x, err := c.New(ctx, plans.NewOptions{Title: "Mine", Slug: "mine"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := plans.Config{Dir: c.Dir, Host: "other"}
+		if _, err := other.Pickup(ctx, x.Plan, plans.PickupOptions{Session: "claude:away"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh")
+		if code == 0 || !strings.Contains(out, "Settled "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
+			t.Errorf("pickup: %d %q %s", code, out, errs)
+		}
+	})
+
+	t.Run("status names a claim on both sides", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := setup(t)
+		x, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh"); code != 0 {
+			t.Fatalf("pickup: %d %s", code, errs)
+		}
+		all, _, err := c.Plans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := slices.IndexFunc(all, func(p plans.Plan) bool { return p.Host == "box" })
+		if z < 0 {
+			t.Fatal("pickup made no plan of this host")
+		}
+		xName := strings.TrimSuffix(filepath.Base(x.Plan), ".org")
+		if code, out, errs := agentPlan(ctx, t, "", "status", all[z].File()); code != 0 || !strings.Contains(out, "Claims "+xName+": other has not settled it") {
+			t.Errorf("status of the claiming plan: %d %s %s", code, out, errs)
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "status", x.Plan); code != 0 || !strings.Contains(out, "Claimed by "+all[z].Name+" on box") {
+			t.Errorf("status of the claimed plan: %d %s %s", code, out, errs)
+		}
+		if code, out, errs := agentPlan(ctx, t, "", "status", "--format", "json", x.Plan); code != 0 || !strings.Contains(out, `"plan": "`+all[z].Name+`"`) {
+			t.Errorf("status --json of the claimed plan: %d %s %s", code, out, errs)
+		}
+	})
+
 	t.Run("summary with a newline", func(t *testing.T) {
 		t.Parallel()
 		ctx, plan := sessionPlan(t)
