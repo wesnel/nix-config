@@ -62,6 +62,22 @@ type input struct {
 	ToolCallID string `json:"tool_call_id"`
 }
 
+// ReviewCheckoutVar names, in a headless reviewer's environment, the
+// checkout agent-review made for it: the one place its file tools may
+// write, so it can try a mutant against the change's tests. The reviewer
+// cannot change the environment its hooks run in.
+const ReviewCheckoutVar = "AGENT_REVIEW_CHECKOUT"
+
+// fileToolEdit reports whether tool is one of the agents' file-writing
+// tools, whose input fileChanges reads.
+func fileToolEdit(tool string) bool {
+	switch tool {
+	case "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch":
+		return true
+	}
+	return false
+}
+
 // role is who makes a call. Each role is denied everything the one before it
 // is, and more.
 type role int
@@ -202,13 +218,18 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(ctx, shell.text) {
 		return readsTerminal, ""
 	}
-	return judgeEdits(ctx, in)
+	return judgeEdits(ctx, in, who)
 }
 
 // judgeEdits is judgeInput's checks of a call's edits, which share its
 // paths and this host's plans: why the call is denied, or the branch
 // hint for a file edit.
-func judgeEdits(ctx context.Context, in input) (string, string) {
+func judgeEdits(ctx context.Context, in input, who role) (string, string) {
+	// A reviewer's file-tool edits are held to its review checkout, which
+	// is detached and owned by no plan, in place of the worktree checks.
+	if who == reviewer && fileToolEdit(in.ToolName) {
+		return checkReviewerEdit(ctx, in), ""
+	}
 	edits, runs, reason := editPaths(ctx, in)
 	if reason != "" {
 		return reason, ""
@@ -345,7 +366,7 @@ func check(ctx context.Context, tool string, toolInput json.RawMessage, who role
 	switch {
 	case tool == "ExitWorktree":
 		return checkExitWorktree(ctx, toolInput, dir)
-	case tool == "Edit" || tool == "Write" || tool == "MultiEdit" || tool == "NotebookEdit" || tool == "apply_patch":
+	case fileToolEdit(tool):
 		if reason := checkLoopSettings(ctx, tool, toolInput, dir); reason != "" {
 			return reason
 		}

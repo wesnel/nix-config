@@ -32,7 +32,7 @@ with lib; let
     worktrees = "${config.home.homeDirectory}/${removePrefix "~/" cfg.sandbox.worktrees}";
     delegate =
       {
-        inherit (cfg.delegate) agents settings quotaStop;
+        inherit (cfg.delegate) agents settings quotaStop commands;
       }
       # The provider agent-review's Codex reviews reach their model
       # through, whose auth command stands in for Codex's login.
@@ -514,6 +514,18 @@ in {
           The quota stop's threshold, {option}`wgn.home.claude.quotaStop`:
           the reviewers carry no hooks, so agent-review applies the stop
           itself before starting a Claude reviewer.
+        '';
+      };
+
+      commands = mkOption {
+        type = types.listOf (types.strMatching "[^,()*]*[^,()* ][^,()*]*");
+        default = ["git" "go test" "mise exec -- go test"];
+        description = ''
+          The commands agent-review's headless Claude reviewers, but the
+          walkthrough, may run with any arguments in their own checkout of
+          the change, beside each clone's `reviewerCommands`. Each runs the
+          reviewed commits' code, inside the reviewers' sandbox and network
+          allow list; none may hold a comma, a parenthesis or an asterisk.
         '';
       };
     };

@@ -926,7 +926,9 @@ call's grant added, after the same ownership check as a file edit. Each
 refusal says what to do instead. Each reviewer agent, defined in `modules/home-manager/claude/agents`
 with only Read, Bash and StructuredOutput, also runs `agent-ops guard
 --reviewer` from its own definition, which keeps it to reading in any
-session. The guard also denies starting a
+session. agent-review's headless reviewers that try to break a change
+also get Edit and Write, and the guard lets them write only inside the
+checkout agent-review made for that run. The guard also denies starting a
 review loop or setting its variables (`review-loop`, `claude-review-loop`,
 `PR_LOOP_SESSION`, `PR_LOOP_PUSH`), `agent-pr merge` and `agent-pr ready`,
 which are yours.

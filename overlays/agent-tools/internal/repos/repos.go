@@ -41,8 +41,8 @@ type Settings struct {
 	Setup string `json:"setup,omitempty"`
 	// Suites are the test suites git red-check runs, each where a commit
 	// changes its test files: a JSON object of redcheck.Suite's keys alone,
-	// which redcheck.CheckSuites must accept. agent-review never runs them,
-	// since they run the reviewed commits' code.
+	// which redcheck.CheckSuites must accept. agent-review never runs them
+	// itself.
 	Suites []redcheck.Suite `json:"suites,omitempty"`
 	// Checks run once at TIP in the author's red-check invocation.
 	// agent-review requires their results and never executes their commands.
@@ -58,6 +58,12 @@ type Settings struct {
 	// them; a file the repository holds makes the lookup refuse. Without
 	// them the security checklist alone applies.
 	ThreatNotes string `json:"threatNotes,omitempty"`
+	// ReviewerCommands are the commands, beside the delegate config's, that
+	// agent-review's headless Claude reviewers but the walkthrough may run
+	// in their checkout, each with any arguments, such as
+	// "make check-changed". Each runs the reviewed commits' code, and none
+	// may hold a comma, a parenthesis or an asterisk.
+	ReviewerCommands []string `json:"reviewerCommands,omitempty"`
 
 	file      string
 	migration string
@@ -228,8 +234,8 @@ func decode(file string, data []byte) (*Settings, error) {
 		*Settings
 		*oldKeys
 	}{s, &old}); err != nil {
-		return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes and "+
-			"threatNotes (%v); ask the operator to fix them", file, err)
+		return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes, "+
+			"threatNotes and reviewerCommands (%v); ask the operator to fix them", file, err)
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return nil, refusal.New("the agent settings %s hold more after their JSON object; "+
@@ -248,8 +254,8 @@ func decode(file string, data []byte) (*Settings, error) {
 		}
 		var err error
 		if s.Suites, s.migration, err = old.suite(); err != nil {
-			return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes and "+
-				"threatNotes (%v); ask the operator to fix them", file, err)
+			return nil, refusal.New("the agent settings %s do not read as a JSON object of setup, suites, checks, routes, "+
+				"threatNotes and reviewerCommands (%v); ask the operator to fix them", file, err)
 		}
 	}
 	if len(s.Suites) > 0 {

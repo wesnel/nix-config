@@ -248,6 +248,9 @@ type inputs struct {
 	// instruction docs at BASE; "" for every other review.
 	instructions string
 	where        string
+	// commands are the clone's ReviewerCommands, which a Claude reviewer
+	// but the walkthrough may run; nil for the walkthrough.
+	commands []string
 	// contract is a focused review's instructions, in place of Contract,
 	// and focused the sections it adds: threat notes, the Rollout and
 	// reverting section and overlapping branches.
@@ -329,6 +332,9 @@ type Codex struct {
 // Codex's JSON events do not report its automatically selected model.
 type CodexReply struct {
 	Text, Model string
+	// Refused is each call the harness refused the reviewer, as
+	// refusalLine writes it.
+	Refused []string
 }
 
 // CodexRun runs Codex with c's prompt in c's checkout, confined as

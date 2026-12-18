@@ -15,8 +15,9 @@ with lib; let
 
   # The role agents (llm.agentFiles): the sub-agents the
   # coordinate-subagents skill starts, linked into ~/.claude/agents, and the
-  # headless reviewers agent-review runs from review-agents.json. A
-  # reviewer's file names its tools and the hook that keeps it to reading,
+  # headless reviewers agent-review runs from review-agents.json, which adds
+  # Edit and Write for some (reviewAgents). A reviewer's file names its
+  # tools and the hook that keeps it to reading,
   # `@guard@ guard --reviewer`, with `onFailure: block`, which Claude Code's
   # frontmatter hooks take as its settings' hooks do.
   focusReviewers = llm.focusReviewers pkgs;
@@ -110,41 +111,61 @@ with lib; let
   # the text of the supported skills its agent file's `skills:` lists, so a
   # reviewer run with `--setting-sources ""` has them whether or not it
   # finds skills by name; the agent file installed for sub-agents keeps
-  # them as `skills:`.
-  reviewAgents = pkgs.runCommand "review-agents.json" {
-    nativeBuildInputs = [pkgs.jq];
-    json = builtins.toJSON (genAttrs (focusReviewers ++ ["adversarial-reviewer" "review-guide" "diagrammer"]) (name: let
-      a = agentFile name;
-    in {
-      description = a.field "description";
-      prompt = assert assertMsg (all (skill: headlessSkills ? ${skill}) a.skills)
-      "claude: ./agents/${name}.md lists an unsupported skill, which its headless prompt would leave out";
-        a.prompt + concatMapStrings (skill: "\n" + skillBody skill) a.skills;
-      tools = splitString ", " (a.field "tools");
-      model = a.field "model";
-      hooks.PreToolUse = [
-        {
-          matcher = "*";
-          hooks = [
-            {
-              type = "command";
-              command = reviewerHook;
-              # A hook that cannot run denies the call.
-              onFailure = "block";
-            }
-          ];
-        }
-      ];
-    }));
-  } ''jq -e . <<<"$json" > $out'';
+  # them as `skills:`. The reviewers that try to break a change (`editors`)
+  # also get Edit and Write here alone, to write a mutant in the throwaway
+  # checkout agent-review makes, the only place the guard's reviewer role
+  # lets them write; the agent files keep reading only, since an
+  # interactive sub-agent reviewer runs in the work under review. The
+  # build fails if any other entry can write a file.
+  reviewAgents = let
+    editors = focusReviewers ++ ["adversarial-reviewer"];
+  in
+    pkgs.runCommand "review-agents.json" {
+      nativeBuildInputs = [pkgs.jq];
+      editors = builtins.toJSON editors;
+      json = builtins.toJSON (genAttrs (editors ++ ["review-guide" "diagrammer"]) (name: let
+        a = agentFile name;
+      in {
+        description = a.field "description";
+        prompt = assert assertMsg (all (skill: headlessSkills ? ${skill}) a.skills)
+        "claude: ./agents/${name}.md lists an unsupported skill, which its headless prompt would leave out";
+          a.prompt + concatMapStrings (skill: "\n" + skillBody skill) a.skills;
+        tools = splitString ", " (a.field "tools") ++ optionals (elem name editors) ["Edit" "Write"];
+        model = a.field "model";
+        hooks.PreToolUse = [
+          {
+            matcher = "*";
+            hooks = [
+              {
+                type = "command";
+                command = reviewerHook;
+                # A hook that cannot run denies the call.
+                onFailure = "block";
+              }
+            ];
+          }
+        ];
+      }));
+    } ''
+      jq -e . <<<"$json" > $out
+      jq -e --argjson editors "$editors" '[to_entries[] | select(.key as $k | $editors | index($k) | not)
+        | .value.tools[] | select(. == "Edit" or . == "Write" or . == "MultiEdit" or . == "NotebookEdit")] == []' $out > /dev/null
+    '';
 
   # The headless reviewers' only settings, since agent-review passes
   # `--setting-sources ""`: the host sandbox's credentials, denied reads and
-  # allowed domains, but none of its Unix sockets, which on the ngrok Mac
-  # include the operator's ngrok daemon; a sandbox no project can loosen,
-  # and no exclusions, allow rules or hooks; through a gateway, its settings
-  # too, and with the collector, its telemetry. Each reviewer's hook rides
-  # in its agent entry.
+  # allowed domains, but on macOS none of its Unix sockets, which on the
+  # ngrok Mac include the operator's ngrok daemon. On Linux every socket the
+  # denied reads leave visible, as the host sandbox allows: with sockets
+  # blocked, Claude Code's seccomp helper needs a capability that Ubuntu's
+  # AppArmor profile for /usr/bin/bwrap denies, and every Bash call fails
+  # before it runs. So the denied reads there add hostControlSockets, each
+  # of which code from the change under review could use to act as the
+  # operator on the host. A reviewer that runs the change's code also has
+  # /tmp and /run hidden, but for its own directories, by agent-review's
+  # runSandbox. A sandbox no project can loosen, and no exclusions,
+  # allow rules or hooks; through a gateway, its settings too, and with the
+  # collector, its telemetry. Each reviewer's hook rides in its agent entry.
   reviewerSettings =
     pkgs.runCommand "reviewer-settings.json" {
       nativeBuildInputs = [pkgs.jq];
@@ -153,8 +174,10 @@ with lib; let
             enabled = true;
             failIfUnavailable = true;
             allowUnsandboxedCommands = false;
-            filesystem.denyRead = hostSandbox.filesystem.denyRead;
-            network.allowedDomains = hostSandbox.network.allowedDomains;
+            filesystem.denyRead = hostSandbox.filesystem.denyRead ++ optionals (!darwin) hostControlSockets;
+            network =
+              {allowedDomains = hostSandbox.network.allowedDomains;}
+              // optionalAttrs (!darwin) {allowAllUnixSockets = true;};
           };
           permissions.deny = credentialReads;
         }
@@ -163,6 +186,22 @@ with lib; let
       jq -e . <<<"$json" > $out
       jq -e '.sandbox.excludedCommands == null and .permissions.allow == null and .hooks == null' $out > /dev/null
     '';
+
+  # Linux sockets that control the host (containers, system services, the
+  # Nix daemon, a local SSH server), by path: a socket named nowhere here
+  # stays reachable from a headless reviewer. /var/run is /run. Claude
+  # Code's own proxy sockets under /tmp must stay reachable.
+  hostControlSockets = [
+    "/run/docker.sock"
+    "/run/ngrok/docker.sock"
+    "/run/containerd"
+    "/run/dbus"
+    "/run/snapd.socket"
+    "/run/snapd-snap.socket"
+    "/run/lxd-installer.socket"
+    "/run/ssh-unix-local"
+    "/nix/var/nix/daemon-socket"
+  ];
 
   # Read is not hooked, so credentials are denied it by rule: each path a
   # prefix, so one rule matches a file whose name it starts, and another
