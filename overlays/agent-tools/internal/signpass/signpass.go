@@ -95,6 +95,10 @@ func (p *pending) resume(ctx context.Context) string {
 type checkout struct {
 	path, branch string
 	busy         bool
+	// gone is a worktree whose directory is missing, which git lists
+	// until `git worktree prune`, and keeps listing while it is locked,
+	// as one on an unmounted volume is.
+	gone bool
 }
 
 // otherCheckouts lists the branches every worktree but this one holds.
@@ -114,12 +118,81 @@ func otherCheckouts(ctx context.Context) ([]checkout, error) {
 	}), nil
 }
 
+// Worktrees is one reading of `git worktree list`, read once for every
+// branch a command names.
+type Worktrees struct {
+	main string
+	held map[string]checkout
+}
+
+// ListWorktrees reads the repository's worktrees.
+func ListWorktrees(ctx context.Context) (*Worktrees, error) {
+	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	return &Worktrees{main: firstWorktree(list), held: held(parseCheckouts(ctx, list))}, nil
+}
+
+// Of is the worktree a pass of branch runs in, for the `-C` of a command
+// handed to the operator: the one Plan runs it in, from the same map, and
+// the repository's main worktree when no worktree has branch. It refuses
+// as Plan does (holder) while a worktree holding branch is gone.
+func (w *Worktrees) Of(branch string) (string, error) {
+	c, ok, err := holder(w.held, branch)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return c.path, nil
+	}
+	return w.main, nil
+}
+
+// held maps each branch to the worktree holding it that a pass runs it in,
+// the last git lists, or to one that is gone while any is, for holder to
+// refuse.
+func held(all []checkout) map[string]checkout {
+	where := map[string]checkout{}
+	for _, c := range all {
+		if prev, ok := where[c.branch]; ok && prev.gone {
+			continue
+		}
+		where[c.branch] = c
+	}
+	return where
+}
+
+// holder is the worktree where, from held, has branch in, if any. It
+// refuses a worktree whose directory is gone: git keeps the branch checked
+// out there until its record is pruned, so the pass can neither enter it
+// nor check the branch out anywhere else.
+func holder(where map[string]checkout, branch string) (checkout, bool, error) {
+	c, ok := where[branch]
+	if ok && c.gone {
+		return c, ok, refuse("%s is checked out in %s, whose directory is gone; run `git worktree prune` (after `git worktree unlock %s` if git lists it locked), then run this again", branch, c.path, c.path)
+	}
+	return c, ok, nil
+}
+
+// firstWorktree is the repository's main worktree, which list, `git
+// worktree list --porcelain`'s output, names first.
+func firstWorktree(list string) string {
+	first, _, _ := strings.Cut(list, "\n")
+	return strings.TrimPrefix(first, "worktree ")
+}
+
 // checkouts lists the branches every worktree holds.
 func checkouts(ctx context.Context) ([]checkout, error) {
 	list, err := git.In(ctx).Run("worktree", "list", "--porcelain")
 	if err != nil {
 		return nil, err
 	}
+	return parseCheckouts(ctx, list), nil
+}
+
+// parseCheckouts reads list, `git worktree list --porcelain`'s output.
+func parseCheckouts(ctx context.Context, list string) []checkout {
 	var found []checkout
 	for _, block := range strings.Split(list, "\n\n") {
 		var c checkout
@@ -132,9 +205,13 @@ func checkouts(ctx context.Context) ([]checkout, error) {
 				c.branch = v
 			}
 			detached = detached || line == "detached"
+			c.gone = c.gone || strings.HasPrefix(line, "prunable")
 		}
 		if c.path == "" {
 			continue
+		}
+		if fi, err := os.Stat(c.path); err != nil || !fi.IsDir() {
+			c.gone = true
 		}
 		if detached {
 			c.branch, c.busy = busyBranch(ctx, c.path), true
@@ -143,7 +220,7 @@ func checkouts(ctx context.Context) ([]checkout, error) {
 			found = append(found, c)
 		}
 	}
-	return found, nil
+	return found
 }
 
 // busyBranch is the branch a detached worktree is rebasing or bisecting, if

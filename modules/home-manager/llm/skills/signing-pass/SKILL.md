@@ -150,8 +150,10 @@ git sign-pass -C WORKTREE --push --squash  # once approved: fold the fixups, sig
 ```
 
 Every `git sign-pass` you hand over carries `-C WORKTREE`, the absolute path
-of the branch's worktree, which the plan records, so the operator, whose
-terminal is elsewhere, needs no `cd`. `agent-pr publication-status` prints it; add it
+of the worktree the branch is checked out in, or of the repository's main
+checkout when no worktree has it. The
+operator's terminal is not in that worktree, and `-C` runs the pass there as
+git's own `-C` does, so they need no `cd`. `agent-pr publication-status` prints it; add it
 to a command you write yourself.
 
 Each push first checks protected operator signatures outside the destination's

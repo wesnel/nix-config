@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
@@ -222,6 +223,115 @@ func TestNext(t *testing.T) {
 		}
 	})
 
+	// The pass names the worktree that has the branch checked out, or the
+	// main checkout when none has, wherever publication-status runs, from
+	// one `git worktree list`.
+	for _, c := range []struct {
+		name string
+		// hold checks feat out where the case needs it and returns the
+		// worktree the pass should name; fromLinked is whether Next runs
+		// in another linked worktree rather than the main checkout.
+		hold       func(r *checkout) string
+		fromLinked bool
+	}{
+		{"a linked worktree has the branch: the pass names it, run from the main checkout",
+			func(r *checkout) string { return r.worktree("feat") }, false},
+		{"a linked worktree has the branch: the pass names it, run from another linked worktree",
+			func(r *checkout) string { return r.worktree("feat") }, true},
+		{"no worktree has the branch: the pass names the main checkout, run from a linked worktree",
+			func(r *checkout) string { return r.dir }, true},
+		// git worktree add --force checks one branch out twice; the pass
+		// runs it in the one git lists last.
+		{"two worktrees have the branch: the pass names the one git lists last",
+			func(r *checkout) string {
+				a, b := r.worktree("feat"), r.worktree("feat")
+				return max(a, b)
+			}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			f.prs["feat"] = 7
+			f.repo.switchTo("main", "")
+			want := c.hold(f.repo)
+			ctx := f.ctx(t)
+			if c.fromLinked {
+				ctx = git.At(ctx, f.repo.worktree("other"))
+			}
+			steps, err := Next(ctx, []string{"feat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step, ok := steps[0].(ToSign); !ok || step.Command != "git sign-pass -C "+shellQuote(want)+" --push --notify ID feat" {
+				t.Errorf("want the pass in %s: %#v", want, steps[0])
+			}
+			if n := f.repo.listed(); n != 1 {
+				t.Errorf("git worktree list ran %d times, want once", n)
+			}
+		})
+	}
+
+	// git keeps a branch checked out in a worktree whose directory is gone
+	// until its record is pruned, so no pass can run: the branch is blocked,
+	// with what clears it, as the pass itself refuses it.
+	for _, c := range []struct {
+		name string
+		// strand leaves a worktree holding feat gone and returns its path.
+		strand func(r *checkout) string
+	}{
+		{"only a deleted worktree has the branch: blocked", func(r *checkout) string {
+			wt := r.worktree("feat")
+			r.prune(wt)
+			return wt
+		}},
+		{"only a locked worktree whose directory is gone has the branch: blocked", func(r *checkout) string {
+			wt := r.worktree("feat")
+			r.unmount(wt)
+			return wt
+		}},
+		{"a live worktree and a deleted one have the branch: blocked", func(r *checkout) string {
+			r.worktree("feat")
+			wt := r.worktree("feat")
+			r.prune(wt)
+			return wt
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			f.prs["feat"] = 7
+			f.repo.switchTo("main", "")
+			gone := c.strand(f.repo)
+			steps, err := Next(f.ctx(t), []string{"feat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step, ok := steps[0].(Blocked); !ok || !strings.Contains(step.Why, gone) || !strings.Contains(step.Why, "git worktree prune") {
+				t.Errorf("want blocked naming %s and git worktree prune: %#v", gone, steps[0])
+			}
+		})
+	}
+
+	// The scripted git knows one branch, so the call names it twice: two
+	// sign steps all the same.
+	t.Run("two sign steps in one call: one git worktree list for both", func(t *testing.T) {
+		t.Parallel()
+		f := pushedBranch(t)
+		f.prs["feat"] = 7
+		steps, err := Next(f.ctx(t), []string{"feat", "feat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range steps {
+			if _, ok := s.(ToSign); !ok {
+				t.Errorf("want a sign step: %#v", s)
+			}
+		}
+		if n := f.repo.listed(); n != 1 {
+			t.Errorf("git worktree list ran %d times, want once", n)
+		}
+	})
+
 	t.Run("a pull request at the signed tip: nothing", func(t *testing.T) {
 		t.Parallel()
 		f := pushedBranch(t)
@@ -230,6 +340,10 @@ func TestNext(t *testing.T) {
 		published(f, "feat")
 		if step, ok := nextStep(t, f, "feat").(Done); !ok || step.PR != 7 || step.Kind != "complete" || !strings.Contains(step.text(), "publication complete") {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
+		}
+		// A complete step prints no command, so needs no worktree.
+		if n := f.repo.listed(); n != 0 {
+			t.Errorf("git worktree list ran %d times, want none", n)
 		}
 	})
 
