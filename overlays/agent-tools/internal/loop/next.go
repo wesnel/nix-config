@@ -224,7 +224,7 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string, workt
 	if err != nil {
 		return nil, err
 	}
-	pass :=fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
+	pass := fmt.Sprintf("git sign-pass -C %s %s --notify ID %s", shellQuote(where), dest.Flag, shellQuote(branch))
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {
 	case unsigned:
