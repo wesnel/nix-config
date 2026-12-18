@@ -42,10 +42,10 @@ type ReviewDiagram struct {
 // reviewSummary is a pull request's review, as its Record* fields carry
 // it.
 type reviewSummary struct {
-	exists                       bool
-	findings                     []FindingCount
-	threads, unanswered, drafted int
-	diagrams                     []ReviewDiagram
+	exists              bool
+	findings            []FindingCount
+	threads, unanswered int
+	diagrams            []ReviewDiagram
 }
 
 // states are the record's keywords, in the order a summary lists them.
@@ -77,7 +77,7 @@ func reviewOf(e env.Env, repo string, number int, budget *int) reviewSummary {
 	if path, err := record.PRFile(e, owner, name, number); err == nil {
 		if p, err := record.ReadPR(path); err == nil {
 			c := p.Counts()
-			out.threads, out.unanswered, out.drafted = len(p.Threads), c.Unanswered, c.Drafted
+			out.exists, out.threads, out.unanswered = true, len(p.Threads), c.Unanswered
 		}
 	}
 	return out

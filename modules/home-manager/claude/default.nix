@@ -505,10 +505,9 @@ with lib; let
   ];
 
   # agent-pr's subcommands that need the operator's GitHub login, or write
-  # the review records the sandbox denies (draft and post).
+  # the review records the sandbox denies (draft-comment).
   # agent-ops setup, setup-command and guard work in the sandbox.
-  # post is the operator's: the guard refuses it to agents, and it asks on
-  # /dev/tty. ready and merge stay inside the sandbox.
+  # ready and merge confirm on the operator's terminal inside the sandbox.
   prLoopGitHub = [
     "open"
     "list"
@@ -520,8 +519,7 @@ with lib; let
     "threads"
     "reply"
     "resolve"
-    "draft"
-    "post"
+    "draft-comment"
     "request"
     "status"
     "ci"

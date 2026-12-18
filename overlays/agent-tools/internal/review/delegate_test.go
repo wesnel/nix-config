@@ -88,7 +88,82 @@ func diagrams(v any) []map[string]any {
 // show prints a pull request's newest review and its threads as one JSON
 // document, in which each diagram, and nothing else, holds a string id and
 // mermaid.
+func testShowLinkedComment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, node, state, body string
+		fail                    bool
+	}{
+		{"edited", `{"id":"PRRC_1","body":"edited in GitHub","url":"https://github.com/owner/repo/pull/12#discussion_r1","pullRequestReview":{"state":"PENDING"}}`, "pending", "edited in GitHub", false},
+		{"submitted", `{"id":"PRRC_1","body":"submitted text","url":"https://github.com/owner/repo/pull/12#discussion_r1","pullRequestReview":{"state":"COMMENTED"}}`, "submitted", "submitted text", false},
+		{"deleted", `null`, "deleted", "", false},
+		{"unreadable", `null`, "unknown", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, rangePath, prPath := writeGoldens(t)
+			r, err := record.ReadRange(rangePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = record.Update(prPath, func(p *record.PR) error {
+				p.Threads[0].Finding = r.Base + ".." + r.Head + " F1"
+				p.Threads[0].Comment = "PRRC_1"
+				p.Threads[1].Finding = strings.Repeat("a", 40) + ".." + r.Head + " F2"
+				p.Threads[1].Comment = "PRRC_other_range"
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.seams = productionSeams()
+			f.seams.mermaid = nil
+			calls := 0
+			// GitHub is external; null nodes and read errors are distinct outcomes.
+			f.seams.graphQL = func(_ context.Context, _ string, vars map[string]any, out any) error {
+				calls++
+				ids, _ := json.Marshal(vars["ids"])
+				if string(ids) != `["PRRC_1"]` {
+					t.Errorf("looked up wrong links: %s", ids)
+				}
+				if tc.fail {
+					return errors.New("GitHub read refused")
+				}
+				return json.Unmarshal([]byte(`{"nodes":[`+tc.node+`]}`), out)
+			}
+			code, stdout, stderr := f.delegateCmd(t, "show", "owner/repo#12")
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			var doc struct {
+				Range struct {
+					Findings []struct {
+						Comment *struct{ ID, State, Body, URL string }
+					}
+				}
+			}
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatal(err)
+			}
+			c := doc.Range.Findings[0].Comment
+			if c == nil {
+				t.Fatal("linked finding has no live comment")
+			}
+			if c.ID != "PRRC_1" || c.State != tc.state || c.Body != tc.body {
+				t.Errorf("comment: %+v", c)
+			}
+			if tc.body != "" && c.URL != "https://github.com/owner/repo/pull/12#discussion_r1" {
+				t.Errorf("URL %q", c.URL)
+			}
+			if calls != 1 || doc.Range.Findings[1].Comment != nil {
+				t.Errorf("calls %d; foreign range linked", calls)
+			}
+		})
+	}
+}
+
 func TestShow(t *testing.T) {
+	t.Run("linked_comment", testShowLinkedComment)
 	t.Parallel()
 	f, _, _ := writeGoldens(t)
 	f.seams = productionSeams()

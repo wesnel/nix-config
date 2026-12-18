@@ -36,7 +36,7 @@ func inventoryServer(t *testing.T, handler http.HandlerFunc) context.Context {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	e := env.Process().Set("GH_TOKEN=test-token", ModeEnv+"=").In(t.TempDir())
+	e := env.Process().Set("GH_TOKEN=test-token", SessionEnv+"=").In(t.TempDir())
 	return gh.WithAPI(env.With(t.Context(), e), server.URL)
 }
 

@@ -39,18 +39,13 @@ var (
 	noEditor       = history.NoEditor
 )
 
-// ModeEnv is the loop's mode, bots or people, which only the operator's
-// review-loop sets: the guard refuses an agent's assignment of it.
-const ModeEnv = "PR_LOOP_MODE"
+// SessionEnv and PushEnv are set only by the operator's review-loop launcher.
+const SessionEnv = "PR_LOOP_SESSION"
+const PushEnv = "PR_LOOP_PUSH"
 
-// mode is the loop's mode in ctx's Env.
-func mode(ctx context.Context) string { return env.From(ctx).Get(ModeEnv) }
-
-// requireMode refuses command outside a loop in mode want.
-func requireMode(ctx context.Context, command, want string) error {
-	if mode(ctx) != want {
-		return refuse("`agent-pr %s` runs only in a %s-mode review loop. Only the operator starts a loop, with "+
-			"`review-loop --harness claude|codex --bots|--people`; outside one, put what you would do in the report", command, want)
+func requireLoop(ctx context.Context, command string) error {
+	if env.From(ctx).Get(SessionEnv) != "1" {
+		return refuse("`agent-pr %s` requires a review-loop session. Only the operator starts one with `review-loop --harness claude|codex [--push]`; use draft-comment for pending replies outside a loop", command)
 	}
 	return nil
 }

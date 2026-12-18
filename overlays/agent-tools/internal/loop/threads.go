@@ -25,15 +25,17 @@ type author struct {
 
 // ThreadComment is one comment in a review thread.
 type ThreadComment struct {
-	Author string `json:"author"`
-	Type   string `json:"type"`
-	Body   string `json:"body"`
-	URL    string `json:"url"`
-	At     string `json:"at"`
+	Pending bool   `json:"pending"`
+	Author  string `json:"author"`
+	Type    string `json:"type"`
+	Body    string `json:"body"`
+	URL     string `json:"url"`
+	At      string `json:"at"`
 }
 
 // Thread is a review thread, labelled with the bot that started it.
 type Thread struct {
+	Pending  bool            `json:"pending"`
 	ID       string          `json:"id"`
 	Path     string          `json:"path"`
 	Line     *int            `json:"line"`
@@ -55,10 +57,11 @@ type commentPage struct {
 		Body      string
 		URL       string
 		CreatedAt string
+		State     string
 	}
 }
 
-const commentFields = `totalCount pageInfo { hasNextPage endCursor } nodes { author { login __typename } body url createdAt }`
+const commentFields = `totalCount pageInfo { hasNextPage endCursor } nodes { author { login __typename } body url createdAt state }`
 
 // comments reads every comment of thread id, from first, its first page,
 // on: a thread read in part could hide a person's comment, so a page that
@@ -69,6 +72,7 @@ func comments(ctx context.Context, id string, first commentPage) ([]ThreadCommen
 	for {
 		for _, c := range page.Nodes {
 			tc := ThreadComment{Author: "ghost", Type: "User", Body: c.Body, URL: c.URL, At: c.CreatedAt}
+			tc.Pending = c.State == "PENDING"
 			if c.Author != nil {
 				tc.Author, tc.Type = c.Author.Login, c.Author.Typename
 			}
@@ -103,7 +107,7 @@ func isBot(bots []*Bot, c ThreadComment) bool {
 	return c.Type == "Bot" && botNamed(bots, c.Author) != nil
 }
 
-// Threads reads a PR's unresolved review threads (all of them with all),
+// Threads reads unresolved threads without pending comments (all with all),
 // with every comment. It does not read or change review records.
 func Threads(ctx context.Context, number int, all bool) (any, error) {
 	repo, err := repository(ctx)
@@ -116,7 +120,7 @@ func Threads(ctx context.Context, number int, all bool) (any, error) {
 	}
 	out := []Thread{}
 	for _, t := range threads {
-		if all || !t.Resolved {
+		if all || (!t.Resolved && !t.Pending) {
 			out = append(out, t)
 		}
 	}
@@ -125,8 +129,7 @@ func Threads(ctx context.Context, number int, all bool) (any, error) {
 
 // RefreshThreads reads every review thread of pull request number of slug,
 // owner/name, with every comment, and writes them to the PR's review record
-// while preserving drafts, in the record directory and with the bots of
-// ctx's Env. agent-review and Draft refresh records with it.
+// while preserving finding links, in the record directory of ctx.
 func RefreshThreads(ctx context.Context, slug string, number int) ([]Thread, error) {
 	threads, err := ReadThreads(ctx, slug, number)
 	if err != nil {
@@ -188,6 +191,9 @@ func ReadThreads(ctx context.Context, slug string, number int) ([]Thread, error)
 			if len(thread.Comments) > 0 && isBot(bots, thread.Comments[0]) {
 				thread.Reviewer = botNamed(bots, thread.Comments[0].Author).Name
 			}
+			for _, c := range thread.Comments {
+				thread.Pending = thread.Pending || c.Pending
+			}
 			threads = append(threads, thread)
 		}
 		if !page.PageInfo.HasNextPage {
@@ -203,21 +209,17 @@ func ReadThreads(ctx context.Context, slug string, number int) ([]Thread, error)
 var unsafeLogin = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
 // writeThreads replaces the threads in PR number's record with threads,
-// keeping each one's draft.
+// keeping local metadata even for comments deleted on GitHub.
 func writeThreads(ctx context.Context, repo *Repo, number int, threads []Thread) error {
 	path, err := prFile(ctx, repo, number)
 	if err != nil {
 		return err
 	}
 	return record.Update(path, func(p *record.PR) error {
-		drafts := map[string]*record.Draft{}
-		for _, t := range p.Threads {
-			drafts[t.ID] = t.Draft
-		}
 		p.Repo, p.Number, p.Updated = repo.Slug, number, time.Now()
-		p.Threads = nil
+		refreshed := make([]record.Thread, 0, len(threads))
 		for _, t := range threads {
-			rt := record.Thread{ID: t.ID, Resolved: t.Resolved, Path: t.Path, Draft: drafts[t.ID]}
+			rt := record.Thread{ID: t.ID, Resolved: t.Resolved, Path: t.Path}
 			if t.Line != nil {
 				rt.Line = *t.Line
 			}
@@ -229,8 +231,9 @@ func writeThreads(ctx context.Context, repo *Repo, number int, threads []Thread)
 				rt.Comments = append(rt.Comments, record.Comment{Author: unsafeLogin.ReplaceAllString(c.Author, "-"),
 					Type: unsafeLogin.ReplaceAllString(kind, ""), Body: c.Body})
 			}
-			p.Threads = append(p.Threads, rt)
+			refreshed = append(refreshed, rt)
 		}
+		p.RefreshThreads(refreshed)
 		return nil
 	})
 }
@@ -242,14 +245,7 @@ func prFile(ctx context.Context, repo *Repo, number int) (string, error) {
 	return record.PRFile(env.From(ctx), owner, name, number)
 }
 
-// threadPolicy decides which review threads may be answered. Its read
-// allows any thread on an open PR by the authenticated user in this
-// repository, a person's included: it serves the routes the operator
-// confirms on their terminal, `agent-pr post` and `agent-pr reply --from`.
-// Its check allows, of those, only threads whose every comment is a
-// configured bot's or the user's: it serves the routes an agent takes,
-// Resolve, and Reply and `agent-pr reply --from` with no terminal, which
-// run only in a bots-mode loop.
+// threadPolicy permits bot replies and resolution on the viewer's open PRs.
 type threadPolicy struct {
 	repo    *Repo
 	bots    []*Bot
@@ -310,7 +306,13 @@ func (p *threadPolicy) read(ctx context.Context, id string) (*threadCheck, error
 	if err != nil {
 		return nil, err
 	}
-	return &threadCheck{pr: pr.Number, resolved: data.Node.IsResolved, lastAuthor: all[len(all)-1].Author, comments: all}, nil
+	lastAuthor := ""
+	for _, c := range all {
+		if !c.Pending {
+			lastAuthor = c.Author
+		}
+	}
+	return &threadCheck{pr: pr.Number, resolved: data.Node.IsResolved, lastAuthor: lastAuthor, comments: all}, nil
 }
 
 // check is read, refusing a thread with a comment by anyone but a
@@ -328,10 +330,12 @@ func (p *threadPolicy) check(ctx context.Context, id string) (*threadCheck, erro
 		return nil, p.botsErr
 	}
 	for _, c := range thread.comments {
+		if c.Pending {
+			return nil, refuse("%s has pending review comments; finish that review in GitHub before replying or resolving", id)
+		}
 		if c.Author != p.repo.Viewer && !isBot(p.bots, c) {
 			return nil, refuse("%s on #%d has a comment by %s, who is neither a configured review bot nor %s, and a person's "+
-				"thread is the operator's to answer; in a people-mode loop draft the answer with `agent-pr draft`, and "+
-				"otherwise put it in a reply file for the operator to post with `agent-pr reply --from` from their own terminal",
+				"thread is the operator's to answer; draft the answer with `agent-pr draft-comment PR --thread THREAD --body-file FILE`",
 				id, thread.pr, c.Author, p.repo.Viewer)
 		}
 	}
@@ -363,9 +367,9 @@ func resolveThread(ctx context.Context, pr int, id string) error {
 }
 
 // Reply posts body inside a review thread the policy allows, in a
-// bots-mode loop.
+// review loop.
 func Reply(ctx context.Context, id, body string) (any, error) {
-	if err := requireMode(ctx, "reply", "bots"); err != nil {
+	if err := requireLoop(ctx, "reply"); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(body) == "" {

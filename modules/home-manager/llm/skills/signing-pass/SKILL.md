@@ -169,12 +169,8 @@ refuses a branch the remote already has, and both refuse, before any touch, a
 branch whose upstream is a branch of another name and any push to the
 remote's default branch.
 
-When the fixups answer a review bot's threads outside a bots-mode loop,
-the push line you hand over also asks the bots to review again; the
-operator runs it once they have posted the replies, as the
-`review-change` skill's Answering says. Keep it apart from the
-`agent-pr reply --from` line: it confirms on a terminal, which a `!`
-line lacks, so it goes plain on its own line.
+After pushing fixes, follow review-change's Answering for bot replies and
+pending replies the operator submits in GitHub.
 
 For more than one branch to sign, hand over one command that names the top of
 every stack, with `-C` any worktree of the repository:

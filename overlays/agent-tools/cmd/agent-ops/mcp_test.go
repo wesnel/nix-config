@@ -440,7 +440,7 @@ func TestMCP(t *testing.T) {
 		}
 		slices.Sort(names)
 		want := []string{"git_stage", "agent_spawn", "agent_review", "agent_review_ask", "agent_review_settle", "agent_review_show", "github_file", "github_pr_diff", "github_pr_view", "github_profile",
-			"agent_pr_ci", "agent_pr_draft", "agent_pr_end", "agent_pr_link", "agent_pr_list", "agent_pr_logs", "agent_pr_merge_preview", "agent_pr_publication_status", "agent_pr_open", "agent_pr_push",
+			"agent_pr_ci", "agent_pr_draft_comment", "agent_pr_end", "agent_pr_link", "agent_pr_list", "agent_pr_logs", "agent_pr_merge_preview", "agent_pr_publication_status", "agent_pr_open", "agent_pr_push",
 			"agent_pr_reply", "agent_pr_request", "agent_pr_sign_check", "agent_pr_stack", "agent_pr_status", "agent_pr_threads",
 			"agent_pr_wait"}
 		want = append(want, strings.Fields("agent_plan_new agent_plan_log agent_plan_set agent_plan_unfile agent_plan_ask agent_plan_decide agent_plan_followup agent_plan_step agent_plan_part agent_plan_edit agent_plan_after agent_plan_section agent_plan_visual agent_plan_digest agent_plan_brag agent_plan_reference agent_plan_link agent_plan_postpone agent_plan_carry agent_plan_pickup agent_plan_sign_id agent_plan_workstream_new agent_plan_workstream_list agent_plan_find agent_plan_status agent_plan_waiting agent_plan_acknowledge agent_plan_audit")...)
@@ -539,12 +539,10 @@ func TestMCP(t *testing.T) {
 				}
 			})
 		}
-		// Outside a bots-mode loop, reply posts only on the operator's
-		// terminal, and the server's terminal is not theirs to answer: the
-		// tool refuses by the loop's mode, never reaching for /dev/tty.
+		// The tool refuses replies outside a loop session before GitHub is called.
 		r := c.tool(t, "agent_pr_reply", map[string]any{"worktree": f.repo, "replies_file": "replies.md", "round": 1})
-		if !r.isError || !strings.Contains(r.text, "bots-mode") || strings.Contains(r.text, "/dev/tty") ||
-			!strings.Contains(r.text, "joined to no other command") {
+		if !r.isError || !strings.Contains(r.text, "review-loop session") || strings.Contains(r.text, "/dev/tty") ||
+			!strings.Contains(r.text, "agent_pr_draft_comment") {
 			t.Errorf("a reply outside a loop: %+v", r)
 		}
 		if n := f.github.calls.Load(); n != 0 {

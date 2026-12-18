@@ -98,16 +98,10 @@ func prTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	return prcli.Run(ctx, argv[0], argv[1:], strings.NewReader(""), stdout, stderr)
 }
 
-// replyTool is prTool for agent_pr_reply, which runs only in a
-// bots-mode loop: outside one, reply posts once someone answers on a
-// terminal, and the server's terminal, if it has one, is not the agent's
-// to answer.
+// replyTool requires the loop session before dispatching a bot reply.
 func replyTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
-	if env.From(ctx).Get(loop.ModeEnv) != "bots" {
-		fmt.Fprintln(stderr, "agent-ops: refused: agent_pr_reply runs only in a bots-mode review loop; outside one, posting replies "+
-			"to review threads is the operator's. Put the reply file in the worktree, and hand the operator "+
-			"`agent-pr reply --from FILE --round N`, run there, as a plain line for their own terminal, since a `!` line "+
-			"has no terminal, joined to no other command.")
+	if env.From(ctx).Get(loop.SessionEnv) != "1" {
+		fmt.Fprintln(stderr, "agent-ops: refused: agent_pr_reply requires a review-loop session; use agent_pr_draft_comment for a pending reply")
 		return 2
 	}
 	return prTool(ctx, argv, stdout, stderr)
@@ -170,16 +164,16 @@ var mcpTools = []mcpTool{
 	{name: "agent_pr_link", desc: "agent-pr link: put PRs, bottom first, each based on the one before, into one GitHub stack.",
 		params: []mcpParam{{name: "prs", kind: texts, required: true, desc: "PRs by number or branch, bottom first"}},
 		argv:   func(a mcpArgs) []string { return append([]string{"link"}, a.strs("prs")...) }, run: prTool},
-	{name: "agent_pr_push", desc: "agent-pr push: push branches through the GitHub API, bottom up, in a bots-mode review loop.",
+	{name: "agent_pr_push", desc: "agent-pr push: push branches through the GitHub API, bottom up, in a review loop.",
 		params: []mcpParam{{name: "branches", kind: texts, desc: "branches, bottom first; default: the worktree's"},
 			{name: "lease", kind: texts, desc: "BRANCH=SHA, the head GitHub must have for a rebased branch"}, dryRun},
 		argv: func(a mcpArgs) []string {
 			argv := a.opt(a.opt([]string{"push"}, "--lease", "lease"), "--dry-run", "dry_run")
 			return append(argv, a.strs("branches")...)
 		}, run: prTool},
-	{name: "agent_pr_threads", desc: "agent-pr threads: read a PR's unresolved review threads and every comment without changing review records.",
+	{name: "agent_pr_threads", desc: "agent-pr threads: read unresolved review threads without pending comments, without changing review records.",
 		params: []mcpParam{{name: "pr", kind: number, required: true, desc: "the PR's number"},
-			{name: "all", kind: toggle, desc: "resolved threads too"}},
+			{name: "all", kind: toggle, desc: "include resolved threads and threads with pending comments"}},
 		argv: func(a mcpArgs) []string {
 			return append(a.opt([]string{"threads"}, "--all", "all"), strconv.Itoa(a["pr"].(int)))
 		}, run: prTool},
@@ -192,12 +186,15 @@ var mcpTools = []mcpTool{
 		argv: func(a mcpArgs) []string {
 			return []string{"reply", "--from", a.str("replies_file"), "--round", strconv.Itoa(a["round"].(int))}
 		}, run: replyTool},
-	{name: "agent_pr_draft", desc: "agent-pr draft: write the answer to a thread into the PR's review record, for the operator to post.",
-		params: []mcpParam{{name: "thread", kind: text, required: true, desc: "the thread's ID"},
-			{name: "body_file", kind: file, required: true, desc: "the answer, a Markdown file in the worktree"},
-			{name: "outcome", kind: text, required: true, desc: "the review-change skill's Triage outcome"}},
+	{name: "agent_pr_draft_comment", desc: "agent-pr draft-comment: add to the viewer pending review for the operator to submit in GitHub.",
+		params: []mcpParam{{name: "pr", kind: number, required: true, desc: "the pull request number"},
+			{name: "finding", kind: text, desc: "finding ID in the newest review range"},
+			{name: "thread", kind: text, desc: "thread ID for a pending reply"},
+			{name: "body_file", kind: file, required: true, desc: "Markdown body in the worktree"}},
 		argv: func(a mcpArgs) []string {
-			return []string{"draft", a.str("thread"), "--body-file", a.str("body_file"), "--outcome", a.str("outcome")}
+			args := []string{"draft-comment", strconv.Itoa(a["pr"].(int)), "--body-file", a.str("body_file")}
+			args = a.opt(args, "--finding", "finding")
+			return a.opt(args, "--thread", "thread")
 		}, run: prTool},
 	{name: "agent_pr_request", desc: "agent-pr request: ask each configured bot that has not reviewed the head to review, once CI allows.",
 		params: []mcpParam{{name: "bot", kind: texts, desc: "only these bots"}, prsParam},

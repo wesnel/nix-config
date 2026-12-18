@@ -215,7 +215,7 @@ func pushStack(t *testing.T) *fakeRefs {
 	f := &fakeRefs{heads: map[string]string{"main": stackMainID, "lower": oldLowerID, "upper": oldUpperID},
 		prs: map[string]int{"lower": 1, "upper": 2}, bases: map[string]string{"lower": "main", "upper": "lower"},
 		drafts: map[string]bool{}, authors: map[string]string{}, repo: c}
-	f.ctx = withOutside(inRepo(t, c, ModeEnv+"="), outside{graphQL: f.graphQL, objectsREST: f.rest})
+	f.ctx = withOutside(inRepo(t, c, SessionEnv+"=1", PushEnv+"=1"), outside{graphQL: f.graphQL, objectsREST: f.rest})
 	return f
 }
 
@@ -382,11 +382,11 @@ func TestPush(t *testing.T) {
 		})
 	}
 
-	t.Run("people mode", func(t *testing.T) {
+	t.Run("without push opt in", func(t *testing.T) {
 		t.Parallel()
 		f := pushStack(t)
-		if _, err := Push(withEnv(f.ctx, ModeEnv+"=people"), []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "git sign-pass --push") || len(f.calls) != 0 {
-			t.Errorf("people mode: %v", err)
+		if _, err := Push(withEnv(f.ctx, "PR_LOOP_SESSION=1", "PR_LOOP_PUSH=0"), []string{"lower"}, nil, false); !refusedWell(err) || !strings.Contains(err.Error(), "git sign-pass --push") || len(f.calls) != 0 {
+			t.Errorf("without --push: %v", err)
 		}
 	})
 }

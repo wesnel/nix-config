@@ -16,6 +16,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/redact"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -225,9 +226,12 @@ const ShowUsage = `usage: agent-review show SOURCE
 Prints the review of SOURCE as one JSON document, computed from its
 review records: for a range, a branch or uncommitted work, resolved in
 this repository as agent-review -h says, its record; for a pull request, OWNER/NAME#N or N, its newest range record
-and its threads and drafts. "range" holds the record's properties, its
+and its threads. "range" holds the record's properties, its
 walkthrough, findings and rounds, and its counts; "pr" the threads, each
-comment and draft, and their counts. Each diagram is an object with a
+comment, and their counts. A linked finding's "comment" holds its live
+id, state (pending, submitted or deleted), body and URL. An unreadable
+comment keeps its stored id with state unknown; show still succeeds.
+Each diagram is an object with a
 string "id" and its Mermaid as a string "mermaid", generated when shown,
 beside its other fields; no other object holds both.
 
@@ -289,19 +293,12 @@ type ShowThread struct {
 	Path     string        `json:"path"`
 	Line     int           `json:"line,omitempty"`
 	Comments []ShowComment `json:"comments"`
-	Draft    *ShowDraft    `json:"draft"`
 }
 
 type ShowComment struct {
 	Author string `json:"author"`
 	Type   string `json:"type"`
 	Body   string `json:"body"`
-}
-
-type ShowDraft struct {
-	Outcome string `json:"outcome"`
-	Posted  string `json:"posted,omitempty"`
-	Body    string `json:"body"`
 }
 
 // ShowDiagram is a diagram as show prints it, the one object of the
@@ -317,19 +314,27 @@ type ShowDiagram struct {
 }
 
 type ShowFinding struct {
-	Finding       string `json:"finding"`
-	State         string `json:"state"`
-	Title         string `json:"title"`
-	Reviewer      string `json:"reviewer"`
-	Round         int    `json:"round"`
-	Kind          string `json:"kind"`
-	Path          string `json:"path,omitempty"`
-	Line          int    `json:"line,omitempty"`
-	EndLine       int    `json:"endLine,omitempty"`
-	Side          string `json:"side,omitempty"`
-	OutcomeTarget string `json:"outcomeTarget,omitempty"`
-	Evidence      string `json:"evidence"`
-	Reason        string `json:"reason,omitempty"`
+	Comment       *ShowFindingComment `json:"comment,omitempty"`
+	Finding       string              `json:"finding"`
+	State         string              `json:"state"`
+	Title         string              `json:"title"`
+	Reviewer      string              `json:"reviewer"`
+	Round         int                 `json:"round"`
+	Kind          string              `json:"kind"`
+	Path          string              `json:"path,omitempty"`
+	Line          int                 `json:"line,omitempty"`
+	EndLine       int                 `json:"endLine,omitempty"`
+	Side          string              `json:"side,omitempty"`
+	OutcomeTarget string              `json:"outcomeTarget,omitempty"`
+	Evidence      string              `json:"evidence"`
+	Reason        string              `json:"reason,omitempty"`
+}
+
+type ShowFindingComment struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	Body  string `json:"body,omitempty"`
+	URL   string `json:"url,omitempty"`
 }
 
 type ShowPR struct {
@@ -440,12 +445,69 @@ func showDoc(ctx context.Context, s *source) (*ShowDoc, error) {
 			return nil, err
 		default:
 			doc.PR = showPR(prPath, p)
+			showFindingComments(ctx, doc.Range, p)
 		}
 	}
 	if doc.Range == nil && doc.PR == nil {
 		return nil, refusal.New("there is no review of %s; run `agent-review %s` to make one", s.given, s.given)
 	}
 	return doc, nil
+}
+
+func showFindingComments(ctx context.Context, r *ShowRange, p *record.PR) {
+	if r == nil {
+		return
+	}
+	links := make(map[string]string)
+	for _, thread := range p.Threads {
+		links[thread.Finding] = thread.Comment
+	}
+	comments := make(map[string]*ShowFindingComment)
+	var ids []string
+	for i := range r.Findings {
+		f := &r.Findings[i]
+		id := links[r.Base+".."+r.Head+" "+f.Finding]
+		if id == "" {
+			continue
+		}
+		if comments[id] == nil {
+			comments[id] = &ShowFindingComment{ID: id, State: "unknown"}
+			ids = append(ids, id)
+		}
+		f.Comment = comments[id]
+	}
+	for start := 0; start < len(ids); start += 100 {
+		readFindingComments(ctx, ids[start:min(start+100, len(ids))], comments)
+	}
+}
+
+func readFindingComments(ctx context.Context, ids []string, comments map[string]*ShowFindingComment) {
+	var data struct {
+		Nodes []*struct {
+			ID, Body, URL     string
+			PullRequestReview struct{ State string }
+		}
+	}
+	const query = `query($ids:[ID!]!){nodes(ids:$ids){... on PullRequestReviewComment{id body url pullRequestReview{state}}}}`
+	err := seamsOf(ctx).graphQL(ctx, query, map[string]any{"ids": ids}, &data)
+	if gh.DecodeMissingNodes(err, &data) != nil || len(data.Nodes) != len(ids) {
+		return
+	}
+	for i, node := range data.Nodes {
+		c := comments[ids[i]]
+		if node == nil {
+			c.State = "deleted"
+			continue
+		}
+		if node.ID != c.ID || node.PullRequestReview.State == "" {
+			continue
+		}
+		c.State = "submitted"
+		if node.PullRequestReview.State == "PENDING" {
+			c.State = "pending"
+		}
+		c.Body, c.URL = node.Body, node.URL
+	}
 }
 
 func showPR(prPath string, p *record.PR) *ShowPR {
@@ -455,9 +517,6 @@ func showPR(prPath string, p *record.PR) *ShowPR {
 		st := ShowThread{Thread: t.ID, Resolved: t.Resolved, Path: t.Path, Line: t.Line, Comments: []ShowComment{}}
 		for _, c := range t.Comments {
 			st.Comments = append(st.Comments, ShowComment{Author: c.Author, Type: c.Type, Body: c.Body})
-		}
-		if d := t.Draft; d != nil {
-			st.Draft = &ShowDraft{Outcome: d.Outcome, Posted: stamp(d.Posted), Body: d.Body}
 		}
 		shown.Threads = append(shown.Threads, st)
 	}

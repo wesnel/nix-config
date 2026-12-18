@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -187,23 +188,87 @@ func GraphQL(ctx context.Context, query string, variables map[string]any, out an
 		return err
 	}
 	var reply struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []struct {
-			Message string `json:"message"`
-		} `json:"errors"`
+		Data   json.RawMessage  `json:"data"`
+		Errors []graphQLFailure `json:"errors"`
 	}
 	if err := json.Unmarshal(data, &reply); err != nil {
 		return err
 	}
 	if len(reply.Errors) > 0 {
-		messages := make([]string, len(reply.Errors))
-		for i, e := range reply.Errors {
-			messages[i] = e.Message
-		}
-		return fmt.Errorf("GraphQL: %s", strings.Join(messages, "; "))
+		return &graphQLError{data: reply.Data, failures: reply.Errors}
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(reply.Data, out)
+}
+
+type graphQLFailure struct {
+	Message string            `json:"message"`
+	Type    string            `json:"type"`
+	Path    []json.RawMessage `json:"path"`
+}
+
+type graphQLError struct {
+	data     json.RawMessage
+	failures []graphQLFailure
+}
+
+func (e *graphQLError) Error() string {
+	messages := make([]string, len(e.failures))
+	for i, failure := range e.failures {
+		messages[i] = failure.Message
+	}
+	return "GraphQL: " + strings.Join(messages, "; ")
+}
+
+// DecodeMissingNodes decodes a GraphQL error's partial data only when every
+// error is NOT_FOUND at an explicitly null node or nodes array entry.
+// A nil error leaves out unchanged; all other errors remain failures.
+func DecodeMissingNodes(err error, out any) error {
+	if err == nil {
+		return nil
+	}
+	var response *graphQLError
+	if !errors.As(err, &response) {
+		return err
+	}
+	var data map[string]json.RawMessage
+	if json.Unmarshal(response.data, &data) != nil {
+		return err
+	}
+	var nodes []json.RawMessage
+	if raw, exists := data["nodes"]; exists && json.Unmarshal(raw, &nodes) != nil {
+		return err
+	}
+	for _, failure := range response.failures {
+		if failure.Type != "NOT_FOUND" || !missingNode(data, nodes, failure.Path) {
+			return err
+		}
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(response.data, out)
+}
+
+func missingNode(data map[string]json.RawMessage, nodes []json.RawMessage, path []json.RawMessage) bool {
+	if len(path) == 0 {
+		return false
+	}
+	var field string
+	if json.Unmarshal(path[0], &field) != nil {
+		return false
+	}
+	if field == "node" && len(path) == 1 {
+		return bytes.Equal(bytes.TrimSpace(data[field]), []byte("null"))
+	}
+	if field != "nodes" || len(path) != 2 {
+		return false
+	}
+	var index *int
+	if json.Unmarshal(path[1], &index) != nil || index == nil || *index < 0 || *index >= len(nodes) {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(nodes[*index]), []byte("null"))
 }

@@ -1,29 +1,29 @@
 ---
 name: review-loop
-description: Run explicitly launched review automation in the operator's bots or people mode, then hand back for signing.
+description: Run launched review automation, with optional agent pushes on the operator's PRs, then hand back for signing.
 disable-model-invocation: true
 ---
 
 # Review loop
 
 The operator starts this session with
-`review-loop --harness claude|codex --bots|--people PR...`
-(`claude-review-loop` is `--harness claude`), which sets `PR_LOOP_MODE` to
-`bots` or `people` and starts Claude Code or Codex with this skill and the
-PRs it names. It is an ordinary session, held by the same sandbox and guard
-as any other of its harness, and
-`agent-pr` takes its writes to GitHub as the mode says:
+`review-loop --harness claude|codex [--push] PR...`
+(`claude-review-loop` selects Claude), which sets `PR_LOOP_SESSION=1`
+and `PR_LOOP_PUSH`. Without `--push`, commit fixes locally and hand
+over signing and pushing. With it, the launcher checks every PR's author
+against the viewer; `agent-pr push` checks again before writing.
+Never push to another person's PR.
 
-- **bots:** `agent-pr request`, `reply`, `resolve` and `push` run; threads
-  are a configured bot's alone.
-- **people:** `agent-pr draft` writes the answer to a thread into the PR's
-  review record, and `agent-pr push` stops: the operator reads the fixups
-  and the drafts, pushes with `git sign-pass --push` and posts the drafts
-  with `agent-pr post PR` from a terminal of their own.
+This flow is for open PRs in the checkout's repository.
+A loop session may request bot reviews and post public replies as the
+`review-change` skill's Answering allows. Other answers go into the viewer's pending review with
+`agent-pr draft-comment PR --thread THREAD --body-file FILE`.
+The operator edits, deletes and submits it in GitHub's UI. Threads with pending
+comments are excluded from the unresolved work list, so the loop does not answer
+its own drafts.
 
-If `PR_LOOP_MODE` is unset, continue ordinary PR assistance with the
-`pull-requests` skill. The operator selects review automation by launching
-`review-loop`; ordinary inspection and publication need no loop session.
+Without `PR_LOOP_SESSION=1`, use the `pull-requests` skill for ordinary
+PR assistance. Pending comments need no loop session.
 
 Commit as the `signing-pass` skill says. Every write to GitHub goes through
 `agent-pr`; when it stops a command, that is a decision for the operator, so
@@ -58,8 +58,14 @@ settled decision is the operator's call.
 
 ## Setup
 
-1. `agent-pr stack` from each PR's branch. If `linear` is false, stop and
-   ask. If its PRs chain by their bases but GitHub's stack (`github`) is
+For another person's PR, read `agent-pr threads PR`, triage against its
+description, draft answers as `review-change`'s Answering says, and hand
+over its GitHub URL. The remaining setup, rounds and hand-back cover only
+the selected viewer-authored PRs; pass their numbers to every command
+taking PR targets.
+
+1. `agent-pr stack` from each PR's branch. If any PR is outside the selection
+   or `linear` is false, stop and ask. If its PRs chain by their bases but GitHub's stack (`github`) is
    null or leaves some out, run `agent-pr link` once with them, bottom first.
 2. Write a scope statement per PR as the Goal of a part of the plan (the
    `plan-work` skill), each command titled with the PR's number and title:
@@ -96,13 +102,18 @@ settled decision is the operator's call.
    the rest in the hand-back.
 5. Read each PR's discussion with `agent-pr threads <number>`.
 
-## Bots mode: each round
+## Each round
+
+Before starting or resuming a round, read `agent-pr threads PR --all` for
+each selected PR. If any comment is pending, hand back its PR URL for the
+operator to submit in GitHub before requesting another review. Otherwise
+continue below.
 
 At the start of the round, record every branch's tip, where the Review
 step's range starts, and each child's fork point,
 `git merge-base <child> <parent>`, which the restack needs once the parent
 has changed. Bot threads already open on the PRs, such as Qodo's review on
-opening, are answered before any bot is asked again: when `agent-pr status`
+opening, are answered before any bot is asked again: when `agent-pr status PR...`
 shows a bot's `unansweredThreads`, the first round runs steps 4 to 10 and the
 next one starts at step 1.
 
@@ -123,36 +134,37 @@ next one starts at step 1.
    the hand-back with `agent-pr request --accept-failure CHECK PR` for them.
    While CI has failures of the PR's own, they are the round's only work:
    skip to step 5.
-2. **Request reviews.** `agent-pr request`, after the first green CI on a
+2. **Request reviews.** `agent-pr request PR...`, after the first green CI on a
    head and after every push once CI is green. It asks each configured bot
    that has not reviewed the head and was not asked already, drafts
    included, once every thread the bot started has an answer. Then
-   `agent-pr wait reviews` (repeat while it exits 3); reviews take 5 to 15
+   `agent-pr wait reviews PR...` (repeat while it exits 3); reviews take 5 to 15
    minutes.
-3. **Status.** `agent-pr status`. Check the stop conditions below.
-4. **Triage.** `agent-pr threads <number>` lists each PR's unresolved
-   threads. Also read the body of each bot review submitted since the last
+3. **Status.** `agent-pr status PR...`. Check the stop conditions below.
+4. **Triage.** `agent-pr threads <number>` lists unresolved threads without
+   pending comments. Use `review-change`'s Answering to choose a public
+   reply or pending draft for each thread.
+   Also read each bot review submitted since the last
    round, with `gh-read pr view <number> --json reviews`, each review's
    `author`, `submittedAt` and `body` (plain `gh` cannot reach GitHub from
    the sandbox; in Codex, where gh-read has no login, the `github_pr_view`
    MCP tool with `repo` and `number`):
    a review is the parent of its inline threads, and its body can hold a
    finding no thread carries, such as Copilot's "previously missed issue"
-   in a later round. Decide each bot thread's outcome, and each finding
+   in a later round. Decide each thread's outcome, and each finding
    in a body, as the `review-change` skill's Triage says, against the code.
    A body finding has no thread to reply in or resolve: a fix is a fixup
-   like any other, and its outcome goes in the hand-back. In bots mode the
-   loop answers bots alone: write the reply to a thread a person commented
-   in to a reply file of its own, and hand the operator two plain lines
-   for their own terminal, neither a `!` line nor joined to another
-   command: `cd WORKTREE`, the PR's worktree, then
-   `agent-pr reply --from FILE --round N`, FILE that reply file's absolute
-   path and N this round's number.
+   like any other, and its outcome goes in the hand-back. Draft answers
+   ineligible for public replies into the pending review and log each
+   outcome with `agent-plan log --kind finding-settled`, as the
+   `review-change` skill says. Leave submission, resolving those threads
+   and re-requesting their reviewers to the operator's GitHub UI.
 5. **Fix.** One fixup per review item or CI failure, in the PR's worktree,
-   with the relevant tests and linters run, and a drafted reply per thread
+   with the relevant tests and linters run, and a drafted public reply
+   per eligible thread
    in the format `agent-pr reply --from` reads. A reply is read by people
    who have never seen the loop: it links other threads by URL and commits
-   by short SHA, as the `pull-requests` skill says, and `agent-pr reply`
+   by subject, as the `review-change` skill says, and `agent-pr reply`
    refuses one naming a thread's ID or key, a plan ID or the loop's own
    terms.
 6. **Verify fixes** as the `review-change` skill's Fresh review loop says,
@@ -170,42 +182,23 @@ next one starts at step 1.
    `git -c commit.gpgsign=false rebase --onto <parent-branch> <child's recorded fork point> <branch>`
    for each child, resolving conflicts as the `restack-branches` skill says,
    with its tests run again.
-8. **Push.** `agent-pr push BRANCH...`, bottom up, as the `signing-pass`
+8. **Push**, only with `PR_LOOP_PUSH=1`. Otherwise hand back the local
+   fixes for signing and pushing before answering that they are fixed.
+   Run `agent-pr push BRANCH...`, bottom up, as the `signing-pass`
    skill says a stack is pushed. A rebased branch no longer contains its
    head on GitHub, so name that head: `--lease BRANCH=SHA`, the `remoteOid`
    `agent-pr stack` shows. If GitHub moved underneath it, stop.
 9. **Reply and resolve**, after the push so replies can cite pushed
    commits: `agent-pr reply --from <file> --round N` for each PR's drafted
-   replies, N this round's number, which answer and resolve threads as
+   eligible public replies, N this round's number, which answer and resolve threads as
    their outcomes say and log each as `finding-settled`.
 10. **Tell the authors.** Send each session Setup step 4 kept at most one
     message, naming the PR and what the loop needs from it or did to its
     branch. Read its answer next round, without waiting for it.
 
-Then start the next round.
-
-## People mode
-
-1. **Triage.** For each PR, triage every unresolved thread a person
-   commented in, from `agent-pr threads <number>`, as the `review-change`
-   skill's Triage says, against the code.
-2. **Fix.** Each fix is a local fixup, in the PR's worktree, with the
-   trailers Answering gives and the relevant tests run; restack a stack's
-   children as bots mode's step 7 says. Push nothing.
-3. **Draft.** Each answer goes into the PR's review record with
-   `agent-pr draft THREAD --body-file FILE --outcome OUTCOME`, the outcome as
-   Triage settled it. The file lies under the working directory, and is
-   removed once drafted.
-4. **Hand back**, once bots mode's step 10 has told the authors, with
-   the fixups (`git log --format='%h %G? %s'` per branch) and the drafts, which review-guide shows from the record too. The
-   operator reads both, pushes with `git sign-pass --push`, and posts with
-   `agent-pr post PR` from a terminal; post resolves the threads answered
-   fix or rebut, and once every person's thread has an answer, asks those
-   people to review again.
-
 ## Stop conditions
 
-In bots mode, stop and hand back when any of these holds:
+Stop and hand back when any of these holds:
 
 - Every bot has reviewed every head, Copilot's verdict is `approval`, and no
   bot thread is open except deferred and `needs-operator` ones.
@@ -235,11 +228,13 @@ In bots mode, stop and hand back when any of these holds:
 
    Also list the Linear changes and follow-up tickets you propose but did
    not make.
-3. Run `agent-pr sign-check` on the top branch. It rehearses the squash
-   unsigned in a throwaway worktree and says whether each PR would end with
-   exactly its own commits and unchanged files; settle what it names before
-   handing over. Then hand over the signing pass as the `signing-pass`
+3. Refresh Setup step 1's stack check before `agent-pr sign-check` on the
+   top branch: the rehearsal covers the whole connected stack. It squashes
+   unsigned in a throwaway worktree and checks each PR retains its own
+   commits and unchanged files. Report a refusal for the operator to decide.
+   On success, hand over the signing pass as the `signing-pass`
    skill's Handing over says, naming the stack's top branch.
-4. In bots mode, `agent-pr end PR...` deletes the loop's trigger comments.
+4. `agent-pr end PR...` deletes the loop's trigger comments. Link the pending
+   review for the operator to submit in GitHub; no agent command submits it.
 5. Log each PR's part done, `agent-plan log PLAN --item P1 --kind done`,
    so `agent-plan status` no longer lists it as ready to start.

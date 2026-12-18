@@ -138,14 +138,50 @@ type PR struct {
 	Threads []Thread
 }
 
+// RefreshThreads replaces live thread data while retaining local finding links
+// and legacy drafts, including those whose threads are no longer on GitHub.
+func (p *PR) RefreshThreads(threads []Thread) {
+	previous := make(map[string]Thread, len(p.Threads))
+	for _, t := range p.Threads {
+		previous[t.ID] = t
+	}
+	for i := range threads {
+		old := previous[threads[i].ID]
+		threads[i].Finding, threads[i].Comment = old.Finding, old.Comment
+		threads[i].legacyDraft = old.legacyDraft
+		delete(previous, threads[i].ID)
+	}
+	for _, old := range p.Threads {
+		if _, absent := previous[old.ID]; absent && (old.Finding != "" || old.legacyDraft != nil) {
+			threads = append(threads, old)
+		}
+	}
+	p.Threads = threads
+}
+
+// LinkFinding replaces a finding's thread identity without losing a legacy
+// local draft or attributing the deleted thread's live data to its replacement.
+func (p *PR) LinkFinding(thread Thread) {
+	for i, old := range p.Threads {
+		if old.Finding == thread.Finding {
+			thread.legacyDraft = old.legacyDraft
+			p.Threads[i] = thread
+			return
+		}
+	}
+	p.Threads = append(p.Threads, thread)
+}
+
 // Thread is a review thread, by its GitHub node ID, with every comment.
 type Thread struct {
-	ID       string
-	Resolved bool
-	Path     string
-	Line     int // 0 when GitHub gives none
-	Comments []Comment
-	Draft    *Draft
+	ID          string
+	Finding     string // BASE..HEAD and finding ID, separated by a space
+	Comment     string // the finding's GitHub comment node ID
+	Resolved    bool
+	Path        string
+	Line        int // 0 when GitHub gives none
+	Comments    []Comment
+	legacyDraft *legacyDraft
 }
 
 // Comment is one comment of a thread. Type is GitHub's author type, such as
@@ -156,9 +192,8 @@ type Comment struct {
 	Body   string
 }
 
-// Draft is a drafted answer to a thread, posted only by the operator.
-// Posted is zero until it is.
-type Draft struct {
+// legacyDraft preserves version-2 records already on disk.
+type legacyDraft struct {
 	Outcome string
 	Posted  time.Time
 	Body    string
@@ -170,9 +205,8 @@ type Counts struct {
 	Open     int `json:"open"`
 	Deferred int `json:"deferred"`
 	Operator int `json:"operator"`
-	// Unresolved threads with no draft, and drafts not yet posted.
+	// Unresolved threads.
 	Unanswered int `json:"unanswered"`
-	Drafted    int `json:"drafted"`
 }
 
 // Counts of a range's findings.
@@ -195,10 +229,7 @@ func (r *Range) Counts() Counts {
 func (p *PR) Counts() Counts {
 	var c Counts
 	for _, t := range p.Threads {
-		switch {
-		case t.Draft != nil && t.Draft.Posted.IsZero():
-			c.Drafted++
-		case t.Draft == nil && !t.Resolved:
+		if !t.Resolved {
 			c.Unanswered++
 		}
 	}

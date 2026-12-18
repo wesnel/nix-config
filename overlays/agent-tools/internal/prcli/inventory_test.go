@@ -29,7 +29,7 @@ func TestInventoryCommand(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{"repository":{"nameWithOwner":"owner/repo","pullRequests":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}`))
 	}))
 	t.Cleanup(server.Close)
-	e := env.Process().Set("PR_LOOP_MODE=", "GH_TOKEN=test-token").In(t.TempDir())
+	e := env.Process().Set("PR_LOOP_SESSION=", "GH_TOKEN=test-token").In(t.TempDir())
 	ctx := gh.WithAPI(env.With(t.Context(), e), server.URL)
 	var out, errOut bytes.Buffer
 	code := Run(ctx, "list", []string{"--repo", "owner/repo"}, strings.NewReader(""), &out, &errOut)

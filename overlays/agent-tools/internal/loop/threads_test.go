@@ -19,12 +19,14 @@ import (
 type fakeComment struct{ login, typ string }
 
 type fakeThread struct {
-	pr       int
-	author   string // the PR's
-	state    string
-	resolved bool
-	path     string
-	comments []fakeComment
+	pr          int
+	author      string // the PR's
+	state       string
+	resolved    bool
+	pending     bool
+	pendingLast bool
+	path        string
+	comments    []fakeComment
 	// failPage makes every page of comments after the first fail.
 	failPage bool
 }
@@ -35,6 +37,8 @@ func (t *fakeThread) last() string { return t.comments[len(t.comments)-1].login 
 // review threads make, for the viewer "me" in o/r, giving each thread's
 // comments 100 to a page as GitHub does.
 type fakeGitHub struct {
+	draft     *fakePendingReview
+	requests  int
 	threads   map[string]*fakeThread
 	replies   map[string]string
 	resolved  []string
@@ -47,7 +51,7 @@ type fakeGitHub struct {
 }
 
 // in is f's context in loop mode mode.
-func (f *fakeGitHub) in(mode string) context.Context { return withEnv(f.ctx, ModeEnv+"="+mode) }
+func (f *fakeGitHub) in(mode string) context.Context { return withEnv(f.ctx, SessionEnv+"="+mode) }
 
 // withEnv is ctx with vars set on its Env.
 func withEnv(ctx context.Context, vars ...string) context.Context {
@@ -60,13 +64,18 @@ func commentPageOf(id string, t *fakeThread, start int) any {
 	nodes := []any{}
 	for i, c := range t.comments[start:end] {
 		nodes = append(nodes, map[string]any{"author": map[string]any{"login": c.login, "__typename": c.typ},
-			"body": fmt.Sprintf("comment %d", start+i), "url": "https://x/" + id, "createdAt": "2026-10-20T10:00:00Z"})
+			"body": fmt.Sprintf("comment %d", start+i), "url": "https://x/" + id, "createdAt": "2026-10-20T10:00:00Z",
+			"state": map[bool]string{true: "PENDING", false: "SUBMITTED"}[t.pending || (t.pendingLast && start+i == len(t.comments)-1)]})
 	}
 	return map[string]any{"totalCount": len(t.comments), "nodes": nodes,
 		"pageInfo": map[string]any{"hasNextPage": end < len(t.comments), "endCursor": strconv.Itoa(end)}}
 }
 
 func (f *fakeGitHub) graphQL(_ context.Context, query string, vars map[string]any, out any) error {
+	f.requests++
+	if f.draft != nil && (strings.Contains(query, "mutation") || strings.Contains(query, "reviews(states: PENDING")) {
+		return f.draft.graphQL(query, vars, out)
+	}
 	var data any
 	switch {
 	case strings.Contains(query, "reviewThreads(first: 100"):
@@ -156,7 +165,7 @@ func fakeRepo(t *testing.T) *fakeGitHub {
 
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
-	ctx := withEnv(inRepo(t, repo), ModeEnv+"=", "XDG_STATE_HOME="+t.TempDir(), "PR_LOOP_CONFIG="+config)
+	ctx := withEnv(inRepo(t, repo), SessionEnv+"=", "XDG_STATE_HOME="+t.TempDir(), "PR_LOOP_CONFIG="+config)
 
 	long := []fakeComment{copilot}
 	for i := 1; i < 150; i++ {
@@ -190,11 +199,42 @@ func refused(err error) bool {
 
 func TestReply(t *testing.T) {
 	t.Parallel()
-	t.Run("outside a bots-mode loop", func(t *testing.T) {
-		t.Parallel()
-		for _, mode := range []string{"", "people"} {
+	for _, pendingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending target/%t", pendingOnly), func(t *testing.T) {
+			t.Parallel()
 			f := fakeRepo(t)
-			if _, err := Reply(f.in(mode), "bot1", "x"); !refused(err) || !strings.Contains(err.Error(), "review-loop --harness claude|codex --bots|--people") {
+			thread := f.threads["bot1"]
+			if pendingOnly {
+				thread.comments = []fakeComment{{"me", "User"}}
+				thread.pending = true
+			} else {
+				thread.comments = append(thread.comments, fakeComment{"me", "User"})
+				thread.pendingLast = true
+			}
+			if _, err := Reply(f.in("1"), "bot1", "Immediate reply"); !refused(err) {
+				t.Errorf("Reply accepted pending target: %v", err)
+			}
+			if _, err := ReplyAll(f.in("1"), []PlannedReply{{Thread: "bot1", Outcome: "fix", Body: "Immediate reply", Resolve: true}}, 1); !refused(err) {
+				t.Errorf("ReplyAll accepted pending target: %v", err)
+			}
+			if len(f.replies)+len(f.resolved) != 0 {
+				t.Errorf("mutated pending thread: %v %v", f.replies, f.resolved)
+			}
+		})
+	}
+	t.Run("loop session without push permission", func(t *testing.T) {
+		t.Parallel()
+		f := fakeRepo(t)
+		_, err := Reply(withEnv(f.ctx, "PR_LOOP_SESSION=1", "PR_LOOP_PUSH=0"), "bot1", "Checked.")
+		if err != nil || f.replies["bot1"] != "Checked." {
+			t.Fatalf("reply in loop: %v, %v", err, f.replies)
+		}
+	})
+	t.Run("outside a review loop", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"", "0"} {
+			f := fakeRepo(t)
+			if _, err := Reply(f.in(mode), "bot1", "x"); !refused(err) || !strings.Contains(err.Error(), "review-loop --harness claude|codex [--push]") {
 				t.Errorf("mode %q: %v", mode, err)
 			}
 			if len(f.replies) != 0 {
@@ -207,7 +247,7 @@ func TestReply(t *testing.T) {
 		t.Run("reply/"+id, func(t *testing.T) {
 			t.Parallel()
 			f := fakeRepo(t)
-			if _, err := Reply(f.in("bots"), id, "done"); err != nil || f.replies[id] != "done" {
+			if _, err := Reply(f.in("1"), id, "done"); err != nil || f.replies[id] != "done" {
 				t.Errorf("reply to %s: %v", id, err)
 			}
 		})
@@ -219,7 +259,7 @@ func TestReply(t *testing.T) {
 		t.Run("refused/"+id, func(t *testing.T) {
 			t.Parallel()
 			f := fakeRepo(t)
-			ctx := f.in("bots")
+			ctx := f.in("1")
 			if _, err := Reply(ctx, id, "x"); !refused(err) {
 				t.Errorf("reply to %s: %v", id, err)
 			}
@@ -235,7 +275,7 @@ func TestReply(t *testing.T) {
 	t.Run("a page that fails", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		ctx := f.in("bots")
+		ctx := f.in("1")
 		if _, err := Reply(ctx, "broken5", "x"); err == nil || len(f.replies) != 0 {
 			t.Errorf("a thread read in part was answered: %v", err)
 		}
@@ -247,7 +287,7 @@ func TestReply(t *testing.T) {
 	t.Run("resolve", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		ctx := f.in("bots")
+		ctx := f.in("1")
 		if _, err := Resolve(ctx, "bot1"); !refused(err) {
 			t.Errorf("resolved a thread whose last comment is the bot's: %v", err)
 		}
@@ -262,7 +302,7 @@ func TestReply(t *testing.T) {
 	t.Run("missing thread", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		if _, err := Reply(f.in("bots"), "missing", "x"); err == nil {
+		if _, err := Reply(f.in("1"), "missing", "x"); err == nil {
 			t.Error("replied to a thread that does not exist")
 		}
 	})
@@ -270,13 +310,76 @@ func TestReply(t *testing.T) {
 	t.Run("empty reply", func(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
-		if _, err := Reply(f.in("bots"), "bot1", " \n"); !refused(err) {
+		if _, err := Reply(f.in("1"), "bot1", " \n"); !refused(err) {
 			t.Errorf("empty reply: %v", err)
 		}
 	})
 }
 
 func TestThreads(t *testing.T) {
+	t.Run("pending reply is not published", func(t *testing.T) {
+		t.Parallel()
+		f := fakeRepo(t)
+		f.threads["bot1"].comments = append(f.threads["bot1"].comments, me)
+		f.threads["bot1"].pendingLast = true
+		if _, err := Resolve(f.ctx, "bot1"); !refused(err) || len(f.resolved) != 0 {
+			t.Fatalf("pending reply resolved: %v", err)
+		}
+		f.threads["human2"].comments = append(f.threads["human2"].comments, me)
+		f.threads["human2"].pendingLast = true
+		out, err := Threads(f.ctx, 2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, thread := range out.([]Thread) {
+			if thread.ID == "human2" {
+				t.Fatal("pending reply offered for another answer")
+			}
+		}
+	})
+	t.Run("refresh preserves legacy draft", func(t *testing.T) {
+		t.Parallel()
+		f := fakeRepo(t)
+		path, err := record.PRFile(env.From(f.ctx), "o", "r", 12)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile("../record/testdata/pr.golden.org")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f.threads["PRRT_kwDOAbc003"] = &fakeThread{pr: 12, author: "me", state: "OPEN", comments: []fakeComment{josh}}
+		if _, err := RefreshThreads(f.ctx, "o/r", 12); err != nil {
+			t.Fatal(err)
+		}
+		data, err = os.ReadFile(path)
+		if err != nil || !strings.Contains(string(data), "Nothing calls it:") || !strings.Contains(string(data), "Describe the cache") {
+			t.Fatalf("legacy draft lost: %s (%v)", data, err)
+		}
+	})
+	t.Run("pending review is labelled and excluded", func(t *testing.T) {
+		t.Parallel()
+		f := fakeRepo(t)
+		f.threads["pending"] = &fakeThread{pr: 9, author: "me", state: "OPEN", pending: true, comments: []fakeComment{me}}
+		listed, err := Threads(f.ctx, 9, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(listed)
+		if err != nil || !strings.Contains(string(data), `"pending":true`) {
+			t.Fatalf("pending review not labelled: %s (%v)", data, err)
+		}
+		listed, err = Threads(f.ctx, 9, false)
+		if err != nil || len(listed.([]Thread)) != 0 {
+			t.Fatalf("pending review offered for answering: %+v (%v)", listed, err)
+		}
+	})
 	t.Parallel()
 	f := fakeRepo(t)
 	got, err := Threads(f.ctx, 2, false)
@@ -313,13 +416,6 @@ func TestRefreshThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	path, _ := record.PRFile(env.From(f.ctx), "o", "r", 2)
-	err := record.Update(path, func(p *record.PR) error {
-		p.Threads[2].Draft = &record.Draft{Outcome: "rebut", Body: "No."}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := RefreshThreads(f.ctx, "o/r", 2); err != nil {
 		t.Fatal(err)
 	}
@@ -330,9 +426,6 @@ func TestRefreshThreads(t *testing.T) {
 	if len(p.Threads) != 3 || p.Threads[1].ID != "done2" || !p.Threads[1].Resolved || p.Threads[1].Comments[1].Author != "me" ||
 		p.Threads[0].Comments[0].Type != "Bot" || p.Threads[0].Line != 3 || p.Threads[0].Path != "d.go" {
 		t.Errorf("record %+v", p.Threads)
-	}
-	if d := p.Threads[2].Draft; d == nil || d.Body != "No." {
-		t.Errorf("the draft was lost: %+v", p.Threads[2])
 	}
 
 	t.Run("every comment of a long thread", func(t *testing.T) {

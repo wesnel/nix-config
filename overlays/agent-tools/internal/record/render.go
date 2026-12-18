@@ -185,11 +185,18 @@ func (p *PR) Render() ([]byte, error) {
 		if t.Resolved {
 			resolved = "t"
 		}
-		w.props("AUTHORS", strings.Join(authors, " "), "RESOLVED", resolved, "PATH", pathText(t.Path), "LINE", itoa(t.Line))
+		props := []string{"AUTHORS", strings.Join(authors, " "), "RESOLVED", resolved, "PATH", pathText(t.Path), "LINE", itoa(t.Line)}
+		if t.Finding != "" {
+			props = append(props, "FINDING", t.Finding)
+		}
+		if t.Comment != "" {
+			props = append(props, "COMMENT", t.Comment)
+		}
+		w.props(props...)
 		for _, c := range t.Comments {
 			w.block(freeText(c.Body, TextCap))
 		}
-		if d := t.Draft; d != nil {
+		if d := t.legacyDraft; d != nil {
 			w.line("*** Draft")
 			w.props("OUTCOME", d.Outcome, "POSTED", stamp(d.Posted))
 			w.block(freeText(d.Body, TextCap))
@@ -296,17 +303,40 @@ func (p *PR) check() error {
 		if err := ids.add(t.ID); err != nil {
 			return err
 		}
-		if t.Line < 0 {
-			return fmt.Errorf("record: thread %s has a negative line", t.ID)
+		if err := t.check(); err != nil {
+			return err
 		}
-		for _, c := range t.Comments {
-			if !loginPattern.MatchString(c.Author) || !typePattern.MatchString(c.Type) {
-				return fmt.Errorf("record: thread %s has a comment by %q of type %q, which AUTHORS cannot hold", t.ID, c.Author, c.Type)
-			}
+	}
+	return nil
+}
+
+func (t *Thread) check() error {
+	if t.Line < 0 {
+		return fmt.Errorf("record: thread %s has a negative line", t.ID)
+	}
+	if (t.Finding == "") != (t.Comment == "") {
+		return fmt.Errorf("record: thread %s needs both FINDING and COMMENT", t.ID)
+	}
+	if t.Finding != "" {
+		key := strings.Fields(t.Finding)
+		if len(key) != 2 || strings.Join(key, " ") != t.Finding || !ValidName(key[1]) || !ValidName(t.Comment) {
+			return fmt.Errorf("record: invalid finding link on %s", t.ID)
 		}
-		if d := t.Draft; d != nil && !validOutcome(d.Outcome) {
-			return fmt.Errorf("record: thread %s's draft has outcome %q, not one of %s", t.ID, d.Outcome, strings.Join(Outcomes, ", "))
+		base, head, ok := strings.Cut(key[0], "..")
+		if !ok {
+			return fmt.Errorf("record: invalid finding range on %s", t.ID)
 		}
+		if _, err := rangeFile("", base, head); err != nil {
+			return err
+		}
+	}
+	for _, c := range t.Comments {
+		if !loginPattern.MatchString(c.Author) || !typePattern.MatchString(c.Type) {
+			return fmt.Errorf("record: thread %s has a comment by %q of type %q, which AUTHORS cannot hold", t.ID, c.Author, c.Type)
+		}
+	}
+	if d := t.legacyDraft; d != nil && !validOutcome(d.Outcome) {
+		return fmt.Errorf("record: thread %s's draft has outcome %q, not one of %s", t.ID, d.Outcome, strings.Join(Outcomes, ", "))
 	}
 	return nil
 }

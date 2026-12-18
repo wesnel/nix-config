@@ -38,7 +38,7 @@ const usage = `agent-ops: harness infrastructure.
                               cd to the main checkout and EnterWorktree that
                               let the git command run again; else prints nothing
   mcp                         serve the GitHub and review commands an agent runs (open,
-                              stack, link, push, threads, reply --from, draft, request,
+                              stack, link, push, threads, reply --from, draft-comment, request,
                               status, ci, logs, wait, sign-check, end; agent-review,
                               ask, settle, show), routine agent-plan operations,
                               and a GitHub user's name and pronouns

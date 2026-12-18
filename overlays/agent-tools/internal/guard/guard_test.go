@@ -144,7 +144,7 @@ func testCheckCommands(t *testing.T) {
 		{true, "Bash", "agent-pr request --accept-failure windows-tuntap 663"},
 		{true, "Bash", "agent-pr request 663 --accept-failure=ci"},
 		{false, "Bash", "agent-pr request 663"},
-		{true, "Bash", "agent-pr post 12"},
+		{false, "Bash", "agent-pr draft-comment 12 --thread T1 --body-file body.md"},
 		{true, "Bash", "agent-pr merge 14"},
 		{true, "Bash", "agent-pr ready 14"},
 		{false, "Bash", "agent-pr merge-preview 14"},
@@ -152,8 +152,8 @@ func testCheckCommands(t *testing.T) {
 		{false, "Bash", "agent-pr merge -h"},
 		{false, "Bash", "agent-pr ready --help"},
 		{false, "Bash", "agent-pr stack 14"},
-		{true, "Bash", "claude-review-loop --bots 12"},
-		{true, "Bash", "PR_LOOP_MODE=bots agent-pr reply T --body-file -"},
+		{true, "Bash", "claude-review-loop --push 12"},
+		{true, "Bash", "PR_LOOP_PUSH=bots agent-pr reply T --body-file -"},
 		{false, "Bash", "agent-pr end 12"},
 		{true, "Bash", "git sign-pass --push"},
 		{true, "Bash", "git-sign-pass"},
@@ -398,8 +398,8 @@ func TestPolicy(t *testing.T) {
 	// run outside a review loop, whose mode decides `agent-pr reply`. A
 	// rule that reads a repository's state names a fixture's repository
 	// (fixture, as fixtureDirs names it) to run its examples in.
-	ctx := withVars(inDir(guardCtx(t), t.TempDir()), "PR_LOOP_MODE=")
-	t.Run("agent-pr reply in a bots-mode loop", func(t *testing.T) { testReplyInLoop(t, ctx) })
+	ctx := withVars(inDir(guardCtx(t), t.TempDir()), "PR_LOOP_SESSION=")
+	t.Run("agent-pr reply in a review loop", func(t *testing.T) { testReplyInLoop(t, ctx) })
 	var rules []struct {
 		Why     string   `json:"why"`
 		Scope   string   `json:"scope"`
@@ -464,15 +464,15 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
-// In a bots-mode loop, whose mode the operator set when starting the
+// In a review loop, whose mode the operator set when starting the
 // session, an agent posts replies to bot threads itself; policy.json shows
 // the same commands refused outside one.
 func testReplyInLoop(t *testing.T, ctx context.Context) {
-	ctx = withVars(ctx, "PR_LOOP_MODE=bots")
+	ctx = withVars(ctx, "PR_LOOP_SESSION=1")
 	for _, command := range []string{"agent-pr reply --from r.md --round 1", "agent-pr reply PRRT_kwDOx --body-file r.md"} {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		if reason := CheckBaseline(ctx, "Bash", input); reason != "" {
-			t.Errorf("%q in a bots-mode loop: %s", command, reason)
+			t.Errorf("%q in a review loop: %s", command, reason)
 		}
 	}
 }
@@ -480,22 +480,18 @@ func testReplyInLoop(t *testing.T, ctx context.Context) {
 // The agent-pr commands that confirm on /dev/tty are handed to the
 // operator as a plain line for their own terminal, since a `!` line has
 // none and one joined to a push fails after pushing. Joined to another
-// command, post and reply, which Claude Code's sandbox excludes as in the
+// command, ready and merge, which Claude Code's sandbox excludes as in the
 // Claude Code module, get the same refusal, not the advice to run them
 // alone in a call of their own, which would only be refused again; so do
 // they after a command the guard refuses on its own account, a push.
 func testOperatorTerminal(t *testing.T) {
 	t.Parallel()
 	config := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(config, []byte(`{"guard": {"excludedCommands": ["agent-pr post *", "agent-pr reply *"]}}`), 0o600)
-	ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config, "PR_LOOP_MODE=")
+	os.WriteFile(config, []byte(`{"guard": {"excludedCommands": ["agent-pr ready *", "agent-pr merge *"]}}`), 0o600)
+	ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config, "PR_LOOP_SESSION=")
 	work := t.TempDir()
-	for _, command := range []string{"agent-pr post 12", "agent-pr merge 14", "agent-pr ready 14", "agent-pr reply --from r.md --round 1"} {
+	for _, command := range []string{"agent-pr merge 14", "agent-pr ready 14"} {
 		lines := []string{command, "cd " + work + " && " + command}
-		if strings.Contains(command, "post") || strings.Contains(command, "reply") {
-			// An assignment alone leaves a call with no words.
-			lines = append(lines, "git push && "+command, "X=1; "+command)
-		}
 		for _, line := range lines {
 			t.Run(strings.Replace(line, work, "WORK", 1), func(t *testing.T) {
 				t.Parallel()
@@ -701,6 +697,7 @@ func testBaselineRoles(t *testing.T) {
 		{true, "--reviewer", "git stash"},
 		{true, "--reviewer", "agent-review a..b"},
 		{true, "--reviewer", "gh pr create --draft --title t --body-file b"},
+		{true, "--reviewer", "agent-pr draft-comment 12 --thread T1 --body-file body.md"},
 		{false, "--reviewer", "gh pr view 1"},
 	} {
 		t.Run(caseName(c.deny, c.hook+" "+c.command), func(t *testing.T) {

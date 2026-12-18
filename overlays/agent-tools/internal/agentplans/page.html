@@ -339,12 +339,12 @@ iframe.renderer {
     "mine": [{"repo": "string", "number": "number", "title": "string", "draft": "boolean", "ci": "string",
       "review": "string", "unresolved": "number", "parent": "number",
       "recordExists": "boolean", "recordFindings": [{"state": "string", "count": "number"}], "recordThreads": "number",
-      "recordUnanswered": "number", "recordDrafted": "number",
+      "recordUnanswered": "number",
       "recordDiagrams": [{"id": "string", "kind": "string", "source": "string"}]}],
     "requests": [{"repo": "string", "number": "number", "title": "string", "draft": "boolean", "team": "boolean",
       "requested": "string", "head": "string", "ci": "string", "record": "string", "parent": "number",
       "recordExists": "boolean", "recordFindings": [{"state": "string", "count": "number"}], "recordThreads": "number",
-      "recordUnanswered": "number", "recordDrafted": "number",
+      "recordUnanswered": "number",
       "recordDiagrams": [{"id": "string", "kind": "string", "source": "string"}]}]
   },
   "meta": {
@@ -812,7 +812,6 @@ iframe.renderer {
     if (r.recordThreads) {
       const bits = [r.recordThreads === 1 ? "1 thread on record" : r.recordThreads + " threads on record"];
       if (r.recordUnanswered) bits.push(r.recordUnanswered + " unanswered");
-      if (r.recordDrafted) bits.push(r.recordDrafted === 1 ? "1 draft to post" : r.recordDrafted + " drafts to post");
       out.push(h("span", null, bits.join(" · ")));
     }
     return out;

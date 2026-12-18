@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"text/scanner"
 )
 
 type fakeReviewThread struct {
 	resolved    bool
+	pending     bool
 	first, last string // the authors of its first and last comments
 }
 
@@ -39,7 +41,7 @@ type fakeReview struct {
 	requested []string
 	posted    []string
 	deleted   []int64
-	// ctx carries the Env request runs in: a bots-mode loop with the
+	// ctx carries the Env request runs in: a review loop with the
 	// test's bots configured.
 	ctx context.Context
 }
@@ -64,10 +66,17 @@ func (f *fakeReview) graphQL(ctx context.Context, query string, vars map[string]
 		end := min(start+2, len(f.threads))
 		nodes := []any{}
 		for _, t := range f.threads[start:end] {
-			author := func(login string) any {
-				return map[string]any{"nodes": []any{map[string]any{"author": map[string]any{"login": login}}}}
+			author := func(alias, login string, pending bool) any {
+				comment := map[string]any{"author": map[string]any{"login": login}}
+				if reviewStateSelected(query, alias) {
+					comment["state"] = "SUBMITTED"
+					if pending {
+						comment["state"] = "PENDING"
+					}
+				}
+				return map[string]any{"nodes": []any{comment}}
 			}
-			nodes = append(nodes, map[string]any{"isResolved": t.resolved, "first": author(t.first), "last": author(t.last)})
+			nodes = append(nodes, map[string]any{"isResolved": t.resolved, "first": author("first", t.first, false), "last": author("last", t.last, t.pending)})
 		}
 		data = map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
 			"reviewThreads": map[string]any{"nodes": nodes,
@@ -101,6 +110,90 @@ func (f *fakeReview) graphQL(ctx context.Context, query string, vars map[string]
 	return json.Unmarshal(encoded, out)
 }
 
+// reviewStateSelected reads the fake's comments alias and nodes selection;
+// nested author fields cannot supply a comment's state.
+func reviewStateSelected(query, alias string) bool {
+	var s scanner.Scanner
+	s.Init(strings.NewReader(query))
+	next := func() rune {
+		for token := s.Scan(); ; token = s.Scan() {
+			if token != '#' {
+				return token
+			}
+			for char := s.Next(); char != '\n' && char != scanner.EOF; char = s.Next() {
+			}
+		}
+	}
+	for next() != scanner.EOF {
+		if s.TokenText() != alias || next() != ':' || next() != scanner.Ident || s.TokenText() != "comments" {
+			continue
+		}
+		for token := next(); token != scanner.EOF; token = next() {
+			if token != '{' {
+				continue
+			}
+			depth := 1
+			for token = next(); token != scanner.EOF && depth > 0; token = next() {
+				switch token {
+				case '{':
+					depth++
+				case '}':
+					depth--
+				case scanner.Ident:
+					if depth == 2 && s.TokenText() == "state" {
+						return true
+					}
+				}
+			}
+			return false
+		}
+	}
+	return false
+}
+
+func TestFakeReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fields, want string
+		pending            bool
+	}{
+		{"pending", "author { login } state", "PENDING", true},
+		{"reordered", "state author { login }", "PENDING", true},
+		{"submitted", "author { login } state", "SUBMITTED", false},
+		{"unrequested", "author { login }", "", true},
+		{"commented", "author { login } # state\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeReview{threads: []fakeReviewThread{{first: "bot", last: "me", pending: tc.pending}}}
+			query := "{ repository { pullRequest { reviewThreads { nodes { first: comments(first: 1) { nodes { author { login } state } } last: comments(last: 1) { nodes { " + tc.fields + " } } } } } } }"
+			var data struct {
+				Repository struct {
+					PullRequest struct {
+						ReviewThreads struct {
+							Nodes []struct {
+								Last struct{ Nodes []map[string]any }
+							}
+						}
+					}
+				}
+			}
+			if err := f.graphQL(t.Context(), query, nil, &data); err != nil {
+				t.Fatal(err)
+			}
+			comment := data.Repository.PullRequest.ReviewThreads.Nodes[0].Last.Nodes[0]
+			state, present := comment["state"]
+			if tc.want == "" {
+				if present {
+					t.Fatalf("unrequested state returned: %v", state)
+				}
+			} else if state != tc.want {
+				t.Fatalf("state = %v, want %s", state, tc.want)
+			}
+		})
+	}
+}
+
 func (f *fakeReview) rest(_ context.Context, method, path string, body, out any) error {
 	switch {
 	case method == "POST" && path == "repos/o/r/issues/1/comments":
@@ -122,7 +215,7 @@ func (f *fakeReview) rest(_ context.Context, method, path string, body, out any)
 	return nil
 }
 
-// reviewRepo is ciRepo in a bots-mode loop, with bots configured as config
+// reviewRepo is ciRepo in a review loop, with bots configured as config
 // gives them, and CI passing on PR 1's head, a1.
 func reviewRepo(t *testing.T, config string, threads ...fakeReviewThread) *fakeReview {
 	t.Helper()
@@ -132,7 +225,7 @@ func reviewRepo(t *testing.T, config string, threads ...fakeReviewThread) *fakeR
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.ctx = alsoOutside(withEnv(f.fakeCI.ctx, ModeEnv+"=bots", "PR_LOOP_CONFIG="+path), func(o *outside) {
+	f.ctx = alsoOutside(withEnv(f.fakeCI.ctx, SessionEnv+"=1", "PR_LOOP_CONFIG="+path), func(o *outside) {
 		o.graphQL = f.graphQL
 		o.requestReviewer = func(_ context.Context, slug string, number int, reviewer string) error {
 			f.requested = append(f.requested, reviewer)
@@ -184,11 +277,11 @@ func TestRequest(t *testing.T) {
 	const config = `{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`
 	const qodo = `{"bots": {"qodo": {"login": "^qodo-code-review", "request": {"comment": "/agentic_review"}, "resolvesOwnThreads": true}}}`
 
-	t.Run("outside a bots-mode loop", func(t *testing.T) {
+	t.Run("outside a review loop", func(t *testing.T) {
 		t.Parallel()
-		for _, mode := range []string{"", "people"} {
+		for _, mode := range []string{"", "0"} {
 			f := reviewRepo(t, config)
-			if _, err := Request(withEnv(f.ctx, ModeEnv+"="+mode), nil, nil, nil); !refusedWell(err) || len(f.requested) != 0 {
+			if _, err := Request(withEnv(f.ctx, SessionEnv+"="+mode), nil, nil, nil); !refusedWell(err) || len(f.requested) != 0 {
 				t.Errorf("mode %q: %v, requested %v", mode, err, f.requested)
 			}
 		}
@@ -268,6 +361,18 @@ func TestRequest(t *testing.T) {
 		}
 		if len(f.requested) > 0 {
 			t.Errorf("requested %v", f.requested)
+		}
+	})
+
+	t.Run("pending reply is not an answer", func(t *testing.T) {
+		t.Parallel()
+		f := reviewRepo(t, config, fakeReviewThread{first: copilotLogin, last: "me", pending: true})
+		_, err := Request(f.ctx, nil, nil, nil)
+		if !refused(err) || len(f.requested) != 0 {
+			t.Fatalf("pending reply allowed review request: %v, %v", err, f.requested)
+		}
+		if !strings.Contains(err.Error(), "--all") || !strings.Contains(err.Error(), "GitHub") {
+			t.Fatalf("pending reply recovery hides its thread or omits UI submission: %v", err)
 		}
 	})
 
@@ -447,7 +552,7 @@ func TestEnd(t *testing.T) {
 	f := reviewRepo(t, `{"bots": {"qodo": {"login": "^qodo-code-review", "request": {"comment": "/agentic_review"}}}}`)
 	f.comments = []fakeIssueComment{{id: 7, login: "me", body: "/agentic_review"}, {id: 8, login: "josh", body: "/agentic_review"},
 		{id: 9, login: "me", body: "Thanks"}, {id: 10, login: "me", body: "/agentic_review"}}
-	got, err := End(withEnv(f.ctx, ModeEnv+"="), nil)
+	got, err := End(withEnv(f.ctx, SessionEnv+"="), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -78,7 +78,7 @@ func TestLoopEvents(t *testing.T) {
 		t.Parallel()
 		f := fakeRepo(t)
 		p, vars := loopPlan(t, f.ctx, f.repo, nil)
-		ctx := withEnv(f.in("bots"), vars...)
+		ctx := withEnv(f.in("1"), vars...)
 		if _, err := Reply(ctx, "bot1", "done"); err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestLoopEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReplyAll(withEnv(f.in("bots"), vars...), plan, 3); err != nil {
+		if _, err := ReplyAll(withEnv(f.in("1"), vars...), plan, 3); err != nil {
 			t.Fatal(err)
 		}
 		events, err := p.Events()

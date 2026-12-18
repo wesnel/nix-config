@@ -1230,21 +1230,12 @@ func operatorTerminal(ctx context.Context, text string, who role) string {
 	return reason[0]
 }
 
-// postByOperator is why no agent runs `agent-pr post`, which posts the
-// answers drafted to people's threads.
-const postByOperator = "Posting the answers to people's threads is the operator's, each confirmed on their terminal. " +
-	"Leave the drafts in the review record, and hand the operator `agent-pr post PR`" + ownTerminal
-
 // mergeByOperator is why no agent runs `agent-pr merge`, which merges a
 // pull request and every open one below it in its GitHub stack.
 const mergeByOperator = "Merging is the operator's, confirmed on their terminal, and cannot be undone. " +
 	"Name the pull request that tops the stack to merge, and hand the operator `agent-pr merge PR`" + ownTerminal
 
-// replyByOperator is why no agent runs `agent-pr reply` outside a bots-mode
-// loop, where reply posts only once someone answers on a terminal, and a
-// harness can give an agent a terminal of its own.
-const replyByOperator = "Outside a bots-mode review loop, posting replies to review threads is the operator's, each confirmed on their terminal. " +
-	"Put the reply file in the worktree, and hand the operator `agent-pr reply --from FILE --round N`, run there," + ownTerminal
+const replyRequiresLoop = "Posting bot replies requires a review-loop session. Run `agent-pr draft-comment PR --thread THREAD --body-file FILE` for a pending reply."
 
 const readyByOperator = "Marking pull requests ready notifies reviewers and is the operator's decision. " +
 	"After inspecting `agent-pr merge-preview PR`, hand the operator `agent-pr ready PR`" + ownTerminal
@@ -1284,20 +1275,16 @@ func asksUsage(args []string, expands []bool) bool {
 	return helps > 0
 }
 
-// checkPrLoop keeps the decisions that are the operator's: posting to
-// people's drafts, posting replies outside a bots-mode loop,
-// merging, and accepting a CI failure as not the PR's. The loop's mode is
-// the guard's own PR_LOOP_MODE, which review-loop sets for the session
-// and its hooks. A request for usage passes, in any role.
+// checkPrLoop reserves merging, readiness and waiving CI failures for
+// the operator, and publishing bot replies for a loop session. It reads
+// the session's own environment, which agents cannot set.
+// A request for usage passes in any role.
 func checkPrLoop(ctx context.Context, args []string, expands []bool, who role) string {
 	if len(args) == 0 || asksUsage(args, expands) {
 		return ""
 	}
-	// The rule allowing `Bash(agent-pr *)` in a loop session matches post and
-	// merge as well, so this is what keeps them the operator's.
+	// The loop's broad allowance also matches operator-only commands.
 	switch args[0] {
-	case "post":
-		return postByOperator
 	case "merge":
 		return mergeByOperator
 	case "ready":
@@ -1307,8 +1294,8 @@ func checkPrLoop(ctx context.Context, args []string, expands []bool, who role) s
 	if who == reviewer && !reviewerReads[args[0]] && !waitCI {
 		return reviewerReport
 	}
-	if args[0] == "reply" && env.From(ctx).Get("PR_LOOP_MODE") != "bots" {
-		return replyByOperator
+	if args[0] == "reply" && env.From(ctx).Get("PR_LOOP_SESSION") != "1" {
+		return replyRequiresLoop
 	}
 	for _, a := range args[1:] {
 		if args[0] == "request" && (a == "--accept-failure" || strings.HasPrefix(a, "--accept-failure=")) {

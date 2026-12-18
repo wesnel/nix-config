@@ -2281,9 +2281,9 @@ func TestCredentialList(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config.json")
 	data, _ := json.Marshal(map[string]any{"guard": map[string]any{"credentialPaths": listed}})
 	os.WriteFile(config, data, 0o600)
-	// The agent-pr reply cases below are a bots-mode loop's, where the
+	// The agent-pr reply cases below are a loop session's, where the
 	// guard allows reply and only a credential argument is refused.
-	ctx = withVars(ctx, "AGENT_TOOLS_CONFIG="+config, "PR_LOOP_MODE=bots")
+	ctx = withVars(ctx, "AGENT_TOOLS_CONFIG="+config, "PR_LOOP_SESSION=1")
 	// Links and hard links in the working directory to credentials, and the
 	// files they lead to.
 	for _, d := range []string{".aws/sso", ".ssh", ".kube", ".config/fish", "work"} {
