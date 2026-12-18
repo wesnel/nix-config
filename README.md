@@ -486,7 +486,8 @@ an agent's word that they failed first. A repository's tests are a list of
 suites, each a test command, an optional build command and the globs of its
 test files. A commit runs each suite whose test files it changes, but for
 one whose commands hold `{packages}` when it deletes them all: in a
-throwaway worktree under `.git/red-check/`, removed afterwards, the suite's
+throwaway checkout under `$TMPDIR` (`/tmp` when it is unset), a repository of its own that borrows
+the repository's objects and is removed afterwards, the suite's
 test command runs at the commit's parent plus only that suite's test files,
 where it must fail, then at the commit, where it must pass:
 

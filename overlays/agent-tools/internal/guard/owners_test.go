@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -750,6 +751,119 @@ func TestSubagentStash(t *testing.T) {
 			}
 			if denied && !strings.Contains(out.String(), "WIP commit") {
 				t.Errorf("%s: the reason does not say to commit the work as a WIP commit: %s", e.json, out.String())
+			}
+		})
+	}
+}
+
+// TestEnterWorktree covers Claude Code's EnterWorktree, whose sandbox grant
+// lets the session write the worktree's git directory: it is refused for a
+// worktree another session's plan names or another agent owns.
+func TestEnterWorktree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session, agent string
+		// plans are the plans written, oldest first, each as its session
+		// and, where it gives the worktree an owner, that owner.
+		plans []struct{ session, owner string }
+		// via enters through a symlink to the worktree, and byName by
+		// its name under the repository's .claude/worktrees.
+		via, byName bool
+		// removed deletes the worktree's directory after the plans name
+		// it; separate gives the repository a git directory outside its
+		// main checkout; outside calls from a directory in no repository.
+		removed, separate, outside bool
+		deny                       bool
+	}{
+		{name: "another session's worktree by name", session: "s1", byName: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "another session's removed worktree by name", session: "s1", byName: true, removed: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "another session's worktree by name, git directory apart", session: "s1", byName: true, separate: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "own plan's worktree by name, git directory apart", session: "s1", byName: true, separate: true, plans: []struct{ session, owner string }{{"claude:s1", ""}}},
+		{name: "by name outside a repository", session: "s1", byName: true, outside: true, deny: true},
+		{name: "own plan's worktree by name", session: "s1", byName: true, plans: []struct{ session, owner string }{{"claude:s1", ""}}},
+		{name: "a worktree no plan names, by name", session: "s1", byName: true},
+		{name: "a new worktree no plan names, by name", session: "s1", byName: true, removed: true},
+		{name: "a worktree no plan names", session: "s1"},
+		{name: "own plan's worktree", session: "s1", plans: []struct{ session, owner string }{{"claude:s1", ""}}},
+		{name: "own plan's worktree through a symlink", session: "s1", via: true, plans: []struct{ session, owner string }{{"claude:s1", ""}}},
+		{name: "another session's worktree", session: "s1", plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "another session's worktree through a symlink", session: "s1", via: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "a newer plan of another session", session: "s1", plans: []struct{ session, owner string }{{"claude:s1", ""}, {"claude:s2", ""}}, deny: true},
+		{name: "a newer plan of this session", session: "s1", plans: []struct{ session, owner string }{{"claude:s2", ""}, {"claude:s1", ""}}},
+		{name: "without a session, a named worktree", plans: []struct{ session, owner string }{{"claude:s1", ""}}, deny: true},
+		{name: "own plan's worktree owned by a sub-agent", session: "s1", plans: []struct{ session, owner string }{{"claude:s1", "worker"}}, deny: true},
+		{name: "own plan's worktree owned by main", session: "s1", plans: []struct{ session, owner string }{{"claude:s1", "main"}}},
+		{name: "the owning sub-agent", session: "s1", agent: "worker", plans: []struct{ session, owner string }{{"claude:s1", "worker"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, _ := filepath.EvalSymlinks(t.TempDir())
+			main := newRepo
+			if tc.separate {
+				main = func(t *testing.T, top, branch string) *repo {
+					return separate(t, top, filepath.Join(root, "meta", ".git"), branch)
+				}
+			}
+			r := main(t, filepath.Join(root, "main"), "main")
+			target := filepath.Join(root, "main", ".claude", "worktrees", "task")
+			r.add(target, "task")
+			entered := target
+			if tc.via {
+				entered = filepath.Join(root, "via")
+				if err := os.Symlink(target, entered); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := plans.Config{Dir: filepath.Join(root, "plans"), Host: "box"}
+			config := filepath.Join(root, "config.json")
+			data, _ := json.Marshal(map[string]any{"plans": c})
+			if err := os.WriteFile(config, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := withRepos(t, withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config), []*repo{r})
+			now := time.Now()
+			for i, p := range tc.plans {
+				at := now.Add(time.Duration(i) * time.Second)
+				made, err := c.New(ctx, plans.NewOptions{Title: "Task", Slug: fmt.Sprintf("task-%d", i),
+					Worktrees: []string{target}, Sessions: []string{p.session}}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.owner == "" {
+					continue
+				}
+				opened, err := c.Open(made.Plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := opened.SetOwner(target, p.owner, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.removed {
+				if err := os.RemoveAll(target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			toolInput := map[string]any{"path": entered}
+			if tc.byName {
+				toolInput = map[string]any{"name": "task"}
+			}
+			cwd := filepath.Join(root, "main")
+			if tc.outside {
+				cwd = filepath.Join(root, "elsewhere")
+				mkdir(t, cwd)
+				target = "task"
+			}
+			event, _ := json.Marshal(map[string]any{"tool_name": "EnterWorktree", "session_id": tc.session,
+				"agent_id": tc.agent, "cwd": cwd, "tool_input": toolInput})
+			var out bytes.Buffer
+			mainIn(ctx, []string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
+			if denied := strings.Contains(out.String(), `"deny"`); denied != tc.deny {
+				t.Fatalf("deny=%v, want %v: %s", denied, tc.deny, out.String())
+			}
+			if tc.deny && !strings.Contains(out.String(), target) {
+				t.Errorf("the refusal does not name the worktree %s: %s", target, out.String())
 			}
 		})
 	}

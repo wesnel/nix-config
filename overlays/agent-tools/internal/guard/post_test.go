@@ -118,11 +118,25 @@ func testPostWorktreeRefusal(t *testing.T) {
 	write(t, filepath.Join(relativeAdmin, "gitdir"), toDotGit+"\n")
 	// The session's directory is neither the main checkout nor the worktree,
 	// so the hint's paths come from the error and the gitdir file alone.
-	failed := func(command, errText string) string {
-		event, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": root, "hook_event_name": "PostToolUseFailure",
+	failedIn := func(cwd, command, errText string) string {
+		event, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": cwd, "hook_event_name": "PostToolUseFailure",
 			"tool_name": "Bash", "tool_input": map[string]string{"command": command}, "tool_use_id": "toolu_1",
 			"error": errText, "is_interrupt": false, "duration_ms": 12})
 		return string(event)
+	}
+	failed := func(command, errText string) string { return failedIn(root, command, errText) }
+	// A session already working in another linked worktree cannot enter a
+	// second one (Claude Code allows that switch only into the repository's
+	// own .claude/worktrees), so the hint sends the task to a fresh session.
+	own := filepath.Join(root, "elsewhere", "own")
+	repo.add(own, "own")
+	// git names a worktree's git directory after its own directory, so the
+	// space is in a parent's name.
+	spacedTask := filepath.Join(root, "my work", "mytask")
+	repo.add(spacedTask, "mytask")
+	spawnFor := func(linked string) string {
+		// Quoted, so a worktree with a space in its path pastes as one word.
+		return "agent-spawn --harness claude --dir '" + linked + "' --prompt-file"
 	}
 	hintFor := func(main, linked string) string {
 		// Quoted, so a main checkout with a space in its path pastes as one word.
@@ -149,6 +163,15 @@ func testPostWorktreeRefusal(t *testing.T) {
 			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
 		{"ref lock", failed("git commit -m x",
 			"Exit code 128\nfatal: cannot lock ref 'HEAD': Unable to create '"+gitDir+"/HEAD.lock': Operation not permitted"), hint},
+		{"index lock from a session in another worktree", failedIn(own, "git -C "+linked+" add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), spawnFor(linked)},
+		{"index lock from a subdirectory of another worktree", failedIn(filepath.Join(own, "sub"), "git -C "+linked+" add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), spawnFor(linked)},
+		{"index lock of a worktree with a space, from another worktree", failedIn(own, "git -C '"+spacedTask+"' add file",
+			"Exit code 128\nfatal: Unable to create '"+main+"/.git/worktrees/mytask/index.lock': Operation not permitted"),
+			spawnFor(spacedTask)},
+		{"index lock from the main checkout", failedIn(main, "git -C "+linked+" add file",
+			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
 		{"unrelated failure", failed("go test ./...", "Exit code 1\n--- FAIL: TestX\nFAIL"), ""},
 		{"refusal in the main checkout's git dir", failed("git add file",
 			"Exit code 128\nfatal: Unable to create '"+main+"/.git/index.lock': Operation not permitted"), ""},
