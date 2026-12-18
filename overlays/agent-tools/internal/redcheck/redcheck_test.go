@@ -1,11 +1,14 @@
 package redcheck
 
 import (
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
@@ -80,44 +83,11 @@ func nulled(paths []string) string {
 	return s.String()
 }
 
-// check runs Do on HEAD of /repo, the change, with suite. git answers as
-// 2.56.0 did a repository of that change, from a git directory the test
-// makes, since Do adds its worktrees there; the commands run in those
-// directories, which no git fills. In place of the tree checkout writes,
-// checking the commit out there writes a file named fixed, which a test
-// command reads as the change being there.
+// check runs Do on HEAD of /repo, the change, with suite, as do does, git
+// adding each worktree it is asked for.
 func (c change) check(t *testing.T, suite Suite) *Result {
 	t.Helper()
-	common := t.TempDir()
-	diff := []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
-	script := gittest.Script(t,
-		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--show-toplevel"}, Stdout: "/repo\n"},
-		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: common + "\n"},
-		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: commitID + "\n"},
-		gittest.Reply{Args: []string{"-C", "/repo", "log", "-1", "--format=%P%n%s", commitID}, Stdout: parentID + "\nChange it\n"},
-		// The suite's globs follow --; the longest prefix comes first.
-		gittest.Reply{Args: append(slices.Clone(diff), "--diff-filter=D", parentID, commitID, "--"), Stdout: nulled(c.deleted)},
-		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID, "--"), Stdout: nulled(c.tests)},
-		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID), Stdout: nulled(c.changed)},
-		gittest.Reply{Args: []string{"-C", "/repo", "worktree", "add", "--quiet", "--detach"}},
-		gittest.Reply{Args: []string{"-C", "/repo", "worktree", "remove", "--force", "--force"}},
-		gittest.Reply{Args: []string{"-C", "WT", "rev-parse", "--path-format=absolute", "--git-dir"}, Stdout: common + "/worktrees/wt\n"},
-		gittest.Reply{Args: []string{"-C", "WT", "restore", "--source", commitID, "--staged", "--worktree", "--"}},
-		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--force", "--detach", commitID}},
-		gittest.Reply{Args: []string{"-C", "WT", "clean", "-ffdxq"}},
-	)
-	worktrees := filepath.Join(common, "red-check") + string(filepath.Separator)
-	answer := func(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
-		if len(args) > 1 && args[0] == "-C" && strings.HasPrefix(args[1], worktrees) {
-			wt := args[1]
-			args = append([]string{"-C", "WT"}, args[2:]...)
-			if slices.Equal(args[2:], []string{"checkout", "--quiet", "--force", "--detach", commitID}) {
-				write(t, wt, "fixed", "")
-			}
-		}
-		return script(dir, environ, stdin, args)
-	}
-	r, err := Do(git.Fake(t.Context(), answer), "HEAD", Options{Dir: "/repo", Suites: []Suite{suite}})
+	r, err := c.do(t, suite, t.TempDir(), inTmp(t, t.TempDir()), gittest.Reply{Args: []string{"-C", "/repo", "worktree", "add", "--quiet", "--detach"}}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +95,369 @@ func (c change) check(t *testing.T, suite Suite) *Result {
 		t.Fatalf("%d commits checked, want 1", len(r.Commits))
 	}
 	return r
+}
+
+// inTmp is an Env of the test's own, in a directory of its own, whose
+// $TMPDIR is tmp and whose $PATH, where the suites' commands find sh, is
+// the test's.
+func inTmp(t *testing.T, tmp string) env.Env {
+	t.Helper()
+	return env.New(t.TempDir(), "PATH="+os.Getenv("PATH"), "TMPDIR="+tmp)
+}
+
+// do runs Do on HEAD of /repo, the change, with suite, in e. git answers
+// as 2.56.0 did a repository of that change, from common, a git directory
+// the test makes, since Do adds its worktrees there, add being its answer
+// to adding one; the commands run in those directories, or in the shared
+// clones Do makes under e's $TMPDIR, which no git fills. In place of the
+// tree checkout writes, checking the commit out there writes a file named
+// fixed, which a test command reads as the change being there. opts gives
+// Do's other options, such as named checks, which run at the change;
+// over's replies answer before the usual ones, as gittest.Over says.
+func (c change) do(t *testing.T, suite Suite, common string, e env.Env, add gittest.Reply, opts Options, over ...gittest.Reply) (*Result, error) {
+	t.Helper()
+	diff := []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
+	clone := []string{"-C", "/repo", "clone", "--quiet", "--shared", "--no-checkout", "--", common}
+	script := gittest.Script(t, gittest.Over(over, []gittest.Reply{
+		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--show-toplevel"}, Stdout: "/repo\n"},
+		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: common + "\n"},
+		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: commitID + "\n"},
+		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--verify", "--end-of-options", "HEAD^^{commit}"}, Stdout: parentID + "\n"},
+		gittest.Reply{Args: []string{"-C", "/repo", "log", "-1", "--format=%P%n%s", commitID}, Stdout: parentID + "\nChange it\n"},
+		// The suite's globs follow --; the longest prefix comes first.
+		gittest.Reply{Args: append(slices.Clone(diff), "--diff-filter=D", parentID, commitID, "--"), Stdout: nulled(c.deleted)},
+		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID, "--"), Stdout: nulled(c.tests)},
+		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID), Stdout: nulled(c.changed)},
+		add,
+		gittest.Reply{Args: []string{"-C", "/repo", "worktree", "remove", "--force", "--force"}},
+		gittest.Reply{Args: clone},
+		gittest.Reply{Args: []string{"-C", "WT", "rev-parse", "--path-format=absolute", "--git-dir"}, Stdout: common + "/worktrees/wt\n"},
+		gittest.Reply{Args: []string{"-C", "WT", "restore", "--source", commitID, "--staged", "--worktree", "--"}},
+		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--detach", parentID}},
+		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--detach", commitID}},
+		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--force", "--detach", commitID}},
+		gittest.Reply{Args: []string{"-C", "WT", "clean", "-ffdxq"}},
+	})...)
+	// The directories git added a worktree in or cloned into: a command
+	// naming any other is unscripted.
+	var checkouts []string
+	answer := func(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
+		if len(args) > 1 && args[0] == "-C" && slices.Contains(checkouts, args[1]) {
+			wt := args[1]
+			args = append([]string{"-C", "WT"}, args[2:]...)
+			if slices.Equal(args[2:], []string{"checkout", "--quiet", "--force", "--detach", commitID}) {
+				write(t, wt, "fixed", "")
+			}
+		}
+		out, stderr, code := script(dir, environ, stdin, args)
+		switch {
+		case code != 0:
+		case len(args) > len(add.Args) && slices.Equal(args[:len(add.Args)], add.Args):
+			checkouts = append(checkouts, args[len(args)-2])
+		case len(args) > len(clone) && slices.Equal(args[:len(clone)], clone):
+			checkouts = append(checkouts, args[len(args)-1])
+		}
+		return out, stderr, code
+	}
+	opts.Dir, opts.Suites = "/repo", []Suite{suite}
+	return Do(git.Fake(env.With(t.Context(), e), answer), "HEAD", opts)
+}
+
+// lock makes common's worktrees directory one git cannot write, as Claude
+// Code's sandbox keeps it.
+func lock(t *testing.T, common string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a directory its mode keeps others from")
+	}
+	if err := os.Mkdir(filepath.Join(common, "worktrees"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// unkeep makes each directory glob matches writable when the test ends, so
+// that its temporary directories can be removed.
+func unkeep(t *testing.T, glob string) {
+	t.Helper()
+	t.Cleanup(func() {
+		kept, _ := filepath.Glob(glob)
+		for _, k := range kept {
+			os.Chmod(k, 0o755)
+		}
+	})
+}
+
+// Each checkout is a worktree in the git directory; where git cannot write
+// that, a shared clone under $TMPDIR, which is removed afterwards. The
+// result says which, and why it fell back.
+func TestCheckout(t *testing.T) {
+	t.Parallel()
+	fixes := change{changed: []string{"calc.go", "calc_test.go"}, tests: []string{"calc_test.go"}}
+	add := gittest.Reply{Args: []string{"-C", "/repo", "worktree", "add", "--quiet", "--detach"}}
+	refused := func(common string) gittest.Reply {
+		r := add
+		r.Code = 128
+		r.Stderr = "fatal: could not create directory of '" + common + "/worktrees/wt': Operation not permitted\n"
+		return r
+	}
+	for _, c := range []struct {
+		name   string
+		locked bool
+		add    func(common string) gittest.Reply
+		want   string
+	}{
+		{"a writable git directory", false, func(string) gittest.Reply { return add }, `{"method":"worktree"}`},
+		{"an unwritable worktrees directory", true, refused, `{"method":"shared-clone","reason":`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			common, tmp := t.TempDir(), t.TempDir()
+			if c.locked {
+				lock(t, common)
+			}
+			r, err := fixes.do(t, packaged, common, inTmp(t, tmp), c.add(common), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := r.Commits[0].Verdict; v != FailsAsAsserted {
+				t.Errorf("verdict %s, want %s", v, FailsAsAsserted)
+			}
+			out, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(out), `"checkout":`+c.want) {
+				t.Errorf("result %s, want its checkout to begin %s", out, c.want)
+			}
+			if c.locked && !strings.Contains(string(out), "Operation not permitted") {
+				t.Errorf("result %s, want git's error as the reason", out)
+			}
+			if left, err := os.ReadDir(tmp); err != nil || len(left) != 0 {
+				t.Errorf("$TMPDIR holds %v (%v) afterwards, want nothing", left, err)
+			}
+		})
+	}
+
+	// A clone is a directory of its own directly in $TMPDIR, so one that
+	// another user made there first, as /tmp/red-check can be where
+	// $TMPDIR is unset, never holds it.
+	t.Run("a red-check directory already in $TMPDIR", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		lock(t, common)
+		if err := os.Mkdir(filepath.Join(tmp, "red-check"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		where := Suite{Name: "go", Test: "pwd -P; test -e fixed", Build: "true", TestFiles: goTests}
+		r, err := fixes.do(t, where, common, inTmp(t, tmp), refused(common), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := filepath.EvalSymlinks(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := r.Commits[0].Suites[0]
+		if got := filepath.Dir(strings.TrimSpace(s.Without.Output)); got != want {
+			t.Errorf("tests ran in %q, want a directory in %s", s.Without.Output, want)
+		}
+	})
+
+	// A relative $TMPDIR is the Env's directory's, never the caller's
+	// working directory's, which may be the worktree under test.
+	t.Run("a relative $TMPDIR", func(t *testing.T) {
+		t.Parallel()
+		common, dir := t.TempDir(), t.TempDir()
+		lock(t, common)
+		if err := os.Mkdir(filepath.Join(dir, "tmp"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		where := Suite{Name: "go", Test: "pwd -P; test -e fixed", Build: "true", TestFiles: goTests}
+		e := env.New(dir, "PATH="+os.Getenv("PATH"), "TMPDIR=tmp")
+		r, err := fixes.do(t, where, common, e, refused(common), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := filepath.EvalSymlinks(filepath.Join(dir, "tmp"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := r.Commits[0].Suites[0]
+		if got := filepath.Dir(strings.TrimSpace(s.Without.Output)); got != want {
+			t.Errorf("tests ran in %q, want a directory in %s", s.Without.Output, want)
+		}
+	})
+
+	// A relative $TMPDIR not made yet is not made in the Env's directory,
+	// which may be the caller's worktree: there is nowhere to clone.
+	t.Run("a relative $TMPDIR not made yet", func(t *testing.T) {
+		t.Parallel()
+		common, dir := t.TempDir(), t.TempDir()
+		lock(t, common)
+		e := env.New(dir, "PATH="+os.Getenv("PATH"), "TMPDIR=not/yet")
+		_, err := fixes.do(t, packaged, common, e, refused(common), Options{})
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("error %v, want no $TMPDIR", err)
+		}
+		if made, err := os.ReadDir(dir); err != nil || len(made) != 0 {
+			t.Errorf("the Env's directory holds %v (%v), want nothing", made, err)
+		}
+	})
+
+	// An absolute $TMPDIR not made yet is made, its directories for its
+	// owner alone, and the clone made in it.
+	t.Run("a $TMPDIR not made yet", func(t *testing.T) {
+		t.Parallel()
+		common := t.TempDir()
+		lock(t, common)
+		tmp := filepath.Join(t.TempDir(), "not", "yet")
+		where := Suite{Name: "go", Test: "pwd -P; test -e fixed", Build: "true", TestFiles: goTests}
+		r, err := fixes.do(t, where, common, inTmp(t, tmp), refused(common), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, made := range []string{filepath.Dir(tmp), tmp} {
+			info, err := os.Stat(made)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o700 {
+				t.Errorf("%s has mode %#o, want 0700", made, mode)
+			}
+		}
+		want, err := filepath.EvalSymlinks(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := r.Commits[0].Suites[0]
+		if got := filepath.Dir(strings.TrimSpace(s.Without.Output)); got != want {
+			t.Errorf("tests ran in %q, want a directory in %s", s.Without.Output, want)
+		}
+	})
+
+	// A failure with the git directory writable is not the sandbox's, and
+	// a clone would hide it.
+	t.Run("another failure", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		fails := add
+		fails.Code, fails.Stderr = 128, "fatal: invalid reference: "+parentID+"\n"
+		_, err := fixes.do(t, packaged, common, inTmp(t, tmp), fails, Options{})
+		if err == nil || !strings.Contains(err.Error(), "invalid reference") {
+			t.Errorf("error %v, want git's", err)
+		}
+		if made, err := os.ReadDir(tmp); err != nil || len(made) != 0 {
+			t.Errorf("$TMPDIR holds %v (%v), want no clone", made, err)
+		}
+	})
+
+	// stuck's tests leave keep, a directory none can remove until unkeep
+	// makes it writable again.
+	stuck := Suite{Name: "go", Test: "mkdir -p keep/x && chmod 555 keep && test -e fixed", Build: "true", TestFiles: goTests}
+
+	// A clone left behind is an error, not a result: its runs could have
+	// read what it still holds.
+	t.Run("a clone that cannot be removed", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		lock(t, common)
+		unkeep(t, filepath.Join(tmp, "red-check-*", "keep"))
+		r, err := fixes.do(t, stuck, common, inTmp(t, tmp), refused(common), Options{})
+		if err == nil || !strings.Contains(err.Error(), "keep") {
+			t.Errorf("result %+v, error %v, want the failure to remove keep", r, err)
+		}
+	})
+
+	// A clone left behind is named even where the check failed first.
+	t.Run("a clone that cannot be removed after an earlier error", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		lock(t, common)
+		unkeep(t, filepath.Join(tmp, "red-check-*", "keep"))
+		killed := Options{Checks: []NamedCheck{{Name: "lint", Command: "mkdir -p keep/x && chmod 555 keep && kill -9 $$"}}}
+		_, err := fixes.do(t, packaged, common, inTmp(t, tmp), refused(common), killed)
+		if err == nil || !strings.Contains(err.Error(), "signal") || !strings.Contains(err.Error(), "keep") {
+			t.Errorf("error %v, want the signal and the failure to remove keep", err)
+		}
+	})
+
+	// A worktree git cannot remove is left as git's record of it says, as
+	// it was before shared clones: the result stands.
+	t.Run("a worktree that cannot be removed", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("root removes a directory its mode keeps others from")
+		}
+		common, tmp := t.TempDir(), t.TempDir()
+		kept := filepath.Join(common, "red-check", "*", "keep")
+		unkeep(t, kept)
+		remove := gittest.Reply{Args: []string{"-C", "/repo", "worktree", "remove", "--force", "--force"}, Code: 128, Stderr: "fatal: cannot remove\n"}
+		r, err := fixes.do(t, stuck, common, inTmp(t, tmp), add, Options{}, remove)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := r.Commits[0].Verdict; v != "fails-as-asserted" {
+			t.Errorf("verdict %s, want fails-as-asserted", v)
+		}
+		if left, _ := filepath.Glob(kept); len(left) != 1 {
+			t.Errorf("worktrees left %v, want the one holding keep", left)
+		}
+	})
+
+	// A sandbox can keep git from making the worktrees directory in a git
+	// directory it otherwise lets git write, which no file mode can show:
+	// mkdir stands in for that sandbox.
+	t.Run("no worktrees directory and none allowed", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		denied := func(path string, _ os.FileMode) error {
+			return &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EPERM}
+		}
+		r, err := fixes.do(t, packaged, common, inTmp(t, tmp), refused(common), Options{mkdir: denied})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := r.Checkout; m == nil || m.Method != "shared-clone" {
+			t.Errorf("checkout %+v, want shared-clone", m)
+		}
+	})
+
+	// A worktrees directory another git makes first is as writable as
+	// its mode says, and this one's failure is not the sandbox's.
+	t.Run("a worktrees directory another git made", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		raced := func(path string, mode os.FileMode) error {
+			if err := os.Mkdir(path, mode); err != nil {
+				return err
+			}
+			return &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EEXIST}
+		}
+		_, err := fixes.do(t, packaged, common, inTmp(t, tmp), refused(common), Options{mkdir: raced})
+		if err == nil || !strings.Contains(err.Error(), "could not create directory") {
+			t.Errorf("error %v, want git's", err)
+		}
+		if made, err := os.ReadDir(tmp); err != nil || len(made) != 0 {
+			t.Errorf("$TMPDIR holds %v (%v), want no clone", made, err)
+		}
+	})
+
+	// One another git made and removed again, as its own check of whether
+	// it could, was made.
+	t.Run("a worktrees directory another git made and removed", func(t *testing.T) {
+		t.Parallel()
+		common, tmp := t.TempDir(), t.TempDir()
+		gone := func(path string, _ os.FileMode) error {
+			return &fs.PathError{Op: "mkdir", Path: path, Err: syscall.EEXIST}
+		}
+		_, err := fixes.do(t, packaged, common, inTmp(t, tmp), refused(common), Options{mkdir: gone})
+		if err == nil || !strings.Contains(err.Error(), "could not create directory") {
+			t.Errorf("error %v, want git's", err)
+		}
+		if made, err := os.ReadDir(tmp); err != nil || len(made) != 0 {
+			t.Errorf("$TMPDIR holds %v (%v), want no clone", made, err)
+		}
+	})
 }
 
 // packaged is a suite whose commands say the {packages} they are given; its
