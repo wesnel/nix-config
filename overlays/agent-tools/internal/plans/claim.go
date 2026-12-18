@@ -326,7 +326,7 @@ func (c Config) Withdraw(plan string, now time.Time) (string, error) {
 		return "", err
 	}
 	if !slices.ContainsFunc(events, func(e Event) bool { return e.Kind == claimedKind }) {
-		return "", refusal.New("%s holds no claim on %s: its pickup stopped before claiming it. Pick %s up again to claim it: `agent-plan pickup %s`", z.Name, from, from, z.carriedToFile(from))
+		return "", refusal.New("%s holds no claim on %s: its pickup stopped before claiming it. Pick %s up again to claim it: %s", z.Name, from, from, pickupLine(from))
 	}
 	fromProps, err := planHeading(Plan{Dir: z.Dir, Name: from}.file(""))
 	if err != nil {

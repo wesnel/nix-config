@@ -998,6 +998,24 @@ func TestWithdraw(t *testing.T) {
 		}
 	})
 
+	t.Run("a plan holding no claim names the plan to pick up by its name", func(t *testing.T) {
+		t.Parallel()
+		c, x := awayPlan(t)
+		// A session of two words stops the pickup after taking the work,
+		// before it claims x.
+		if _, err := c.Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:two words"}, later); err == nil {
+			t.Fatal("pickup took a session of two words")
+		}
+		mine, err := c.ownPlans()
+		if err != nil || len(mine) != 1 {
+			t.Fatalf("pickup left %d plans of this host: %v", len(mine), err)
+		}
+		_, err = c.Withdraw(mine[0].file(""), applied)
+		if err == nil || !strings.Contains(err.Error(), "holds no claim") || !strings.Contains(err.Error(), "`agent-plan pickup "+x.Name+"`") || strings.Contains(err.Error(), c.Dir) {
+			t.Errorf("the refusal does not name %s by its name alone: %v", x.Name, err)
+		}
+	})
+
 	t.Run("logs nothing when the claimed plan cannot be read", func(t *testing.T) {
 		t.Parallel()
 		c, x, z := claimedPlan(t)
