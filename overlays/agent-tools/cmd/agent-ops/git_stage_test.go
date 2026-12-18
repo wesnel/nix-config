@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
 )
 
@@ -78,8 +79,9 @@ func TestGitStageProbe(t *testing.T) {
 // TestGitStageSandbox checks the profile git_stage's child runs in, as
 // Codex is given it. That Codex enforces it has no test here.
 func TestGitStageSandbox(t *testing.T) {
+	t.Parallel()
 	layout := gitstage.Layout{Worktree: "/w/task", GitDir: "/r/.git/worktrees/task", CommonDir: "/r/.git"}
-	args, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops")
+	args, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/", "TMPDIR=/server/tmp/"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestGitStageSandbox(t *testing.T) {
 		`"/w/task"="read"`, `"/r/.git/worktrees/task"="read"`,
 		`"/r/.git/HEAD"="read"`, `"/r/.git/config"="read"`, `"/r/.git/refs"="read"`,
 		`"/r/.git/packed-refs"="read"`, `"/r/.git/info"="read"`,
-		`"/bin/codex"="read"`, `"/bin/agent-ops"="read"`, `"/private/tmp"="deny"`,
+		`"/bin/codex"="read"`, `"/bin/agent-ops"="read"`, `"/private/tmp"="deny"`, `"/server/tmp"="deny"`,
 		// Denied, not only left out, in case a read above holds it.
 		`"/r/.git/objects"="deny"`,
 	} {
@@ -110,18 +112,17 @@ func TestGitStageSandbox(t *testing.T) {
 		t.Errorf("profile does not end its options: %q", args[len(args)-1])
 	}
 	// A TOML table holds each key once, or Codex cannot load the profile.
-	t.Setenv("TMPDIR", "/tmp")
-	if args, err = gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops"); err != nil {
+	if args, err = gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/")); err != nil {
 		t.Fatal(err)
 	}
 	if line = strings.Join(args, " "); strings.Count(line, `"/tmp"=`) != 1 {
 		t.Errorf("profile names /tmp more than once:\n%s", line)
 	}
-	if _, err := gitStageSandbox(layout, "/p/private", "/tmp", "/bin/agent-ops"); err == nil {
+	if _, err := gitStageSandbox(layout, "/p/private", "/tmp", "/bin/agent-ops", env.New("/")); err == nil {
 		t.Error("a path both read and denied reached Codex's configuration")
 	}
 	layout.Worktree = "/w/task\n"
-	if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops"); err == nil {
+	if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/")); err == nil {
 		t.Error("a path with a control character reached Codex's configuration")
 	}
 }

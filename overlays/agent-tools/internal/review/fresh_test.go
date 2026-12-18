@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -490,4 +492,116 @@ func TestGatewayRealCodex(t *testing.T) {
 		cmd.Wait()
 		t.Fatalf("codex sent the gateway no request:\n%s", output.String())
 	}
+}
+
+// tableKey matches each key of an inline TOML table of basic strings.
+var tableKey = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"=`)
+
+// TestCodexConfinement checks the filesystem table a review gives Codex.
+// TOML holds each key of a table once: given one twice, Codex reads the
+// whole -c value as a string and refuses to start. That Codex enforces the
+// table has no test here.
+func TestCodexConfinement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		vars   []string
+		denied string // DIR stands for the review's working directory
+	}{
+		{"names /tmp once when TMPDIR is unset", nil, "/tmp"},
+		{"denies the review's own TMPDIR", []string{"TMPDIR=/review/tmp/"}, "/review/tmp"},
+		{"denies a relative TMPDIR by its absolute path", []string{"TMPDIR=./scratch"}, "DIR/scratch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			denied := strings.ReplaceAll(tc.denied, "DIR", bin)
+			ctx := env.With(t.Context(), env.New(bin, append([]string{"PATH=" + bin}, tc.vars...)...))
+			answers := map[string]string{"--verify HEAD": "abc123",
+				"--path-format=absolute --git-dir": "/r/.git/worktrees/task", "--path-format=absolute --git-common-dir": "/r/.git"}
+			// git is faked: the test has no repository at /r. Like git, it
+			// fails on what it cannot answer.
+			c := Codex{Git: func(args ...string) (string, error) {
+				out, ok := answers[strings.Join(args[1:], " ")]
+				if !ok {
+					return "", fmt.Errorf("git %q: exit status 128", args)
+				}
+				return out, nil
+			}}
+			_, _, args, err := codexConfinement(ctx, c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var table string
+			for _, arg := range args {
+				if rest, ok := strings.CutPrefix(arg, "permissions."+profile+".filesystem="); ok {
+					table = rest
+				}
+			}
+			seen := map[string]bool{}
+			for _, m := range tableKey.FindAllStringSubmatch(table, -1) {
+				if seen[m[1]] {
+					t.Errorf("table names %s more than once:\n%s", m[1], table)
+				}
+				seen[m[1]] = true
+				// Codex refuses a path that is neither absolute nor built in.
+				if !strings.HasPrefix(m[1], "/") && !strings.HasPrefix(m[1], ":") && m[1] != "." {
+					t.Errorf("table names the relative path %s:\n%s", m[1], table)
+				}
+			}
+			for _, want := range []string{`"` + denied + `"="deny"`, `"/r/.git/HEAD"="read"`, `"/r/.git/worktrees/task"="read"`} {
+				if !strings.Contains(table, want) {
+					t.Errorf("table lacks %s:\n%s", want, table)
+				}
+			}
+		})
+	}
+}
+
+// TestFilesystemTable checks the paths the table refuses, each of which
+// would make Codex refuse the profile.
+func TestFilesystemTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, path string }{
+		{"refuses a relative path", "scratch"},
+		{"refuses the built-in :minimal", ":minimal"},
+		{"refuses the built-in :workspace_roots", ":workspace_roots"},
+		{"refuses an empty path", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs := NewFilesystemTable("read")
+			if err := fs.Add(tc.path, "deny"); !errors.Is(err, ErrNotAbsolute) {
+				t.Errorf("Add(%q) = %v, want ErrNotAbsolute:\n%s", tc.path, err, fs)
+			}
+		})
+	}
+	denied := func(t *testing.T) *FilesystemTable {
+		t.Helper()
+		fs := NewFilesystemTable("read")
+		if err := fs.Add("/scratch", "deny"); err != nil {
+			t.Fatal(err)
+		}
+		return fs
+	}
+	t.Run("names a path once when it is added again with the same access", func(t *testing.T) {
+		t.Parallel()
+		fs := denied(t)
+		if err := fs.Add("/scratch", "deny"); err != nil {
+			t.Errorf("naming /scratch again with the same access: %v", err)
+		}
+		if got, want := fs.String(), `{":minimal"="read", ":workspace_roots"={"."="read"}, "/scratch"="deny"}`; got != want {
+			t.Errorf("table = %s, want %s", got, want)
+		}
+	})
+	t.Run("refuses a path added again with another access", func(t *testing.T) {
+		t.Parallel()
+		fs := denied(t)
+		if err := fs.Add("/scratch", "read"); err == nil || errors.Is(err, ErrNotAbsolute) {
+			t.Errorf("naming /scratch read after deny = %v, want a conflict", err)
+		}
+	})
 }
