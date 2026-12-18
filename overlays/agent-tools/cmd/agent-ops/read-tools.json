@@ -1,0 +1,13 @@
+[
+  "github_profile",
+  "github_pr_view",
+  "github_pr_diff",
+  "github_file",
+  "agent_pr_list",
+  "agent_pr_ci",
+  "agent_pr_logs",
+  "agent_pr_threads",
+  "agent_pr_stack",
+  "agent_pr_merge_preview",
+  "agent_pr_publication_status"
+]

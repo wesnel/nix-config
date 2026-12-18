@@ -1,16 +1,20 @@
 // Command codex-ops-tests runs the codexOpsServer activation, which
 // registers the agent_ops MCP server in Codex's config.toml, in a
 // temporary home, and checks that it preapproves exactly the routine plan
-// tools and agent_spawn, prompts for every other, passes the server
-// AGENT_SPAWN_DEPTH, keeps the settings it does not own, does the same when
+// tools, catalogued reads, agent_spawn and, with -git-stage, git_stage;
+// prompts for every other; passes the server AGENT_SPAWN_DEPTH,
+// keeps the settings it does not own, does the same when
 // run again, and changes nothing in a dry run:
 //
 //	codex-ops-tests -activation FILE
 //
 // FILE holds the activation's text, which runs in bash.
+// For enabled staging, add -git-stage -profile PROFILE, where PROFILE
+// holds the selected Codex profile's filesystem map as JSON.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -26,10 +31,11 @@ import (
 	"github.com/wesnel/nix-checks/internal/check"
 )
 
-// expected is the tools the activation preapproves: the routine plan tools
-// and agent_spawn, which ngrok enables.
+// expected fixes the approved effects independently of the production catalogues.
 var expected = func() []string {
-	names := []string{"agent_spawn"}
+	names := strings.Fields("agent_spawn github_profile github_pr_view github_pr_diff github_file " +
+		"agent_pr_list agent_pr_ci agent_pr_logs agent_pr_threads agent_pr_stack " +
+		"agent_pr_merge_preview agent_pr_publication_status")
 	for _, name := range strings.Fields("new log set unfile ask decide followup step part edit after section " +
 		"visual digest brag reference link postpone carry pickup sign_id workstream_new workstream_list find status " +
 		"waiting acknowledge audit") {
@@ -41,12 +47,33 @@ var expected = func() []string {
 
 func main() {
 	activationPath := flag.String("activation", "", "a file holding the codexOpsServer activation's text")
+	gitStage := flag.Bool("git-stage", false, "expect scoped staging to be enabled and preapproved")
+	profilePath := flag.String("profile", "", "the effective Codex filesystem profile as JSON, required with -git-stage")
 	flag.Parse()
 	if *activationPath == "" {
 		fmt.Fprintln(os.Stderr, "usage: codex-ops-tests -activation FILE")
 		os.Exit(2)
 	}
 	c := &check.Checker{}
+	expectedDenials := map[string]string{}
+	if *gitStage {
+		var profile map[string]any
+		c.Must(json.Unmarshal([]byte(c.ReadFile(*profilePath)), &profile), "reading effective filesystem profile")
+		for path, access := range profile {
+			if access == "deny" {
+				expectedDenials[path] = "deny"
+			}
+		}
+		for _, missing := range slices.Sorted(maps.Keys(expectedDenials)) {
+			broken := maps.Clone(expectedDenials)
+			delete(broken, missing)
+			data, err := json.Marshal(broken)
+			c.Must(err, "encoding missing-denial control")
+			if denialPolicy(data, expectedDenials) == nil {
+				c.Fatalf("staging policy check accepted missing denial %s", missing)
+			}
+		}
+	}
 	activation := c.ReadFile(*activationPath)
 	home := c.TempDir("", "codex-ops-tests-")
 	configFile := filepath.Join(home, ".codex/config.toml")
@@ -73,14 +100,48 @@ func main() {
 		if config["model"] != "keep-me" {
 			c.Fatalf("activation changed model, a setting it does not own: %v", config["model"])
 		}
-		if err := errors.Join(approvals(config), spawnDepth(config)); err != nil {
+		if err := errors.Join(approvals(config, *gitStage), staging(config, *gitStage, expectedDenials), spawnDepth(config)); err != nil {
 			c.Fatalf("%v", err)
 		}
 	}
 	tools, _ := server(config)["tools"].(map[string]any)
-	tools["agent_pr_open"] = map[string]any{"approval_mode": "approve"}
-	if approvals(config) == nil {
-		c.Fatalf("approval check accepted publishing without a prompt")
+	for _, name := range []string{"agent_pr_open", "agent_pr_wait", "agent_pr_status", "agent_review", "unknown_future_tool"} {
+		tools[name] = map[string]any{"approval_mode": "approve"}
+		if approvals(config, *gitStage) == nil {
+			c.Fatalf("approval check accepted %s without a prompt", name)
+		}
+		delete(tools, name)
+	}
+	delete(tools, "github_pr_view")
+	if approvals(config, *gitStage) == nil {
+		c.Fatalf("approval check accepted a missing GitHub read")
+	}
+	tools["github_pr_view"] = map[string]any{"approval_mode": "approve"}
+	server(config)["default_tools_approval_mode"] = "approve"
+	if approvals(config, *gitStage) == nil {
+		c.Fatalf("approval check accepted an approve default")
+	}
+	server(config)["default_tools_approval_mode"] = "prompt"
+	if *gitStage {
+		delete(tools, "git_stage")
+	} else {
+		tools["git_stage"] = map[string]any{"approval_mode": "approve"}
+	}
+	if approvals(config, *gitStage) == nil {
+		c.Fatalf("approval check accepted the wrong staging approval")
+	}
+	vars, _ := server(config)["env"].(map[string]any)
+	for _, name := range []string{"PR_LOOP_CODEX", "PR_LOOP_CODEX_DENIALS"} {
+		broken := maps.Clone(vars)
+		if *gitStage {
+			delete(broken, name)
+		} else {
+			broken = map[string]any{name: "/unexpected/value"}
+		}
+		server(config)["env"] = broken
+		if staging(config, *gitStage, expectedDenials) == nil {
+			c.Fatalf("staging check accepted the wrong %s configuration", name)
+		}
 	}
 	c.Exit("MCP registration: exact approvals, preserved settings, repeat and dry run passed")
 }
@@ -103,8 +164,8 @@ func spawnDepth(config map[string]any) error {
 }
 
 // approvals says what is wrong with the agent_ops server's approvals: it
-// prompts by default and preapproves exactly the routine plan tools.
-func approvals(config map[string]any) error {
+// prompts by default and preapproves exactly the expected operations.
+func approvals(config map[string]any, gitStage bool) error {
 	s := server(config)
 	if s == nil {
 		return errors.New("config.toml has no mcp_servers.agent_ops")
@@ -113,13 +174,62 @@ func approvals(config map[string]any) error {
 		return fmt.Errorf("agent_ops default_tools_approval_mode is %v, not prompt: %v", mode, s)
 	}
 	tools, _ := s["tools"].(map[string]any)
-	if names := slices.Sorted(maps.Keys(tools)); !slices.Equal(names, expected) {
-		return fmt.Errorf("agent_ops preapproves %v, not %v", names, expected)
+	want := slices.Clone(expected)
+	if gitStage {
+		want = append(want, "git_stage")
+		slices.Sort(want)
+	}
+	if names := slices.Sorted(maps.Keys(tools)); !slices.Equal(names, want) {
+		return fmt.Errorf("agent_ops preapproves %v, not %v", names, want)
 	}
 	for name, value := range tools {
 		if v, ok := value.(map[string]any); !ok || len(v) != 1 || v["approval_mode"] != "approve" {
 			return fmt.Errorf("agent_ops tool %s is %v, not {approval_mode = \"approve\"}", name, value)
 		}
+	}
+	return nil
+}
+
+func staging(config map[string]any, enabled bool, expected map[string]string) error {
+	vars, _ := server(config)["env"].(map[string]any)
+	launcher, present := vars["PR_LOOP_CODEX"]
+	path, _ := launcher.(string)
+	if enabled && (!present || !filepath.IsAbs(path)) {
+		return errors.New("enabled staging lacks an absolute PR_LOOP_CODEX launcher")
+	}
+	if !enabled && present {
+		return errors.New("disabled staging still configures PR_LOOP_CODEX")
+	}
+	policy, present := vars["PR_LOOP_CODEX_DENIALS"]
+	if !enabled {
+		if present {
+			return errors.New("disabled staging still configures PR_LOOP_CODEX_DENIALS")
+		}
+		return nil
+	}
+	path, _ = policy.(string)
+	if !strings.HasPrefix(path, "/nix/store/") {
+		return errors.New("enabled staging lacks immutable PR_LOOP_CODEX_DENIALS")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return denialPolicy(data, expected)
+}
+
+func denialPolicy(data []byte, expected map[string]string) error {
+	var denials map[string]string
+	if err := json.Unmarshal(data, &denials); err != nil || len(denials) == 0 {
+		return errors.New("staging denial policy is missing or malformed")
+	}
+	for _, access := range denials {
+		if access != "deny" {
+			return errors.New("staging denial policy contains a grant")
+		}
+	}
+	if !reflect.DeepEqual(denials, expected) {
+		return errors.New("staging denial policy differs from the effective Codex profile")
 	}
 	return nil
 }

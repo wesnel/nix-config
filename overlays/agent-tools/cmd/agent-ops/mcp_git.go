@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +16,37 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
+	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/review"
 )
 
 // gitStageCodexEnv names the Codex executable, an absolute path, whose
 // sandbox confines git_stage's Git child.
 const gitStageCodexEnv = "PR_LOOP_CODEX"
+
+// gitStageDenialsEnv names an immutable policy file supplied by the server
+// configuration, never by tool arguments or inherited client variables.
+const gitStageDenialsEnv = "PR_LOOP_CODEX_DENIALS"
+
+func gitStageDenials(path string) ([]string, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("git_stage requires an absolute %s policy file", gitStageDenialsEnv)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading staging denial policy: %w", err)
+	}
+	var policy map[string]string
+	if err := json.Unmarshal(data, &policy); err != nil || len(policy) == 0 {
+		return nil, fmt.Errorf("git_stage requires a nonempty deny-only filesystem policy")
+	}
+	for path, access := range policy {
+		if access != "deny" || !(filepath.IsAbs(path) || strings.HasPrefix(path, "~/")) {
+			return nil, fmt.Errorf("git_stage requires absolute or home-relative paths with deny access only")
+		}
+	}
+	return slices.Sorted(maps.Keys(policy)), nil
+}
 
 func init() {
 	mcpTools = append(mcpTools, mcpTool{
@@ -50,9 +77,12 @@ const gitStageProfile = "git-stage"
 // never the shared objects; it may not reach the network. The temporary
 // directories, e's TempDir among them, which :minimal would let it read and
 // write, are denied; a grant inside one, private's included, holds as the
-// more specific rule. codex and self must be real paths: Codex executes
-// itself in its sandbox by the path it was started by.
-func gitStageSandbox(layout gitstage.Layout, private, codex, self string, e env.Env) ([]string, error) {
+// more specific rule. denials preserves the server's immutable effective
+// Codex deny policy, including credential files inside the otherwise
+// readable worktree; a home-relative denial ("~/...") is named under e's
+// HOME, which must then be absolute. codex and self must be real paths:
+// Codex executes itself in its sandbox by the path it was started by.
+func gitStageSandbox(layout gitstage.Layout, private, codex, self string, e env.Env, denials ...string) ([]string, error) {
 	fs := review.NewFilesystemTable("write")
 	reads := []string{"/nix/store", codex, self, layout.Worktree, layout.GitDir}
 	for _, p := range []string{"HEAD", "config", "refs", "packed-refs", "info"} {
@@ -68,6 +98,18 @@ func gitStageSandbox(layout gitstage.Layout, private, codex, self string, e env.
 	for _, p := range []string{"/tmp", "/private/tmp", "/private/var/folders", filepath.Clean(e.TempDir()),
 		filepath.Join(layout.CommonDir, "objects")} {
 		if err := fs.Add(p, "deny"); err != nil {
+			return nil, err
+		}
+	}
+	for _, path := range denials {
+		if rest, ok := strings.CutPrefix(path, "~/"); ok {
+			home := e.Get("HOME")
+			if !filepath.IsAbs(home) {
+				return nil, fmt.Errorf("git_stage's sandbox needs an absolute HOME to deny %s", path)
+			}
+			path = filepath.Join(home, rest)
+		}
+		if err := fs.Add(path, "deny"); err != nil {
 			return nil, err
 		}
 	}
@@ -92,12 +134,19 @@ func gitStage(ctx context.Context, worktree string, paths []string, stdout, stde
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	if err := guard.CheckGitStagePaths(ctx, worktree, paths); err != nil {
+		return fail(err)
+	}
 	e := env.From(ctx)
 	codex := e.Get(gitStageCodexEnv)
 	if !filepath.IsAbs(codex) {
 		return fail(fmt.Errorf("git_stage is off on this machine (wgn.home.codex.gitStage), so %s names no Codex to confine its Git child; stage with git add, which asks the operator", gitStageCodexEnv))
 	}
 	codex, err := filepath.EvalSymlinks(codex)
+	if err != nil {
+		return fail(err)
+	}
+	denials, err := gitStageDenials(e.Get(gitStageDenialsEnv))
 	if err != nil {
 		return fail(err)
 	}
@@ -129,7 +178,7 @@ func gitStage(ctx context.Context, worktree string, paths []string, stdout, stde
 	if err := lock.Snapshot(private); err != nil {
 		return fail(err)
 	}
-	sandbox, err := gitStageSandbox(layout, private, codex, self, e)
+	sandbox, err := gitStageSandbox(layout, private, codex, self, e, denials...)
 	if err != nil {
 		return fail(err)
 	}

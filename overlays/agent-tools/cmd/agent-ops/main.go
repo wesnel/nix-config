@@ -42,10 +42,13 @@ const usage = `agent-ops: harness infrastructure.
                               status, ci, logs, wait, sign-check, end; agent-review,
                               ask, settle, show), routine agent-plan operations,
                               and a GitHub user's name and pronouns
-                              as typed tools of a stdio MCP server, each run in the
-                              worktree its call names, for Codex, whose commands cannot
-                              reach the gh login. Codex prompts for non-plan tools
-                              outside a review-loop session
+                              as typed tools of a stdio MCP server for Codex, whose
+                              commands cannot reach the gh login. Tools operating on
+                              a local checkout take a worktree; github_* tools need
+                              no checkout. Codex preapproves
+                              catalogued reads, routine plan tools and enabled agent
+                              spawning and scoped staging; other
+                              calls prompt outside named review-loop approvals
   mcp-status [--hook]         which of this host's mcp-proxy servers are not connected,
                               each with the command that connects it, probing each route
                               without credentials; nothing when all are; --hook prints it

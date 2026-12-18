@@ -32,6 +32,67 @@ func githubReadClient(t *testing.T, handler http.HandlerFunc) *mcpClient {
 	return f.start(t)
 }
 
+func TestCITools(t *testing.T) {
+	t.Parallel()
+	f := newMCPFixture(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+fakeToken {
+			t.Error("missing test login")
+			http.Error(w, "missing login", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/actions/jobs/23/logs" {
+			io.WriteString(w, "setup\nfailed assertion")
+			return
+		}
+		var request struct{ Query string }
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" || json.NewDecoder(r.Body).Decode(&request) != nil || !strings.HasPrefix(request.Query, "query(") {
+			t.Errorf("unexpected non-read request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "not a read", http.StatusBadRequest)
+			return
+		}
+		var data string
+		switch {
+		case strings.Contains(request.Query, "viewer { login }"):
+			data = `{"viewer":{"login":"me"},"repository":{"id":"R","nameWithOwner":"o/r","defaultBranchRef":{"name":"main"}}}`
+		case strings.Contains(request.Query, "object(oid: $oid)"):
+			data = `{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"FAILURE","databaseId":23,"checkSuite":{"workflowRun":{"event":"pull_request","workflow":{"name":"tests"}}}}]}}}}}`
+		case strings.Contains(request.Query, "headRefOid headRef"):
+			data = `{"repository":{"pullRequest":{"state":"CLOSED","headRefName":"theirs","headRefOid":"b1","headRef":{"target":{"oid":"newer"}},"baseRef":null}}}`
+		case strings.Contains(request.Query, "pullRequest(number:"):
+			data = `{"repository":{"pullRequest":{"number":2,"state":"CLOSED","isCrossRepository":true,"author":{"login":"other"}}}}`
+		default:
+			t.Errorf("unexpected query: %s", request.Query)
+			http.Error(w, "unexpected query", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"data":%s}`, data)
+	}))
+	t.Cleanup(server.Close)
+	for i, entry := range f.env {
+		if strings.HasPrefix(entry, serveMCPEnv+"=") {
+			f.env[i] = serveMCPEnv + "=" + server.URL
+		}
+	}
+	c := f.start(t)
+	result := c.tool(t, "agent_pr_ci", map[string]any{"worktree": f.repo, "prs": []string{"2"}})
+	if result.isError || !strings.Contains(result.out, `"headOid": "b1"`) || !strings.Contains(result.out, `"job": 23`) {
+		t.Fatalf("closed fork CI read: %+v", result)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("CI requests = %d, want 3", got)
+	}
+	result = c.tool(t, "agent_pr_logs", map[string]any{"worktree": f.repo, "pr": "2", "check": "build", "lines": 1})
+	if result.isError || result.out != "failed assertion\n" {
+		t.Fatalf("closed fork logs read: %+v", result)
+	}
+	if got := calls.Load(); got != 7 {
+		t.Fatalf("CI and logs requests = %d, want 7", got)
+	}
+}
+
 func TestGitHubRead(t *testing.T) {
 	t.Parallel()
 	t.Run("missing view data fails", func(t *testing.T) {

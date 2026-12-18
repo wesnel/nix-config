@@ -164,14 +164,16 @@ func baseStates(r *rollup) map[string]string {
 }
 
 // ciStatus reports the checks on a PR's head commit, compared with its base.
-// The head is expected to be want, or by default the head branch's tip on
-// GitHub, which a push moves at once while the PR's head follows later.
+// The head is expected to be want, or for an open PR the head branch's tip
+// on GitHub, which a push moves at once while the PR's head follows later.
+// Closed and merged PRs keep their recorded head even if the branch moves.
 func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, error) {
 	owner, name, _ := strings.Cut(slug, "/")
 	vars := map[string]any{"owner": owner, "name": name, "number": number}
 	var data struct {
 		Repository struct {
 			PullRequest struct {
+				State       string
 				HeadRefName string
 				HeadRefOid  string
 				HeadRef     *struct {
@@ -185,7 +187,7 @@ func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, e
 	}
 	err := graphQL(ctx, fmt.Sprintf(`query($owner: String!, $name: String!, $number: Int!) {
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-			headRefName headRefOid headRef { target { oid } }
+			state headRefName headRefOid headRef { target { oid } }
 			baseRef { target { ... on Commit { statusCheckRollup { contexts(first: 100) { nodes { %s } } } } } }
 		} }
 	}`, contextFields), vars, &data)
@@ -194,7 +196,7 @@ func ciStatus(ctx context.Context, slug string, number int, want string) (*CI, e
 	}
 	pr := data.Repository.PullRequest
 	ci := &CI{PR: number, Branch: pr.HeadRefName, HeadOid: pr.HeadRefOid, ExpectedOid: want, Pending: []string{}, Failed: []Check{}, Cancelled: []Check{}}
-	if want == "" && pr.HeadRef != nil && pr.HeadRef.Target.Oid != pr.HeadRefOid {
+	if want == "" && pr.State == "OPEN" && pr.HeadRef != nil && pr.HeadRef.Target.Oid != pr.HeadRefOid {
 		ci.ExpectedOid = pr.HeadRef.Target.Oid
 	}
 	if ci.ExpectedOid != "" && ci.ExpectedOid != pr.HeadRefOid {
@@ -273,9 +275,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// CIStatuses reports CI on the heads of the PRs ciTargets resolves.
+// CIStatuses reports CI on the heads of the PRs ciReadTargets resolves.
 func CIStatuses(ctx context.Context, args []string) (any, error) {
-	slug, numbers, err := ciTargets(ctx, args)
+	slug, numbers, err := ciReadTargets(ctx, args)
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +419,7 @@ var escapes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]`)
 // Logs returns the end of a failed or cancelled GitHub Actions job's log on
 // a PR's head: the check findCheck picks.
 func Logs(ctx context.Context, pr string, check string, job int64, lines int) (string, error) {
-	slug, numbers, err := ciTargets(ctx, []string{pr})
+	slug, numbers, err := ciReadTargets(ctx, []string{pr})
 	if err != nil {
 		return "", err
 	}
@@ -468,16 +470,41 @@ func findCheck(ci *CI, number int, check string, job int64) (Check, error) {
 		return Check{}, refuse("%d failed or cancelled checks on #%d are named %q; run the logs command of the one you want: %s",
 			len(found), number, check, strings.Join(commands, ", "))
 	case ci.State == "awaitingHead":
-		return Check{}, refuse("#%d's head is not yet %s on GitHub, so its checks are not in; run `agent-pr wait ci %d` first",
+		return Check{}, refuse("#%d's head is not yet %s on GitHub, so its checks are not in; retry `agent-pr ci %d` after the head updates",
 			number, ci.ExpectedOid, number)
 	}
 	return Check{}, refuse("no failed or cancelled check named %q on #%d; `agent-pr ci %d` lists its checks", check, number, number)
 }
 
-// ciTargets resolves the PRs that ci, wait, logs, status, request and end
-// read, each named by number or by branch: each must be an open PR by the
-// authenticated user in this checkout's repository, by default the current
-// branch's.
+// ciReadTargets accepts any explicit PR number; ciStatus checks GitHub
+// access when reading it. Branch and default selection retain targetsIn's
+// viewer-scoped convenience behavior.
+func ciReadTargets(ctx context.Context, args []string) (string, []int, error) {
+	repo, err := repository(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(args) == 0 {
+		numbers, err := targetsIn(ctx, repo, nil)
+		return repo.Slug, numbers, err
+	}
+	var numbers []int
+	for _, arg := range args {
+		if number, ok := prNumber(arg); ok {
+			numbers = append(numbers, number)
+			continue
+		}
+		resolved, err := targetsIn(ctx, repo, []string{arg})
+		if err != nil {
+			return "", nil, err
+		}
+		numbers = append(numbers, resolved...)
+	}
+	return repo.Slug, numbers, nil
+}
+
+// ciTargets resolves wait ci's viewer-owned open PRs, by number or branch.
+// targetsIn also serves status, request, wait reviews and end.
 func ciTargets(ctx context.Context, args []string) (string, []int, error) {
 	repo, err := repository(ctx)
 	if err != nil {
@@ -545,7 +572,7 @@ func checkPR(ctx context.Context, repo *Repo, number int) error {
 		repository(owner: $owner, name: $name) { pullRequest(number: $number) { `+prHeadFields+` } }
 	}`, map[string]any{"owner": owner, "name": name, "number": number}, &data)
 	if err == nil && !data.Repository.PullRequest.byViewer(repo) {
-		err = refuse("#%d is not an open pull request by %s in %s, and agent-pr reads CI only on those; "+
+		err = refuse("#%d is not an open pull request by %s in %s, which this operation requires; "+
 			"name one that is, or leave this one to the operator", number, repo.Viewer, repo.Slug)
 	}
 	return err

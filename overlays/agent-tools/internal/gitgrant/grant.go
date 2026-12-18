@@ -24,10 +24,12 @@ import (
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
-// Record is what a grant binds. Consume compares Tool, Session and
-// Arguments, the call's arguments without its authorization as Go's
-// json.Marshal writes a map (sorted keys), byte for byte. Agent is
-// returned for the caller's ownership check. Call, the hook's tool_use_id,
+// Record is what a grant binds. Consume compares Tool, the caller thread
+// and Arguments, the call's arguments without its authorization as Go's
+// json.Marshal writes a map (sorted keys), byte for byte. The caller thread
+// is Agent for a subagent, otherwise Session. Session remains the parent
+// session from the hook; it and Agent are returned for the ownership check.
+// Call, the hook's tool_use_id,
 // is required but only recorded: the MCP call does not carry it. Issue
 // sets Expires a minute ahead.
 type Record struct {
@@ -152,11 +154,11 @@ func Issue(r Record) (string, error) {
 
 // Consume claims the grant token names by renaming it, so one caller at
 // most gets it, removes it, and returns its Record if it is unexpired and
-// binds tool, session and args. Every failure is the same refusal.
-func Consume(token, tool, session string, args []byte) (Record, error) {
+// binds tool, caller thread and args. Every failure is the same refusal.
+func Consume(token, tool, thread string, args []byte) (Record, error) {
 	invalid := errors.New("invalid or expired hook authorization")
 	decoded, err := hex.DecodeString(token)
-	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != token || session == "" {
+	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != token || thread == "" {
 		return Record{}, invalid
 	}
 	dir, err := authorityDir(false)
@@ -169,7 +171,11 @@ func Consume(token, tool, session string, args []byte) (Record, error) {
 	}
 	defer os.Remove(claimed)
 	record, err := readRecord(claimed)
-	if err != nil || record.Tool != tool || record.Session != session ||
+	caller := record.Session
+	if record.Agent != "" {
+		caller = record.Agent
+	}
+	if err != nil || record.Tool != tool || caller != thread ||
 		record.Call == "" || !record.Expires.After(time.Now()) || !bytes.Equal(record.Arguments, args) {
 		return Record{}, invalid
 	}

@@ -270,8 +270,8 @@ in {
         directory and never read the shared objects, after a probe in that
         sandbox shows it cannot write the repository, and installs the
         result. Off, every call is refused before it touches the repository.
-        The tool prompts either way. Its safety rests on Codex enforcing
-        that profile, which no test checks, and on the guard's hook giving
+        Enabling it also preapproves the tool. Its safety rests on Codex
+        enforcing that profile and on the guard's hook giving
         each call a grant bound to its session and agent. Enable it only
         where a Codex session has staged through it from the main agent and
         from a sub-agent.
@@ -679,24 +679,32 @@ in {
     # its core environment (HOME, PATH, TMPDIR and the like) and the
     # variables env_vars names: a review loop's, which agent-pr holds its
     # writes to, and the spawn depth agent_spawn counts from. Named routine
-    # plan tools are preapproved, and agent_spawn where
+    # plan tools and catalogued reads are preapproved, and agent_spawn where
     # wgn.home.llm.agentSpawn enables it, as Claude Code runs agent-spawn
-    # without asking; review-loop preapproves its own tools for its
-    # session. Other calls prompt. A PermissionRequest hook cannot answer
+    # without asking. Validated gitStage enables its scoped staging tool;
+    # review-loop preapproves its own tools for its session. Other calls prompt.
+    # A PermissionRequest hook cannot answer
     # those prompts.
     # tool_timeout_sec covers an agent-review run of several reviewers.
     # Merged into the config.toml Codex writes, the entry replaced whole.
     (let
       approvals =
         genAttrs config.wgn.home.llm.agentTools.routinePlanTools (_: {approval_mode = "approve";})
-        // optionalAttrs config.wgn.home.llm.agentSpawn.enable {agent_spawn.approval_mode = "approve";};
+        // genAttrs config.wgn.home.llm.agentTools.readOnlyTools (_: {approval_mode = "approve";})
+        // optionalAttrs config.wgn.home.llm.agentSpawn.enable {agent_spawn.approval_mode = "approve";}
+        // optionalAttrs cfg.gitStage {git_stage.approval_mode = "approve";};
       opsServer = {
         command = getExe' config.wgn.home.llm.agentTools "agent-ops";
         args = ["mcp"];
         # The Codex whose sandbox confines git_stage's Git child, by
         # absolute path: a launcher found on PATH could be one a sandboxed
         # command planted. Without it git_stage refuses (cfg.gitStage).
-        env = optionalAttrs cfg.gitStage {PR_LOOP_CODEX = "${codexBin}/codex";};
+        env = optionalAttrs cfg.gitStage {
+          PR_LOOP_CODEX = "${codexBin}/codex";
+          PR_LOOP_CODEX_DENIALS =
+            pkgs.writeText "git-stage-denials.json"
+            (builtins.toJSON (filterAttrs (_: access: access == "deny") cfg.sandbox.permissions.${cfg.sandbox.default_permissions}.filesystem));
+        };
         env_vars = ["PR_LOOP_SESSION" "PR_LOOP_PUSH" "AGENT_SPAWN_DEPTH"];
         default_tools_approval_mode = "prompt";
         tools = approvals;
@@ -722,7 +730,7 @@ in {
             # hasInfix takes no string naming a store path.
             && hasInfix (unsafeDiscardStringContext (escapeShellArg servers))
             (unsafeDiscardStringContext config.home.activation.codexOpsServer.data);
-          message = "wgn.home.codex: only the routine plan tool catalog, and agent_spawn where enabled, is preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
+          message = "wgn.home.codex: only catalogued reads, routine plan tools, and enabled spawn/staging tools are preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
         }
       ];
     })
@@ -811,17 +819,16 @@ in {
     # everything else in it. Each named entry is replaced whole.
     # http_headers_helper reads the token when Codex connects.
     (mkIf mcpProxy.enable (let
+      approvals = name: let
+        service = pkgs.agent-tools.mcpTools.${name} or {};
+      in
+        genAttrs ((service.reads or []) ++ (service.preapprovedWrites or [])) (_: {approval_mode = "approve";});
       servers = mapAttrs (name: path:
         {
           url = mcpProxy.url + path;
           http_headers_helper = mcpProxy.headersHelper;
-        }
-        // optionalAttrs (pkgs.agent-tools.mcpTools.${name}.codexPrompt or false) {
           default_tools_approval_mode = "prompt";
-        }
-        // optionalAttrs ((pkgs.agent-tools.mcpTools.${name}.preapprovedWrites or []) != []) {
-          default_tools_approval_mode = "prompt";
-          tools = genAttrs (with pkgs.agent-tools.mcpTools.${name}; reads ++ preapprovedWrites) (_: {approval_mode = "approve";});
+          tools = approvals name;
         }
         // optionalAttrs (elem name ["parallels" "lima" "debug"]) {
           tool_timeout_sec = 370;
@@ -839,14 +846,13 @@ in {
       assertions = [
         {
           assertion = all (name:
-            !(pkgs.agent-tools.mcpTools.${name}.codexPrompt or false)
-            || (servers.${name}.default_tools_approval_mode
-              == "prompt"
-              && !(servers.${name} ? tools)
-              && hasInfix (unsafeDiscardStringContext payload)
-              (unsafeDiscardStringContext config.home.activation.codexMcpServers.data)))
+            servers.${name}.default_tools_approval_mode
+            == "prompt"
+            && servers.${name}.tools == approvals name
+            && hasInfix (unsafeDiscardStringContext payload)
+            (unsafeDiscardStringContext config.home.activation.codexMcpServers.data))
           (attrNames servers);
-          message = "wgn.home.codex: native MCP approval must prompt for every call, without tool overrides, in the activation payload";
+          message = "wgn.home.codex: native MCP approval must preapprove exactly catalogued reads and explicitly authorized writes, with a prompt default";
         }
       ];
     }))

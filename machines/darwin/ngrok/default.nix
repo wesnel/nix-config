@@ -18,6 +18,7 @@
 
         codex = {
           enable = true;
+          gitStage = true;
           quotaStop = 99;
         };
 

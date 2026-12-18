@@ -31,8 +31,8 @@ import (
 // runs a GitHub read or one agent-pr, agent-review or agent-plan command
 // from typed arguments: no tool takes a shell line, gh arguments or
 // argv. The operations read the gh login themselves, as they do on the
-// command line, and print what they print there. Codex prompts for non-plan
-// tools outside a review-loop session.
+// command line, and print what they print there. Codex preapproves the
+// audited read tools and routine plan tools from their JSON catalogues.
 
 // mcpParam is one argument of a tool.
 type mcpParam struct {
@@ -204,10 +204,10 @@ var mcpTools = []mcpTool{
 	{name: "agent_pr_status", desc: "agent-pr status: CI, each bot's review and the open threads of PRs.",
 		params: []mcpParam{prsParam},
 		argv:   func(a mcpArgs) []string { return append([]string{"status"}, a.strs("prs")...) }, run: prTool},
-	{name: "agent_pr_ci", desc: "agent-pr ci: the checks on each PR's head, compared with its base.",
+	{name: "agent_pr_ci", desc: "agent-pr ci: the checks on each PR's head, compared with its base. Explicit PR numbers may name any accessible PR, including another author's, a fork, or a closed PR.",
 		params: []mcpParam{prsParam},
 		argv:   func(a mcpArgs) []string { return append([]string{"ci"}, a.strs("prs")...) }, run: prTool},
-	{name: "agent_pr_logs", desc: "agent-pr logs: the end of a failed or cancelled GitHub Actions job's log.",
+	{name: "agent_pr_logs", desc: "agent-pr logs: the end of a failed or cancelled GitHub Actions job's log. Explicit PR numbers may name any accessible PR, including another author's, a fork, or a closed PR.",
 		params: []mcpParam{{name: "pr", kind: text, required: true, desc: "the PR by number or branch"},
 			{name: "check", kind: text, required: true, desc: "the check's name"},
 			// A job ID passes 2^31, which a number argument may not.
