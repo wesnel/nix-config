@@ -1,0 +1,473 @@
+diff --git a/oauth.go b/oauth.go
+index 95e4f09..01e864d 100644
+--- a/oauth.go
++++ b/oauth.go
+@@ -8,10 +8,12 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 	"os/exec"
+ 	"runtime"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/mark3labs/mcp-go/client"
+@@ -64,7 +66,8 @@ func buildOAuthConfig(serverName string, conf *OAuthClientConfig) (transport.OAu
+ // FileTokenStore the daemon reads from. Intended to be run by hand, in a
+ // real desktop session with a browser - never by the unattended daemon. On
+ // a machine without a browser the URL it logs can be opened on another
+-// device, provided the callback reaches this process (oauth.callbackListen).
++// device: either the callback reaches this process (oauth.callbackListen),
++// or the address the browser was sent back to is pasted on standard input.
+ func runAuthorize(configPath, serverName string, insecure, expandEnv bool, httpHeaders string, httpTimeout int) error {
+ 	config, err := load(configPath, insecure, expandEnv, httpHeaders, httpTimeout)
+ 	if err != nil {
+@@ -112,8 +115,12 @@ func runAuthorize(configPath, serverName string, insecure, expandEnv bool, httpH
+ 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+ 	defer cancel()
+ 
++	// Standard input is read only once a sign-in is needed, and then by one
++	// reader shared by both sign-ins below.
++	pasted := sync.OnceValue(func() <-chan string { return pastedLines(os.Stdin) })
++
+ 	if err := mcpClient.Start(ctx); err != nil {
+-		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf); authErr != nil {
++		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted); authErr != nil {
+ 			return authErr
+ 		}
+ 		if err := mcpClient.Start(ctx); err != nil {
+@@ -125,7 +132,7 @@ func runAuthorize(configPath, serverName string, insecure, expandEnv bool, httpH
+ 	initRequest.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+ 	initRequest.Params.ClientInfo = mcp.Implementation{Name: "mcp-proxy-authorize", Version: BuildVersion}
+ 	if _, err := mcpClient.Initialize(ctx, initRequest); err != nil {
+-		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf); authErr != nil {
++		if authErr := authorizeInteractively(ctx, err, serverName, oauthConf, openBrowser, pasted); authErr != nil {
+ 			return authErr
+ 		}
+ 		if _, err := mcpClient.Initialize(ctx, initRequest); err != nil {
+@@ -140,7 +147,7 @@ func runAuthorize(configPath, serverName string, insecure, expandEnv bool, httpH
+ // authorizeInteractively runs the browser + local-callback OAuth dance if
+ // err indicates authorization is required; otherwise it returns err (redacted,
+ // since a transport error embeds the downstream URL) as-is.
+-func authorizeInteractively(ctx context.Context, err error, serverName string, conf *OAuthClientConfig) error {
++func authorizeInteractively(ctx context.Context, err error, serverName string, conf *OAuthClientConfig, open func(string), pasted func() <-chan string) error {
+ 	if !client.IsOAuthAuthorizationRequiredError(err) {
+ 		return redactURLCredentials(err)
+ 	}
+@@ -186,9 +193,23 @@ func authorizeInteractively(ctx context.Context, err error, serverName string, c
+ 	}
+ 
+ 	slog.Info("Opening browser for authorization", "server", serverName, "url", authURL)
+-	openBrowser(authURL)
++	open(authURL)
+ 
+ 	slog.Info("Waiting for authorization callback", "server", serverName, "redirect_uri", redirectURI, "listen", srv.Addr)
++	slog.Info("If the browser cannot reach the redirect address, paste the address it was sent back to here and press Enter")
++	// The reader stops before this returns, so it cannot take a line meant
++	// for a later sign-in of the same run.
++	lines := pasted()
++	pasteCtx, stopPaste := context.WithCancel(ctx)
++	pasteDone := make(chan struct{})
++	go func() {
++		defer close(pasteDone)
++		readPastedCallback(pasteCtx, lines, state, callbackChan)
++	}()
++	defer func() {
++		stopPaste()
++		<-pasteDone
++	}()
+ 	select {
+ 	case params := <-callbackChan:
+ 		if errMsg := params["error"]; errMsg != "" {
+@@ -370,14 +391,8 @@ func startOAuthCallbackServer(addr, callbackPath, expectedState string, callback
+ 			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
+ 			return
+ 		}
+-		params := make(map[string]string)
+-		for key, values := range r.URL.Query() {
+-			if len(values) > 0 {
+-				params[key] = values[0]
+-			}
+-		}
+ 		select {
+-		case callbackChan <- params:
++		case callbackChan <- callbackParams(r.URL.Query()):
+ 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+ 			_, _ = w.Write([]byte(`<html><body><h1>Authorization received</h1><p>You can close this window and return to the terminal.</p></body></html>`))
+ 		default:
+diff --git a/oauth_paste.go b/oauth_paste.go
+new file mode 100644
+index 0000000..e26e0a8
+--- /dev/null
++++ b/oauth_paste.go
+@@ -0,0 +1,84 @@
++package main
++
++import (
++	"bufio"
++	"context"
++	"errors"
++	"io"
++	"log/slog"
++	"net/url"
++	"strings"
++)
++
++// callbackParams is what a callback sends authorizeInteractively: the first
++// value of each query parameter of the address the browser was sent back to.
++func callbackParams(query url.Values) map[string]string {
++	params := make(map[string]string)
++	for key, values := range query {
++		if len(values) > 0 {
++			params[key] = values[0]
++		}
++	}
++	return params
++}
++
++// pastedLines reads pasted line by line, of any length, until its end, and
++// sends each line trimmed of surrounding space. It is the one reader of
++// pasted: every sign-in of a run takes its lines from the same channel, so
++// a sign-in that has ended leaves no reader behind to take the next one's.
++func pastedLines(pasted io.Reader) <-chan string {
++	lines := make(chan string)
++	go func() {
++		defer close(lines)
++		reader := bufio.NewReader(pasted)
++		for {
++			line, err := reader.ReadString('\n')
++			if err == nil || line != "" {
++				lines <- strings.TrimSpace(line)
++			}
++			if err != nil {
++				if !errors.Is(err, io.EOF) {
++					slog.Warn("Stopped reading pasted addresses", "err", err)
++				}
++				return
++			}
++		}
++	}()
++	return lines
++}
++
++// readPastedCallback takes lines until one is an address whose query carries
++// expectedState, and sends its parameters as the callback server would, so a
++// sign-in completes where the browser's redirect cannot reach the callback
++// listener. The state is the check, as it is for the listener: host and path
++// are not, since only the state is unguessable.
++//
++// Any other line, an empty one included, is refused with a log line that
++// leaves the line out, since it can hold an authorization code. It returns
++// when ctx is done, at the end of lines, or once a callback is sent or one
++// has already been received.
++func readPastedCallback(ctx context.Context, lines <-chan string, expectedState string, callbackChan chan<- map[string]string) {
++	for {
++		var line string
++		select {
++		case <-ctx.Done():
++			return
++		case next, ok := <-lines:
++			if !ok {
++				return
++			}
++			line = next
++		}
++		address, err := url.Parse(line)
++		if err != nil || address.Query().Get("state") != expectedState {
++			slog.Warn("Ignoring pasted line: not the address the browser was sent back to for this sign-in")
++			continue
++		}
++		select {
++		case callbackChan <- callbackParams(address.Query()):
++		default:
++			slog.Warn("Ignoring pasted address: a callback was already received")
++		}
++		return
++	}
++}
+diff --git a/oauth_paste_test.go b/oauth_paste_test.go
+new file mode 100644
+index 0000000..a03394e
+--- /dev/null
++++ b/oauth_paste_test.go
+@@ -0,0 +1,264 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"reflect"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/mark3labs/mcp-go/client/transport"
++)
++
++func TestReadPastedCallback(t *testing.T) {
++	t.Parallel()
++
++	const redirect = "http://localhost:8090/oauth/callback"
++	tests := []struct {
++		name    string
++		pasted  string
++		earlier map[string]string
++		want    map[string]string
++	}{
++		{
++			name:   "a pasted redirect address is passed on",
++			pasted: redirect + "?code=the-code&state=S\n",
++			want:   map[string]string{"code": "the-code", "state": "S"},
++		},
++		{
++			name:   "lines without this sign-in's state are skipped",
++			pasted: "not a url %zz\n\n" + redirect + "?code=other&state=wrong\n" + redirect + "?code=no-state\n  " + redirect + "?code=the-code&state=S  \n",
++			want:   map[string]string{"code": "the-code", "state": "S"},
++		},
++		{
++			name:   "an address too long for a line scanner is read whole",
++			pasted: redirect + "?pad=" + strings.Repeat("x", 70000) + "&code=the-code&state=S\n",
++			want:   map[string]string{"pad": strings.Repeat("x", 70000), "code": "the-code", "state": "S"},
++		},
++		{
++			name:   "an error the provider returned is passed on",
++			pasted: redirect + "?error=access_denied&error_description=no&state=S\n",
++			want:   map[string]string{"error": "access_denied", "error_description": "no", "state": "S"},
++		},
++		{
++			name:   "the end of the input without a callback passes nothing on",
++			pasted: redirect + "?code=other&state=wrong",
++			want:   nil,
++		},
++		{
++			name:    "a callback already received is kept",
++			pasted:  redirect + "?code=pasted&state=S\n",
++			earlier: map[string]string{"code": "from-the-browser", "state": "S"},
++			want:    map[string]string{"code": "from-the-browser", "state": "S"},
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++			callbacks := make(chan map[string]string, 1)
++			if tt.earlier != nil {
++				callbacks <- tt.earlier
++			}
++			// It returns at the end of the input or once it has passed one on,
++			// so a run that blocks fails on the test's own timeout.
++			readPastedCallback(t.Context(), pastedLines(strings.NewReader(tt.pasted)), "S", callbacks)
++			select {
++			case got := <-callbacks:
++				if !reflect.DeepEqual(got, tt.want) {
++					t.Fatalf("callback = %#v, want %#v", got, tt.want)
++				}
++			default:
++				if tt.want != nil {
++					t.Fatalf("no callback, want %#v", tt.want)
++				}
++			}
++		})
++	}
++}
++
++// fakeSignIn is one sign-in against a fake authorization server: the real
++// ones are remote services.
++type fakeSignIn struct {
++	authErr  error
++	tokens   *transport.MemoryTokenStore
++	exchange *atomic.Pointer[string]
++}
++
++func newFakeSignIn(t *testing.T) fakeSignIn {
++	t.Helper()
++	exchanged := new(atomic.Pointer[string])
++	mux := http.NewServeMux()
++	authServer := httptest.NewServer(mux)
++	t.Cleanup(authServer.Close)
++	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
++		_ = json.NewEncoder(w).Encode(map[string]any{
++			"issuer":                           authServer.URL,
++			"authorization_endpoint":           authServer.URL + "/authorize",
++			"token_endpoint":                   authServer.URL + "/token",
++			"code_challenge_methods_supported": []string{"S256"},
++		})
++	})
++	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
++		if err := r.ParseForm(); err != nil {
++			http.Error(w, err.Error(), http.StatusBadRequest)
++			return
++		}
++		code := r.PostForm.Get("code")
++		exchanged.Store(&code)
++		w.Header().Set("Content-Type", "application/json")
++		_, _ = io.WriteString(w, `{"access_token":"the-token","token_type":"Bearer","expires_in":3600}`)
++	})
++
++	tokens := transport.NewMemoryTokenStore()
++	handler := transport.NewOAuthHandler(transport.OAuthConfig{
++		ClientID:              "the-client",
++		RedirectURI:           defaultOAuthRedirectURI,
++		TokenStore:            tokens,
++		PKCEEnabled:           true,
++		AuthServerMetadataURL: authServer.URL + "/.well-known/oauth-authorization-server",
++	})
++	return fakeSignIn{
++		authErr:  &transport.OAuthAuthorizationRequiredError{Handler: handler},
++		tokens:   tokens,
++		exchange: exchanged,
++	}
++}
++
++// requireSignedIn fails unless the sign-in exchanged code and stored the
++// token the fake server issues.
++func (s fakeSignIn) requireSignedIn(t *testing.T, code string) {
++	t.Helper()
++	if got := s.exchange.Load(); got == nil || *got != code {
++		t.Fatalf("code exchanged = %v, want %s", got, code)
++	}
++	token, err := s.tokens.GetToken(t.Context())
++	if err != nil || token.AccessToken != "the-token" {
++		t.Fatalf("stored token = %+v err = %v, want the-token", token, err)
++	}
++}
++
++// freeListen returns an address for the callback server; port 0 is refused
++// by parseCallbackListen, so it takes a free port and lets it go.
++func freeListen(t *testing.T) string {
++	t.Helper()
++	reserved, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("reserve a port: %v", err)
++	}
++	listen := reserved.Addr().String()
++	_ = reserved.Close()
++	return listen
++}
++
++// sentBack is the address the provider sends the browser back to, with the
++// state the authorization URL carries.
++func sentBack(t *testing.T, authURL, redirect, code string) string {
++	t.Helper()
++	parsed, err := url.Parse(authURL)
++	if err != nil {
++		t.Errorf("parse authorization URL: %v", err)
++		return ""
++	}
++	return redirect + "?" + url.Values{"code": {code}, "state": {parsed.Query().Get("state")}}.Encode()
++}
++
++// A sign-in completes when the address the browser was sent back to is
++// pasted, with no request ever reaching the callback server.
++func TestAuthorizeInteractivelyAcceptsPastedCallback(t *testing.T) {
++	t.Parallel()
++
++	signIn := newFakeSignIn(t)
++	pasteReader, pasteWriter := io.Pipe()
++	t.Cleanup(func() { _ = pasteWriter.Close() })
++	// open stands in for the browser: it pastes the address the provider
++	// would send the browser back to.
++	open := func(authURL string) {
++		back := sentBack(t, authURL, defaultOAuthRedirectURI, "pasted-code")
++		go func() { _, _ = io.WriteString(pasteWriter, back+"\n") }()
++	}
++
++	// A deadline only for a run that hangs; a passing run takes well under it.
++	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
++	defer cancel()
++	conf := &OAuthClientConfig{CallbackListen: freeListen(t)}
++	if err := authorizeInteractively(ctx, signIn.authErr, "remote", conf, open, sharedLines(pastedLines(pasteReader))); err != nil {
++		t.Fatalf("authorize: %v", err)
++	}
++	signIn.requireSignedIn(t, "pasted-code")
++}
++
++// sharedLines hands every sign-in the same line source, as runAuthorize does.
++func sharedLines(lines <-chan string) func() <-chan string {
++	return func() <-chan string { return lines }
++}
++
++// An error that needs no sign-in is returned without standard input being
++// read, so a failed connection leaves input queued for the command alone.
++func TestAuthorizeInteractivelyLeavesInputUnreadWithoutSignIn(t *testing.T) {
++	t.Parallel()
++
++	readerStarted := false
++	startReader := func() <-chan string {
++		readerStarted = true
++		return nil
++	}
++	refused := errors.New("connection refused")
++	got := authorizeInteractively(t.Context(), refused, "remote", &OAuthClientConfig{}, nil, startReader)
++	if !errors.Is(got, refused) {
++		t.Fatalf("authorize = %v, want the connection error", got)
++	}
++	if readerStarted {
++		t.Fatal("a standard-input reader was started though no sign-in was needed")
++	}
++}
++
++// runAuthorize can sign in twice in one run, sharing one standard input: a
++// paste for the second sign-in reaches it, though the first was completed
++// by the browser reaching the callback server.
++func TestAuthorizeInteractivelyPasteAfterEarlierSignIn(t *testing.T) {
++	t.Parallel()
++
++	pasteReader, pasteWriter := io.Pipe()
++	t.Cleanup(func() { _ = pasteWriter.Close() })
++	lines := sharedLines(pastedLines(pasteReader))
++	// A deadline only for a run that hangs; a passing run takes well under it.
++	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
++	defer cancel()
++
++	first := newFakeSignIn(t)
++	listen := freeListen(t)
++	// The browser reaches the callback server for the first sign-in. Its
++	// request's own error is not checked: the server may close once the
++	// callback is taken, before the response is written. requireSignedIn
++	// checks the request arrived.
++	openFirst := func(authURL string) {
++		back := sentBack(t, authURL, "http://"+listen+"/oauth/callback", "browser-code")
++		go func() {
++			if resp, err := http.Get(back); err == nil {
++				_ = resp.Body.Close()
++			}
++		}()
++	}
++	if err := authorizeInteractively(ctx, first.authErr, "remote", &OAuthClientConfig{CallbackListen: listen}, openFirst, lines); err != nil {
++		t.Fatalf("first authorize: %v", err)
++	}
++	first.requireSignedIn(t, "browser-code")
++
++	second := newFakeSignIn(t)
++	openSecond := func(authURL string) {
++		back := sentBack(t, authURL, defaultOAuthRedirectURI, "pasted-code")
++		go func() { _, _ = io.WriteString(pasteWriter, back+"\n") }()
++	}
++	if err := authorizeInteractively(ctx, second.authErr, "remote", &OAuthClientConfig{CallbackListen: freeListen(t)}, openSecond, lines); err != nil {
++		t.Fatalf("second authorize: %v", err)
++	}
++	second.requireSignedIn(t, "pasted-code")
++}
+diff --git a/oauth_test.go b/oauth_test.go
+index 98ae3a0..372702a 100644
+--- a/oauth_test.go
++++ b/oauth_test.go
+@@ -356,7 +356,7 @@ func TestAuthorizeInteractivelyRedactsNonAuthError(t *testing.T) {
+ 	t.Parallel()
+ 
+ 	urlErr := &url.Error{Op: "Post", URL: "https://mcp.example.com/mcp?key=AUTH_SECRET", Err: errors.New("refused")}
+-	got := authorizeInteractively(context.Background(), urlErr, "server", &OAuthClientConfig{})
++	got := authorizeInteractively(context.Background(), urlErr, "server", &OAuthClientConfig{}, nil, func() <-chan string { return nil })
+ 	if got == nil {
+ 		t.Fatal("expected the non-auth error to be returned")
+ 	}

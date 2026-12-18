@@ -1078,14 +1078,15 @@ session runs it as it starts and shows you what it found, and tells the
 session too, so it can ask you rather than add the vendor's server itself. If one does add it, the guard's reason for a
 server named after a reviewed service names the reviewed server.
 
-The browser is sent back to `http://localhost:8090/oauth/callback` on the
-machine running the proxy. On one without a browser, such as the devbox,
-authorize over SSH with that port forwarded, and open the URL it logs on
-the machine running SSH:
-
-``` sh
-ssh -L 8090:localhost:8090 devbox mcp-proxy-authorize linear
-```
+The browser is sent back to `http://localhost:8090/oauth/callback` on its
+own machine, where `mcp-proxy-authorize` listens when it runs there too.
+On a machine without a browser, such as the devbox, run
+`mcp-proxy-authorize linear` there over SSH or Mosh and open the URL it
+logs in a browser anywhere. The page it is sent back to normally fails to
+load, unless something on the browser's machine serves port 8090; either
+way, copy that page's address from the browser's address bar, paste it into
+`mcp-proxy-authorize` and press Enter. A pasted address is accepted only
+with the state of the sign-in it is waiting for.
 
 Run `mcp-proxy-authorize` again if a server's token stops being accepted.
 The proxy logs to `~/.local/state/mcp-proxy.log`.
