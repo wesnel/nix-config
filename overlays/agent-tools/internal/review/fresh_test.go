@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -604,4 +605,48 @@ func TestFilesystemTable(t *testing.T) {
 			t.Errorf("naming /scratch read after deny = %v, want a conflict", err)
 		}
 	})
+}
+
+// TestConfinementRealCodex runs the probe a review runs before Codex
+// starts, with the codex and git on PATH, in a repository of its own, with
+// TMPDIR /tmp, as Linux has it unset. Codex must load the confinement's
+// permissions profile and run git confined to the repository. It needs
+// the real codex, outside any other sandbox, so it runs only with
+// AGENT_TOOLS_REAL_CODEX=1.
+func TestConfinementRealCodex(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("AGENT_TOOLS_REAL_CODEX") != "1" {
+		t.Skip("set AGENT_TOOLS_REAL_CODEX=1, outside any sandbox, to run the codex on PATH with the review's permissions profile")
+	}
+	// gitenv bans git through PATH; this test needs the real one, in the
+	// sandbox as well.
+	ban := filepath.Join(filepath.Dir(must(os.Executable())), "nogit")
+	path := slices.DeleteFunc(filepath.SplitList(os.Getenv("PATH")), func(dir string) bool { return dir == ban })
+	// Every path it reads is the test's own, but the real codex and git
+	// on PATH.
+	home := t.TempDir()
+	repo := t.TempDir()
+	e := env.New(repo, append([]string{"PATH=" + strings.Join(path, string(os.PathListSeparator)),
+		"TMPDIR=/tmp", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"), "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")},
+		identity...)...)
+	ctx := git.At(env.With(t.Context(), e), repo)
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "one"}} {
+		if _, err := git.In(ctx).Run(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, codex, confined, err := codexConfinement(ctx, Codex{Checkout: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = probeConfinement(ctx, codex, repo, head, confined, codexVars(e, t.TempDir()))
+	if err != nil && strings.Contains(err.Error(), "sandbox_apply") {
+		// macOS refuses a sandbox inside another, after Codex has
+		// loaded the profile.
+		t.Skipf("codex loaded the profile but could not apply its sandbox inside this one; run it outside any sandbox: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
