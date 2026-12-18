@@ -93,7 +93,9 @@ no command makes goes in your report for the operator.
   `OWNERS` (`worktree=agent`), and on a plan `agent-plan carry` made or
   carried from, `CARRIED_FROM` or `CARRIED_TO`, the other plan's name.
   For `own --agent`, use the literal `main` for the session's main
-  thread, or the ID returned by the harness when spawning a sub-agent.
+  thread, or the ID returned by the harness when spawning a sub-agent; in
+  Codex, where spawning returns only a task name, the ID the
+  `coordinate-subagents` skill says how to learn.
   This selects the thread allowed to edit the worktree; `--harness`
   identifies the tool running the session, and `--session` associates a
   conversation with the plan. Hand ownership back to `main` only after

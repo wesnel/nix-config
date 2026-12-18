@@ -97,7 +97,18 @@ A review loop over a stack, which the operator starts with
 
   The guard refuses a sub-agent's
   edits outside the worktrees it owns, scratch and the plans directory, all
-  of them until it owns one.
+  of them until it owns one. The guard compares the `agent_id` of the
+  sub-agent's hook events with the owner, and in Codex `spawn_agent` and the
+  agent list may return only task names, which `agent-plan own` records but
+  the guard never matches. Have the sub-agent add a file in its worktree with
+  `apply_patch`, which the guard reads (a shell write it may not), report the
+  ID its refusal names ("Sub-agent ID owns no worktree"), and wait for your
+  word; pass that ID to `--agent`, then tell the sub-agent with
+  `followup_task` that it owns the worktree and goes on. A patch that goes
+  through means the guard hook is not running (Codex skips hooks until they
+  are trusted with `/hooks`): the sub-agent is held to no worktree and cannot
+  stage through `agent-ops`, so stop it and ask the operator to trust the
+  hooks before starting it again.
 
 ## Agent types
 
@@ -108,7 +119,9 @@ what is this work's.
 
 - **`builder`:** a part's branch, from its task to a verified branch ready
   for review; its fix rounds too, continued with `SendMessage`; and a
-  part's Investigate phase (Phases below), which commits nothing.
+  part's Investigate phase (Phases below), which commits nothing. A Codex
+  session without the `builder` role starts the sub-agent with no
+  `agent_type`, the role-less sub-agent the Codex module supports.
 - **`adversarial-reviewer`:** tries to break a finished branch, every
   finding reproduced or marked as not, with what held: your review of each
   part (Review each branch below); also the fallback where
@@ -132,8 +145,9 @@ program the guard does not know still writes, so a reviewer's task never
 asks for either.
 
 In Codex, `builder` is a role in `~/.codex/agents`, built from the same
-definition. Start it with `spawn_agent`, its `agent_type` set to the role,
-since Codex picks a role only when told, and `fork_turns: "none"`, so the
+definition. Start it with `spawn_agent`, its `agent_type` set to the role
+(a session that lacks the role: see `builder` above), since Codex picks a
+role only when told, and `fork_turns: "none"`, so the
 task is all it is given; the rules file then names the working agreements
 to read (`~/.codex/AGENTS.md`). Codex's own `explorer` role takes
 `Explore`'s lookups. A Codex agent runs in its parent's sandbox whatever
