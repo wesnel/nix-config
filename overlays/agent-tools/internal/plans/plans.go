@@ -512,7 +512,7 @@ func (p Plan) checkOwn() error {
 }
 
 // Open finds the plan arg names: one of its files under the plans
-// directory, or its name.
+// directory, its name, or its file's path printed on another host.
 func (c Config) Open(arg string) (Plan, error) {
 	p, _, err := c.OpenFile(arg)
 	return p, err
@@ -520,7 +520,9 @@ func (c Config) Open(arg string) (Plan, error) {
 
 // OpenFile is Open, and the part whose file arg names, judged by the file
 // a link leads to rather than the link's own name: "" where arg names the
-// plan's own file, its log or its name.
+// plan's own file, its log or its name. A path that does not exist here
+// but whose file name is a plan file names that file in the plans
+// directory, as a path printed on another host does.
 func (c Config) OpenFile(arg string) (Plan, string, error) {
 	notPlan := func() error {
 		return refusal.New("%s is not a plan under %s. Pass the plan file `agent-plan new` printed, or find it with `agent-plan find`", arg, c.Dir)
@@ -536,6 +538,11 @@ func (c Config) OpenFile(arg string) (Plan, string, error) {
 		return Plan{}, "", err
 	}
 	real, err := filepath.EvalSymlinks(path)
+	if base := filepath.Base(path); errors.Is(err, fs.ErrNotExist) && planFile.MatchString(base) {
+		// A line printed on another host names its plans directory, which
+		// this host lacks; the plans directory here holds the same files.
+		real, err = filepath.EvalSymlinks(filepath.Join(c.Dir, base))
+	}
 	if err != nil {
 		return Plan{}, "", notPlan()
 	}

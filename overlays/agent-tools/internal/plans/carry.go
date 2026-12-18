@@ -272,7 +272,7 @@ func (p Plan) carryLines() []string {
 		out = append(out, "Carried from: "+from)
 	}
 	if to := props[propCarriedTo]; to != "" {
-		out = append(out, "Carried to: "+to+"; pick it up with `agent-plan pickup "+p.carriedToFile(to)+"`")
+		out = append(out, "Carried to: "+to+"; pick it up with "+pickupLine(to))
 	}
 	return out
 }

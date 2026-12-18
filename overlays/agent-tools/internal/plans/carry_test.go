@@ -142,7 +142,7 @@ func TestCarryBriefs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "Carried to: " + n.Name + "; pick it up with `agent-plan pickup " + n.File() + "`\n"; !strings.Contains(old, want) {
+		if want := "Carried to: " + n.Name + "; pick it up with `agent-plan pickup " + n.Name + "`\n"; !strings.Contains(old, want) {
 			t.Errorf("old plan's %s lacks %q:\n%s", name, want, old)
 		}
 		next, err := brief(n)
