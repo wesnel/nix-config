@@ -89,6 +89,21 @@ func TestPickupForeign(t *testing.T) {
 		}
 	})
 
+	// The refusal's line is pasted on any host, so it names the plan the
+	// work went to by its name, not this host's path to it.
+	t.Run("a plan carried elsewhere names the plan to pick up by its name", func(t *testing.T) {
+		t.Parallel()
+		c, x := awayPlan(t)
+		other := newPlan(t, Config{Dir: c.Dir, Host: "away"}, "other")
+		if err := x.markCarried(other, later); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Pickup(testCtx(t), x.file(""), PickupOptions{Session: "claude:fresh"}, later)
+		if err == nil || !strings.Contains(err.Error(), "`agent-plan pickup "+other.Name+"`") || strings.Contains(err.Error(), c.Dir) {
+			t.Errorf("the refusal does not name %s by its name alone: %v", other.Name, err)
+		}
+	})
+
 	t.Run("a plan with nothing open is still claimed", func(t *testing.T) {
 		t.Parallel()
 		c := testConfig(t)

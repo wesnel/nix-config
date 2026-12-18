@@ -79,7 +79,7 @@ func (c Config) takeForClaim(ctx context.Context, x Plan, o PickupOptions, now t
 		return Plan{}, "", err
 	}
 	if to := props[propCarriedTo]; to != "" {
-		return Plan{}, "", refusal.New("%s's work was carried to %s. Pick that one up: `agent-plan pickup %s`", x.Name, to, x.carriedToFile(to))
+		return Plan{}, "", refusal.New("%s's work was carried to %s. Pick that one up: %s", x.Name, to, pickupLine(to))
 	}
 	events, err := x.Events()
 	if err != nil {
