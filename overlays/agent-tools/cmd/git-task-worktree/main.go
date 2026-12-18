@@ -12,7 +12,6 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/repos"
 	"github.com/wesnel/agent-tools/internal/taskworktree"
 )
 
@@ -20,20 +19,22 @@ const usage = `usage: git task-worktree BRANCH BASE
        git task-worktree -h
 
 Creates BRANCH from BASE, without an upstream, and its worktree at
-WORKTREES/<repo>/BRANCH, <repo> being the name of the repository's main
-checkout directory and WORKTREES the worktrees directory agent-tools'
-config names (~/.claude/worktrees). Run it from any worktree of the
-repository. BASE is a ref, such as origin/main or a parent branch; a commit
-ID is refused.
+MAIN/.claude/worktrees/BRANCH, MAIN being the repository's main checkout,
+where Claude Code's EnterWorktree enters with no approval prompt. Run it
+from any worktree of the repository. BASE is a ref, such as origin/main
+or a parent branch; a commit ID is refused.
 
 Where BRANCH already exists at BASE's commit with no worktree, as a
 sandboxed ` + "`git worktree add -b`" + ` leaves it, it makes the worktree for
 that branch. So for an existing branch, pass it as its own BASE:
 git task-worktree topic topic.
 
-It refuses a worktree path inside the main checkout, one that exists, one
-reached through a symbolic link under WORKTREES, and a BRANCH checked out
-elsewhere or at another commit. Refusing a BRANCH checked out in another
+Where MAIN's git does not ignore .claude/worktrees, it appends
+**/.claude/worktrees/ to the repository's info/exclude. It refuses a
+repository whose listed main checkout has no .git (a submodule, a
+separate git directory), a worktree path that exists, one reached
+through a symbolic link under MAIN, and a BRANCH checked out elsewhere
+or at another commit. Refusing a BRANCH checked out in another
 worktree, it names each live Claude Code session working there, from the
 records in ~/.claude/sessions, and says to hand the work to one that
 made the plan's pull requests' commits or was started with agent-spawn,
@@ -61,12 +62,8 @@ func main() {
 	e := env.Process()
 	ctx := env.With(context.Background(), e)
 	dir, err := os.Getwd()
-	root := ""
 	if err == nil {
-		root, err = taskworktree.Root(repos.Path(e))
-	}
-	if err == nil {
-		result, err = taskworktree.Create(ctx, dir, root, taskworktree.ClaudeSessions(e), args[0], args[1])
+		result, err = taskworktree.Create(ctx, dir, taskworktree.ClaudeSessions(e), args[0], args[1])
 	}
 	os.Exit(report(result, err, os.Stdout, os.Stderr))
 }

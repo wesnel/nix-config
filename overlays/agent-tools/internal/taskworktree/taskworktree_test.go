@@ -34,7 +34,7 @@ const localConfig = "local\x00core.repositoryformatversion\n0\x00local\x00core.f
 // branchNames is git's `check-ref-format --branch` of each name the tests
 // give: the name back where git takes it, and its error otherwise.
 var branchNames = map[string]bool{
-	"topic/one": true, "topic": true, "x/y": true, "topic/$draft": true, "topic/it's": true,
+	"main": true, "topic/one": true, "topic": true, "x/y": true, "topic/$draft": true, "topic/it's": true,
 	"-f": false, "a..b": false, "@{-1}": false, "../out": false, "": false,
 }
 
@@ -46,6 +46,13 @@ var branchNames = map[string]bool{
 type fixture struct {
 	main, root string
 	refs       map[string]string
+	// unignored makes git say the main checkout does not ignore the
+	// worktrees directory; ignoreFails makes check-ignore fail as git does
+	// on an error, exiting 128.
+	unignored, ignoreFails bool
+	// from, where set, is the directory create runs Create in, in place
+	// of the main checkout.
+	from string
 	// linked maps each linked worktree git lists after the main checkout
 	// to the branch it has checked out.
 	linked map[string]string
@@ -53,8 +60,9 @@ type fixture struct {
 	// in a worktree.
 	sessions Sessions
 
-	mu    sync.Mutex
-	added []worktreeAdd
+	mu           sync.Mutex
+	added        []worktreeAdd
+	ignoreChecks int
 }
 
 // worktreeAdd is a `git worktree add`: its arguments and environment.
@@ -63,27 +71,44 @@ type worktreeAdd struct {
 }
 
 // newFixture makes the repository's main checkout at main, under a fresh
-// directory; root is that directory's worktrees, where the task worktrees
-// go.
+// directory; root is its .claude/worktrees, where the task worktrees go,
+// with the links in its path resolved, as git names the main checkout.
 func newFixture(t *testing.T, main string) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	f := &fixture{main: filepath.Join(dir, main), root: filepath.Join(dir, "worktrees"), refs: map[string]string{
+	f := &fixture{main: filepath.Join(dir, main), refs: map[string]string{
 		"refs/heads/main":          secondID,
 		"refs/remotes/origin/main": firstID,
 	}}
-	if err := os.MkdirAll(f.main, 0o755); err != nil {
+	// A checkout has its .git; the fixture's is empty, since git answers
+	// in-process.
+	if err := os.MkdirAll(filepath.Join(f.main, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	top, err := filepath.EvalSymlinks(f.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = filepath.Join(top, ".claude", "worktrees")
 	return f
 }
 
 // answer is git in f's repository, as git 2.56.0 answers there.
 func (f *fixture) answer(t *testing.T) git.Answer {
 	return func(_ string, env []string, _ []byte, args []string) ([]byte, string, int) {
-		if len(args) < 2 || args[0] != "-C" || args[1] != f.main {
+		// Create runs git in the directory it is given, and asks whether
+		// the main checkout ignores the worktree in the main checkout as
+		// git lists it, its links resolved.
+		top := filepath.Dir(filepath.Dir(f.root))
+		if len(args) < 2 || args[0] != "-C" || (args[1] != f.main && args[1] != top && (f.from == "" || args[1] != f.from)) {
 			t.Errorf("git %q runs outside the main checkout %s", args, f.main)
 			return nil, "fatal: unexpected\n", 128
+		}
+		// git takes -C with its links resolved: the main checkout by any
+		// path to it is top.
+		dir, err := filepath.EvalSymlinks(args[1])
+		if err != nil {
+			dir = args[1]
 		}
 		args = args[2:]
 		line := func(s string) ([]byte, string, int) { return []byte(s + "\n"), "", 0 }
@@ -121,15 +146,30 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 			return nil, "", 1
 		case slices.Equal(args, []string{"worktree", "list", "--porcelain", "-z"}):
 			// git prints the main checkout's path with its links resolved.
-			top, err := filepath.EvalSymlinks(f.main)
-			if err != nil {
-				t.Error(err)
-			}
 			out := "worktree " + top + "\x00HEAD " + secondID + "\x00branch refs/heads/main\x00\x00"
 			for path, branch := range f.linked {
 				out += "worktree " + path + "\x00HEAD " + firstID + "\x00branch refs/heads/" + branch + "\x00\x00"
 			}
 			return []byte(out), "", 0
+		case len(args) == 4 && strings.Join(args[:3], " ") == "check-ignore -q --":
+			// git 2.56.0, with `**/.claude/worktrees/` in
+			// .git/info/exclude, exits 0 for a path under that directory
+			// that does not exist yet, and 1 where nothing ignores it. Only
+			// the main checkout's path names that directory: from a linked
+			// worktree the same relative path is another one, which nothing
+			// ignores.
+			f.mu.Lock()
+			f.ignoreChecks++
+			f.mu.Unlock()
+			switch {
+			case f.ignoreFails:
+				return nil, "fatal: unable to read index\n", 128
+			case dir == top && !f.unignored && strings.HasPrefix(args[3], ".claude/worktrees/"):
+				return nil, "", 0
+			}
+			return nil, "", 1
+		case slices.Equal(args, []string{"rev-parse", "--path-format=absolute", "--git-path", "info/exclude"}) && dir == top:
+			return line(filepath.Join(top, ".git", "info", "exclude"))
 		case len(args) > 2 && args[0] == "worktree" && args[1] == "add":
 			f.mu.Lock()
 			f.added = append(f.added, worktreeAdd{args: args[2:], env: env})
@@ -141,9 +181,18 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 	}
 }
 
-// create runs Create from the main checkout.
+// create runs Create from f.from, else from the main checkout.
 func (f *fixture) create(t *testing.T, branch, base string) (Result, error) {
-	return Create(git.Fake(t.Context(), f.answer(t)), f.main, f.root, f.sessions, branch, base)
+	dir := f.main
+	if f.from != "" {
+		dir = f.from
+	}
+	return Create(git.Fake(t.Context(), f.answer(t)), dir, f.sessions, branch, base)
+}
+
+// exclude is the main checkout's .git/info/exclude, where git reads it.
+func (f *fixture) exclude() string {
+	return filepath.Join(filepath.Dir(filepath.Dir(f.root)), ".git", "info", "exclude")
 }
 
 // checkedOut gives f a linked worktree at path, or under a fresh directory
@@ -213,35 +262,6 @@ func wantRefusal(t *testing.T, err error, want ...string) {
 	}
 }
 
-func TestRoot(t *testing.T) {
-	config := func(t *testing.T, content string) string {
-		t.Helper()
-		path := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-
-	t.Run("is the config's worktrees", func(t *testing.T) {
-		path := config(t, `{"worktrees": "/h/.claude/worktrees"}`)
-		if got, err := Root(path); err != nil || got != "/h/.claude/worktrees" {
-			t.Errorf("got %q, %v, want /h/.claude/worktrees", got, err)
-		}
-	})
-
-	t.Run("refuses a config without an absolute worktrees", func(t *testing.T) {
-		for _, content := range []string{`{}`, `{"worktrees": "~/.claude/worktrees"}`, `not json`} {
-			got, err := Root(config(t, content))
-			if err == nil {
-				t.Errorf("config %s: got %q, want an error", content, got)
-			} else if !refusal.SaysInstead(err.Error()) {
-				t.Errorf("config %s: %q does not say what to do instead", content, err)
-			}
-		}
-	})
-}
-
 func TestClaudeSessions(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -279,13 +299,48 @@ func TestCreate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(f.root, "repo", "topic", "one")
+		want := filepath.Join(f.root, "topic", "one")
 		if got.Worktree != want || got.Branch != "topic/one" || got.Base != "refs/remotes/origin/main" || got.Commit != firstID || got.Recovered {
 			t.Errorf("got %+v, want worktree %s on topic/one from refs/remotes/origin/main at %s", got, want, firstID)
 		}
 		// --no-track: the signing pass refuses a branch that tracks the
 		// default branch.
 		f.wantAdded(t, "--no-track", "-b", "topic/one", want, firstID)
+		// The Goal's budget: one check-ignore per worktree, and no write to
+		// info/exclude where git already ignores the directory.
+		if f.ignoreChecks != 1 {
+			t.Errorf("ran check-ignore %d times, want once", f.ignoreChecks)
+		}
+		if _, err := os.Lstat(f.exclude()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("wrote %s where git already ignores the worktrees directory: %v", f.exclude(), err)
+		}
+	})
+
+	t.Run("reads the ignore rules of the main checkout when run from a linked worktree", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, "src/repo")
+		f.from = f.checkedOut(t, "", "other")
+		if _, err := f.create(t, "topic", "origin/main"); err != nil {
+			t.Fatal(err)
+		}
+		f.wantAdded(t, "--no-track", "-b", "topic", filepath.Join(f.root, "topic"), firstID)
+		if _, err := os.Lstat(f.exclude()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("wrote %s where the main checkout already ignores the worktrees directory: %v", f.exclude(), err)
+		}
+	})
+
+	t.Run("refuses a main checkout git lists without its .git", func(t *testing.T) {
+		t.Parallel()
+		// For a submodule, git lists the superproject's .git/modules/NAME
+		// as the main checkout, which has no .git of its own: a worktree
+		// there would land inside the superproject's git data.
+		f := newFixture(t, "src/repo")
+		if err := os.Remove(filepath.Join(f.main, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.create(t, "topic", "origin/main")
+		wantRefusal(t, err, "submodule")
+		f.wantNoWorktree(t)
 	})
 
 	t.Run("says what a coordinator does next", func(t *testing.T) {
@@ -327,7 +382,7 @@ func TestCreate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "`agent-plan set PLAN WORKTREES CURRENT... '" + filepath.Join(f.root, "repo", c.quoted) + "'`"
+			want := "`agent-plan set PLAN WORKTREES CURRENT... '" + filepath.Join(f.root, c.quoted) + "'`"
 			if !strings.Contains(got.NextSteps(), want) {
 				t.Errorf("next steps %q do not name %q", got.NextSteps(), want)
 			}
@@ -356,29 +411,80 @@ func TestCreate(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses a worktree in the main checkout", func(t *testing.T) {
+	t.Run("adds the worktrees directory to info/exclude where the main checkout does not ignore it", func(t *testing.T) {
 		t.Parallel()
-		// The main checkout is where the task worktrees go, so the
-		// worktree would be inside it.
-		f := newFixture(t, "worktrees/repo")
+		// Without the line, the main checkout's status would list every
+		// task worktree. The line goes after what the file holds, which
+		// may or may not end in a newline, and the file may not exist yet.
+		// Where the line ends the file and git still does not ignore the
+		// directory, a rule of a file git reads after info/exclude, such as
+		// .gitignore, overrides it, and it is not added again; where a `!`
+		// rule follows it in info/exclude, adding it again ends the file
+		// with it, which overrides that rule.
+		for _, c := range []struct{ name, before, after string }{
+			{"no file", "", "**/.claude/worktrees/\n"},
+			{"unterminated", "# git ls-files --others\n*.swp", "# git ls-files --others\n*.swp\n**/.claude/worktrees/\n"},
+			{"terminated", "*.swp\n", "*.swp\n**/.claude/worktrees/\n"},
+			{"already last", "*.swp\n**/.claude/worktrees/\n\n", "*.swp\n**/.claude/worktrees/\n\n"},
+			{"a negation follows it", "**/.claude/worktrees/\n!/.claude/worktrees/\n", "**/.claude/worktrees/\n!/.claude/worktrees/\n**/.claude/worktrees/\n"},
+			{"commented out", "# **/.claude/worktrees/\n", "# **/.claude/worktrees/\n**/.claude/worktrees/\n"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t, "src/repo")
+				f.unignored = true
+				if c.before != "" {
+					if err := os.MkdirAll(filepath.Dir(f.exclude()), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(f.exclude(), []byte(c.before), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := f.create(t, "topic", "origin/main"); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(f.exclude())
+				if err != nil || string(got) != c.after {
+					t.Errorf("info/exclude holds %q (%v), want %q", got, err, c.after)
+				}
+				f.wantAdded(t, "--no-track", "-b", "topic", filepath.Join(f.root, "topic"), firstID)
+			})
+		}
+	})
+
+	t.Run("fails where git cannot say whether it ignores the worktrees directory", func(t *testing.T) {
+		t.Parallel()
+		// An error is no answer: it neither refuses nor reads as ignored.
+		f := newFixture(t, "src/repo")
+		f.ignoreFails = true
 		_, err := f.create(t, "topic", "origin/main")
-		wantRefusal(t, err, "main checkout", f.main)
+		var r refusal.Refusal
+		if err == nil || errors.As(err, &r) {
+			t.Fatalf("got %v, want git's error", err)
+		}
+		if _, err := os.Lstat(f.exclude()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("wrote %s on git's error: %v", f.exclude(), err)
+		}
 		f.wantNoWorktree(t)
 	})
 
-	t.Run("refuses a worktree in the main checkout reached through a link", func(t *testing.T) {
+	t.Run("refuses a worktrees directory reached through a link", func(t *testing.T) {
 		t.Parallel()
-		// root/repo is a link to the main checkout, so the worktree's path
-		// names the main checkout only once the link is resolved.
+		// A sandboxed agent working in the main checkout can write its
+		// .claude, so a link there could send the worktree anywhere.
 		f := newFixture(t, "src/repo")
-		if err := os.MkdirAll(f.root, 0o755); err != nil {
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(f.main, ".claude")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(f.main, filepath.Join(f.root, "repo")); err != nil {
+		top, err := filepath.EvalSymlinks(f.main)
+		if err != nil {
 			t.Fatal(err)
 		}
-		_, err := f.create(t, "topic", "origin/main")
-		wantRefusal(t, err, "main checkout")
+		_, err = f.create(t, "topic", "origin/main")
+		// git names the main checkout with its links resolved.
+		wantRefusal(t, err, "link", filepath.Join(top, ".claude"))
 		f.wantNoWorktree(t)
 	})
 
@@ -388,10 +494,10 @@ func TestCreate(t *testing.T) {
 		// worktree, made outside the sandbox, anywhere.
 		f := newFixture(t, "src/repo")
 		outside := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(f.root, "repo"), 0o755); err != nil {
+		if err := os.MkdirAll(f.root, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, filepath.Join(f.root, "repo", "x")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(f.root, "x")); err != nil {
 			t.Fatal(err)
 		}
 		_, err := f.create(t, "x/y", "origin/main")
@@ -408,7 +514,7 @@ func TestCreate(t *testing.T) {
 		if _, err := f.create(t, "topic", "main"); err != nil {
 			t.Fatal(err)
 		}
-		add := f.wantAdded(t, "--no-track", "-b", "topic", filepath.Join(f.root, "repo", "topic"), secondID)
+		add := f.wantAdded(t, "--no-track", "-b", "topic", filepath.Join(f.root, "topic"), secondID)
 		if !slices.Contains(add.env, "GIT_LFS_SKIP_SMUDGE=1") {
 			t.Errorf("worktree add ran without GIT_LFS_SKIP_SMUDGE=1: %q", add.env)
 		}
@@ -424,7 +530,7 @@ func TestCreate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(f.root, "repo", "topic")
+		want := filepath.Join(f.root, "topic")
 		if got.Worktree != want || !got.Recovered || got.Commit != firstID {
 			t.Errorf("got %+v, want worktree %s recovered at %s", got, want, firstID)
 		}
@@ -494,10 +600,27 @@ func TestCreate(t *testing.T) {
 		// The branch's worktree is where this command would put it, as
 		// when the command made it, so that path exists too.
 		f := newFixture(t, "src/repo")
-		linked := f.checkedOut(t, filepath.Join(f.root, "repo", "topic"), "topic", 106)
+		linked := f.checkedOut(t, filepath.Join(f.root, "topic"), "topic", 106)
 		f.session(t, 106, `{"pid":106,"sessionId":"eeee","cwd":"`+linked+`","name":"builder-two"}`)
 		_, err := f.create(t, "topic", "origin/main")
 		wantRefusal(t, err, "already checked out in "+linked, "`builder-two`", "SendMessage")
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("names the session in the main checkout, not those in its task worktrees", func(t *testing.T) {
+		t.Parallel()
+		// The task worktrees sit inside the main checkout, but a session
+		// working in one does not work in the main checkout.
+		f := newFixture(t, "src/repo")
+		f.checkedOut(t, "", "other", 107, 108)
+		top := filepath.Dir(filepath.Dir(f.root))
+		f.session(t, 107, `{"pid":107,"sessionId":"ffff","cwd":"`+top+`","name":"in-main"}`)
+		f.session(t, 108, `{"pid":108,"sessionId":"gggg","cwd":"`+filepath.Join(f.root, "other")+`","name":"in-task"}`)
+		_, err := f.create(t, "main", "origin/main")
+		wantRefusal(t, err, "already checked out in "+top, "`in-main`")
+		if strings.Contains(err.Error(), "in-task") {
+			t.Errorf("refusal %q names a session working in a task worktree, not the main checkout", err)
+		}
 		f.wantNoWorktree(t)
 	})
 

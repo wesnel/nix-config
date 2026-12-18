@@ -78,7 +78,9 @@ taking PR targets.
    what is explicitly not this PR's job, with the lines the `plan-work`
    skill's Goal defines.
 3. Work on each PR's branch in a worktree at
-   `~/.claude/worktrees/<repo>/<branch>`, made with `git worktree add`, with `git config --worktree
+   `<main checkout>/.claude/worktrees/<branch>`, made with `git task-worktree <branch> origin/<branch>`, or
+   `git task-worktree <branch> <branch>` where a local branch of that name
+   is at another commit, with `git config --worktree
    commit.gpgsign false` in it. In each new worktree run `agent-ops setup`,
    which runs the setup command the operator configured for the repository,
    such as generating files it does not commit. If a setup fails, stop and

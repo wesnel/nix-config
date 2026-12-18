@@ -378,13 +378,13 @@ func (r *run) checkOne(arg string) (string, error) {
 	if r.protects(path) {
 		return "", refusef("%s is a path the sandbox protects", arg)
 	}
-	// The worktree holding the path: the working directory's, else one of
-	// this session's plans names.
+	// The worktree holding the path: the innermost of the working
+	// directory's and those this session's plans name, since task
+	// worktrees sit inside the main checkout.
 	tree := ""
 	for _, candidate := range append([]string{r.repo}, r.planTrees...) {
-		if candidate != "" && r.within(path, candidate) {
+		if candidate != "" && r.within(path, candidate) && len(candidate) > len(tree) {
 			tree = candidate
-			break
 		}
 	}
 	switch {

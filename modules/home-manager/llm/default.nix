@@ -28,8 +28,6 @@ with lib; let
     guard = {
       inherit (cfg.guard) credentialPaths excludedCommands;
     };
-    # Where `git task-worktree` puts task worktrees, as an absolute path.
-    worktrees = "${config.home.homeDirectory}/${removePrefix "~/" cfg.sandbox.worktrees}";
     delegate =
       {
         inherit (cfg.delegate) agents settings quotaStop;
@@ -635,11 +633,9 @@ in {
         default = "~/.claude/worktrees";
 
         description = ''
-          Where task worktrees live, as `<this>/<repo>/<branch>`: the one
-          directory outside the working directory that every harness's
-          sandbox lets its commands write, so a plan begun in one harness
-          continues in another. Its `.env` files stay denied to reads.
-          `git task-worktree` creates them here, from agent-tools' config.
+          A directory every harness's sandbox lets its commands write, for
+          task worktrees made there as `<this>/<repo>/<branch>`; its `.env`
+          files are denied to reads.
         '';
       };
 

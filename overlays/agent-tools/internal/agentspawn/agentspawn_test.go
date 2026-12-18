@@ -407,7 +407,7 @@ func TestLoad(t *testing.T) {
 		}
 	})
 	for name, body := range map[string]string{
-		"no agentSpawn":   `{"worktrees": "/w"}`,
+		"no agentSpawn":   `{"guard": {}}`,
 		"a null one":      `{"agentSpawn": null}`,
 		"a relative path": `{"agentSpawn": {"socket": "server", "emacsclient": "/b/emacsclient", "claude": "/b/claude", "codex": "/b/codex"}}`,
 		"a missing path":  `{"agentSpawn": {"socket": "/s/server", "claude": "/b/claude", "codex": "/b/codex"}}`,

@@ -29,8 +29,8 @@ import (
 // directory the command runs in.
 
 const (
-	sweeping     = "This stages everything in the repository's main checkout, which holds the operator's untracked work in progress. Stage the paths you changed by name (`git add PATH...`), or work in a worktree of your own (`git worktree add`)."
-	mainCheckout = "This discards work in the repository's main checkout, which holds the operator's work in progress. Do it in a worktree of your own (`git worktree add`), or ask the operator."
+	sweeping     = "This stages everything in the repository's main checkout, which holds the operator's untracked work in progress. Stage the paths you changed by name (`git add PATH...`), or work in a task worktree of your own (`git task-worktree BRANCH origin/HEAD`)."
+	mainCheckout = "This discards work in the repository's main checkout, which holds the operator's work in progress. Do it in a task worktree of your own (`git task-worktree BRANCH origin/HEAD`), or ask the operator."
 	historyLoss  = "This deletes history git cannot get back, which is the operator's call. Leave it, and put the command in your report for the operator."
 	sharedStash  = "Every worktree of a repository shares one stash, so this can discard another worktree's stashed work. Leave the stash as it is, and put the command in your report for the operator."
 	sharedConfig = "This setting is shared by every worktree and changes how git runs for the operator too. Put the `git config` command in your report for the operator; a worktree's own setting takes `git config --worktree`."
@@ -3389,10 +3389,10 @@ func checkGitSession(ctx context.Context, sub string, rest []string, g gitState)
 		return untagged
 	case sub == "worktree" && first == "add" && (hasFlag(rest, "--force") || shortFlag(rest, "f")):
 		return "--force adds a worktree on a branch another worktree has, or over a path git keeps for one, which can take another session's place. " +
-			"Add a worktree of your own without it (`git worktree add -b NEW ../PATH BRANCH`), or ask the operator."
+			"Make a task worktree of your own without it (`git task-worktree NEW BRANCH`), or ask the operator."
 	case (sub == "switch" || sub == "checkout") && hasFlag(rest, "--ignore-other-worktrees"):
 		return "A branch checked out in another worktree belongs to whoever works there, and checking it out here too moves it under them. " +
-			"Work on a branch of your own in a worktree of your own (`git worktree add -b NEW ../PATH BRANCH`), or ask the operator."
+			"Work on a branch of your own in a task worktree of your own (`git task-worktree NEW BRANCH`), or ask the operator."
 	case discardsCheckout(sub, rest):
 		if g.main(ctx) {
 			return mainCheckout
@@ -3404,7 +3404,7 @@ func checkGitSession(ctx context.Context, sub string, rest []string, g gitState)
 	case (sub == "switch" || sub == "checkout") && changesBranch(ctx, sub, rest, g):
 		if g.main(ctx) {
 			return "Changing branch in the repository's main checkout moves the operator's working tree under them. " +
-				"Work in a worktree of your own (`git worktree add ../PATH BRANCH`), or ask the operator."
+				"Work in a task worktree of your own (`git task-worktree BRANCH BRANCH`, an existing branch being its own base), or ask the operator."
 		}
 	default:
 		return checkGitHistory(ctx, sub, rest, g)

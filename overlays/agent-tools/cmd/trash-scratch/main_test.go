@@ -200,8 +200,13 @@ func newWorld(t *testing.T) *world {
 		w.linked(t, tree, "repo", "tracked-dir/keep")
 	}
 	w.linked(t, "fresh", "fresh-repo")
+	// A task worktree inside the main checkout, where git task-worktree
+	// makes them, which this session's plan names.
+	nested := "repo/.claude/worktrees/nested"
+	w.linked(t, nested, "repo", "tracked-dir/keep")
 	for path, text := range map[string]string{
-		"task/review": "review", "task/overridden": "overridden", "fresh/file": "fresh",
+		nested + "/review": "nested",
+		"task/review":      "review", "task/overridden": "overridden", "fresh/file": "fresh",
 		"other-task/review": "other", "host-task/review": "host", "agent-task/review": "agent",
 		"main-task/owned": "main-task",
 	} {
@@ -211,7 +216,7 @@ func newWorld(t *testing.T) *world {
 	// This session's plan names the main checkout too, as plans of
 	// unplanned work do, and a worktree that is gone.
 	w.plan(t, "20261106000000-this.testhost.org",
-		strings.Join([]string{p("missing"), repo, p("task"), p("fresh"), p("agent-task"), p("main-task")}, " "),
+		strings.Join([]string{p("missing"), repo, p("task"), p("fresh"), p("agent-task"), p("main-task"), p(nested)}, " "),
 		"codex:other claude:this-session",
 		p("agent-task")+"=agent-1 "+p("main-task")+"=main")
 	w.plan(t, "20261106000001-other.testhost.org", p("other-task"), "claude:other-session", "")
@@ -613,6 +618,9 @@ func TestTrashScratch(t *testing.T) {
 		{"several", ctx, []string{"loose-dir/file", filepath.Join(w.session, "temporary")}, []string{filepath.Join(repo, "loose-dir", "file"), filepath.Join(w.session, "temporary")}},
 		{"directory", ctx, []string{"loose-dir/"}, []string{filepath.Join(repo, "loose-dir")}},
 		{"plan's worktree", ctx, []string{p("task/review")}, []string{p("task/review")}},
+		// From the main checkout, a path in a task worktree inside it is
+		// that worktree's.
+		{"plan's worktree in the main checkout", ctx, []string{p("repo/.claude/worktrees/nested/review")}, []string{p("repo/.claude/worktrees/nested/review")}},
 		// The config baked in is read, never one AGENT_TOOLS_CONFIG names.
 		{"config override ignored", with(ctx, "AGENT_TOOLS_CONFIG="+p("broken.json")), []string{p("task/overridden")}, []string{p("task/overridden")}},
 		{"plan's untracked worktree", ctx, []string{p("fresh/file")}, []string{p("fresh/file")}},

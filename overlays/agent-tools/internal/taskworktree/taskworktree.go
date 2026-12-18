@@ -1,6 +1,6 @@
 // Package taskworktree creates a task worktree, a linked worktree of the
-// repository at ROOT/<repo>/<branch>, <repo> being the main checkout's
-// directory name, for an agent whose sandbox cannot write the repository's
+// repository at <main>/.claude/worktrees/<branch>, <main> being its main
+// checkout, for an agent whose sandbox cannot write the repository's
 // .git/worktrees. The branch and base come from the agent, so each is
 // checked as git reads it before git acts on it, and git runs as
 // internal/git runs it: no hooks, no fsmonitor, and no repository config
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,15 +95,18 @@ type session struct {
 }
 
 // in is each live session whose working directory is worktree or inside
-// it, by process ID. Claude Code's record format is its own and
-// undocumented, so a record that does not parse is skipped, as is a
-// missing Dir.
-func (s Sessions) in(worktree string) []session {
+// it, but not inside except, where except is not empty, by process ID.
+// Claude Code's record format is its own and undocumented, so a record
+// that does not parse is skipped, as is a missing Dir.
+func (s Sessions) in(worktree, except string) []session {
 	if s.Dir == "" || s.Alive == nil {
 		return nil
 	}
 	files, _ := filepath.Glob(filepath.Join(s.Dir, "*.json"))
 	worktree = resolved(worktree)
+	if except != "" {
+		except = resolved(except)
+	}
 	var found []session
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -118,7 +122,8 @@ func (s Sessions) in(worktree string) []session {
 		if json.Unmarshal(data, &r) != nil || r.PID <= 0 || !filepath.IsAbs(r.Cwd) {
 			continue
 		}
-		if within(resolved(r.Cwd), worktree) && s.Alive(r.PID) {
+		cwd := resolved(r.Cwd)
+		if within(cwd, worktree) && (except == "" || !within(cwd, except)) && s.Alive(r.PID) {
 			found = append(found, session{pid: r.PID, id: r.SessionID, name: r.Name})
 		}
 	}
@@ -184,30 +189,16 @@ type worktree struct {
 	bare         bool
 }
 
-// Root is where task worktrees go: "worktrees" in agent-tools' config at
-// config (repos.Path), which the home-manager module writes from
-// wgn.home.llm.sandbox.worktrees.
-func Root(config string) (string, error) {
-	var file struct {
-		Worktrees string `json:"worktrees"`
-	}
-	data, err := os.ReadFile(config)
-	if err == nil {
-		err = json.Unmarshal(data, &file)
-	}
-	if err != nil || !filepath.IsAbs(file.Worktrees) {
-		return "", fmt.Errorf("agent-tools' config %s names no absolute worktrees directory (%v); hand the "+
-			"operator this message, since a home-manager switch writes it", config, err)
-	}
-	return filepath.Clean(file.Worktrees), nil
-}
+// Dir is where task worktrees go, relative to the main checkout: the
+// directory Claude Code's EnterWorktree enters with no approval prompt.
+const Dir = ".claude/worktrees"
 
-// Create makes branch from base and its worktree under root, in the
-// repository containing dir, or recovers branch where it already points
-// at base with no worktree, with git run where ctx says (git.In). root is
-// absolute. Refusing a branch checked out in another worktree, it names
+// Create makes branch from base and its worktree at Dir/<branch> in the
+// main checkout of the repository containing dir, or recovers branch where
+// it already points at base with no worktree, with git run where ctx says
+// (git.In). Refusing a branch checked out in another worktree, it names
 // the sessions working there.
-func Create(ctx context.Context, dir, root string, sessions Sessions, branchName, baseName string) (Result, error) {
+func Create(ctx context.Context, dir string, sessions Sessions, branchName, baseName string) (Result, error) {
 	r := repo{g: git.In(ctx), dir: dir}
 	if err := r.g.CheckConfig(dir); err != nil {
 		return Result{}, err
@@ -224,32 +215,28 @@ func Create(ctx context.Context, dir, root string, sessions Sessions, branchName
 	if err != nil {
 		return Result{}, err
 	}
-	main := trees[0]
-	if main.bare {
-		return Result{}, refusal.New("the repository at %s is bare, so it has no main checkout to name its "+
-			"task worktrees by; run `git task-worktree` from a repository with a working tree", main.path)
+	main, err := mainCheckout(trees)
+	if err != nil {
+		return Result{}, err
 	}
 	// A branch checked out elsewhere is refused before its path is looked
 	// at: its worktree is most often the path this command would make.
 	at, err := r.run("rev-parse", "--verify", "--quiet", "refs/heads/"+string(b))
 	exists := err == nil
 	if exists {
-		for _, w := range trees {
-			if w.branch == "refs/heads/"+string(b) {
-				return Result{}, checkedOut(b, w.path, sessions.in(w.path))
-			}
+		if err := refuseCheckedOut(trees, main, b, sessions); err != nil {
+			return Result{}, err
 		}
 	}
-	target := filepath.Join(root, filepath.Base(main.path), filepath.FromSlash(string(b)))
-	if within(resolved(target), resolved(main.path)) {
-		return Result{}, refusal.New("the worktree %s would be in the repository's main checkout, %s, which "+
-			"stays as the operator left it; hand the operator this message, since the main checkout is "+
-			"where task worktrees go", target, main.path)
-	}
-	if link := linkUnder(root, target); link != "" {
+	rel := Dir + "/" + string(b)
+	target := filepath.Join(main.path, filepath.FromSlash(rel))
+	if link := linkUnder(main.path, target); link != "" {
 		return Result{}, refusal.New("%s is a symbolic link, so the worktree %s, which this command makes "+
 			"outside the sandbox, could land outside %s; hand the operator this message, to remove the link",
-			link, target, root)
+			link, target, main.path)
+	}
+	if err := (repo{g: r.g, dir: main.path}).ignore(rel); err != nil {
+		return Result{}, err
 	}
 	if _, err := os.Lstat(target); err == nil {
 		return Result{}, refusal.New("%s already exists. If it is the worktree of %s, enter it with "+
@@ -272,6 +259,86 @@ func Create(ctx context.Context, dir, root string, sessions Sessions, branchName
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// mainCheckout is the first of trees, the main checkout git lists, where it
+// is a checkout task worktrees can go in.
+func mainCheckout(trees []worktree) (worktree, error) {
+	main := trees[0]
+	if main.bare {
+		return worktree{}, refusal.New("the repository at %s is bare, so it has no main checkout to name its "+
+			"task worktrees by; run `git task-worktree` from a repository with a working tree", main.path)
+	}
+	// For a submodule, or a repository with a separate git directory, git
+	// lists the git directory as the main checkout, which has no .git of
+	// its own; a worktree there would land among git's own files.
+	if _, err := os.Lstat(filepath.Join(main.path, ".git")); errors.Is(err, fs.ErrNotExist) {
+		return worktree{}, refusal.New("git lists %s as the main checkout, which has no .git, as with a submodule "+
+			"or a separate git directory, so task worktrees would land among git's own files. Make the worktree "+
+			"with `git worktree add` from the checkout itself, and hand the operator this message", main.path)
+	} else if err != nil {
+		return worktree{}, err
+	}
+	return main, nil
+}
+
+// refuseCheckedOut refuses b where one of trees has it checked out, naming
+// the sessions working there.
+func refuseCheckedOut(trees []worktree, main worktree, b branch, sessions Sessions) error {
+	for _, w := range trees {
+		if w.branch != "refs/heads/"+string(b) {
+			continue
+		}
+		// The main checkout holds the task worktrees, whose sessions do
+		// not work in it.
+		except := ""
+		if w.path == main.path {
+			except = filepath.Join(main.path, filepath.FromSlash(Dir))
+		}
+		return checkedOut(b, w.path, sessions.in(w.path, except))
+	}
+	return nil
+}
+
+// ignore makes git ignore rel, a path in r's worktree, where it does not
+// already: a worktree the main checkout does not ignore shows in its
+// status as untracked. It appends `**/.claude/worktrees/` to the
+// repository's info/exclude, the line Claude Code writes there in some
+// repositories but not all, unless the file ends with it already.
+func (r repo) ignore(rel string) error {
+	_, err := r.run("check-ignore", "-q", "--", rel)
+	if code, ok := git.ExitCode(err); !ok || code != 1 {
+		return err
+	}
+	exclude, err := r.run("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+	if err != nil {
+		return err
+	}
+	have, err := os.ReadFile(exclude)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	line := "**/" + Dir + "/\n"
+	// With the line last in the file and the directory still not ignored,
+	// a file git reads after info/exclude, such as .gitignore, overrides
+	// it, and adding it again would change nothing. Where a `!` rule
+	// follows it here, adding it again overrides that rule.
+	lines := strings.Split(strings.TrimRight(string(have), "\n"), "\n")
+	if lines[len(lines)-1] == strings.TrimSuffix(line, "\n") {
+		return nil
+	}
+	if len(have) > 0 && have[len(have)-1] != '\n' {
+		line = "\n" + line
+	}
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o750); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(exclude, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	return errors.Join(err, f.Close())
 }
 
 // parseBranch is name as a branch, where git takes it as one unchanged.

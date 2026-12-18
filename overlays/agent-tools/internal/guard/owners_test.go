@@ -106,7 +106,7 @@ func TestSessionEdits(t *testing.T) {
 		// it, so it still refuses; the refusal names the form it accepts.
 		{name: "commit after cd into own worktree and a substitution points at git -C", session: "s1", target: "MAIN", association: "LINKED", command: `cd LINKED && before=$(git rev-parse HEAD) && git -c commit.gpgsign=false commit --allow-empty -m x`, deny: true, reason: "`git -C 'LINKED' ...`", without: "Create a task worktree"},
 		{name: "commit after cd into the main checkout and a substitution keeps the worktree advice", session: "s1", command: `cd MAIN && before=$(git rev-parse HEAD) && git commit --allow-empty -m x`, deny: true, reason: "This edits the repository's main checkout. Create a task worktree", without: "git -C"},
-		{name: "commit in the main checkout keeps the worktree advice", session: "s1", target: "MAIN", association: "LINKED", command: "git commit --allow-empty -m x", deny: true, reason: "This edits the repository's main checkout. Create a task worktree", without: "git -C"},
+		{name: "commit in the main checkout keeps the worktree advice", session: "s1", target: "MAIN", association: "LINKED", command: "git commit --allow-empty -m x", deny: true, reason: "This edits the repository's main checkout. Create a task worktree with `git task-worktree BRANCH origin/HEAD`", without: "git -C"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.mcp {
