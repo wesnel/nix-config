@@ -1089,6 +1089,41 @@ in {
       })
       cfg.sandbox.writableRoots;
 
+    # Linux's sandbox cannot bind a write grant whose path does not exist,
+    # so the grant does nothing and go, for one, cannot write its caches.
+    # Each directory the sandboxes let commands write is made here, outside
+    # them, and left as it is where it exists; one that still is not a
+    # directory, a file being in its place, fails the switch, named. Only
+    # paths under the home directory are made, written with $HOME, which
+    # the sandbox-write-paths check replaces with a home of its own; a
+    # writable root elsewhere is left to whatever owns it.
+    home.activation.sandboxWritePaths = let
+      home = config.home.homeDirectory;
+      # A path relative to the home directory, or null outside it.
+      relative = p:
+        if hasPrefix "~/" p
+        then removePrefix "~/" p
+        else if hasPrefix "${home}/" p
+        then removePrefix "${home}/" p
+        else null;
+      paths = filter (p: p != null) (map relative (cfg.sandbox.toolCaches ++ [cfg.sandbox.worktrees] ++ cfg.sandbox.writableRoots));
+      shellPath = p: ''"$HOME"/${escapeShellArg p}'';
+    in
+      hm.dag.entryAfter ["writeBoundary"] ''
+        sandboxMissing=()
+        for sandboxPath in ${concatMapStringsSep " " shellPath paths}; do
+          [[ -d $sandboxPath ]] || run mkdir -p -- "$sandboxPath" || true
+          [[ -v DRY_RUN || -d $sandboxPath ]] || sandboxMissing+=("$sandboxPath")
+        done
+        if (( ''${#sandboxMissing[@]} )); then
+          for sandboxPath in "''${sandboxMissing[@]}"; do
+            errorEcho "A path the sandbox lets commands write does not exist: $sandboxPath"
+          done
+          exit 1
+        fi
+        unset sandboxMissing sandboxPath
+      '';
+
     # A sandboxed session may write the plans directory and nothing around
     # it, and Linux's sandbox skips a grant whose path does not exist, so
     # the repository is cloned and the directory made here, outside any

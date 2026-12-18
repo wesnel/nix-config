@@ -1249,45 +1249,123 @@
       # bash, and one that reads only ~/.bashrc as sshd's command does, each
       # given the devbox's generated dotfiles as its home, has it on PATH.
       # The files' text has its string context dropped, so the check builds
-      # nothing for Linux.
+      # nothing for Linux. Evaluation also fails unless devbox's packages
+      # hold mise and gcc, which repositories' `mise exec` checks and
+      # `go test -race` need; whether those run there is checked on the
+      # devbox itself.
       checks.devbox-local-bin = let
         devbox = self.homeConfigurations.devbox.config;
         text = s: builtins.unsafeDiscardStringContext s;
         vars = text "${devbox.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh";
         dotfile = name: builtins.replaceStrings [vars] ["@vars@"] (text devbox.home.file.${name}.source.text);
+        packageNames = map pkgs.lib.getName devbox.home.packages;
+        missing = builtins.filter (n: !builtins.elem n packageNames) ["mise" "gcc-wrapper"];
       in
-        pkgs.runCommand "devbox-local-bin" {
-          vars = text devbox.home.sessionVariablesPackage.text;
-          bashProfile = dotfile ".bash_profile";
-          profile = dotfile ".profile";
-          bashrc = dotfile ".bashrc";
-          local = text "${devbox.home.homeDirectory}/.local/bin";
-          passAsFile = ["vars" "bashProfile" "profile" "bashrc"];
-        } ''
-          home=$PWD/home
-          mkdir "$home"
-          cp "$varsPath" vars.sh
-          sed "s|@vars@|$PWD/vars.sh|g" "$bashProfilePath" >"$home/.bash_profile"
-          sed "s|@vars@|$PWD/vars.sh|g" "$profilePath" >"$home/.profile"
-          sed "s|@vars@|$PWD/vars.sh|g" "$bashrcPath" >"$home/.bashrc"
-          fail=0
-          shell() {
-            local kind=$1 file=$2 path
-            shift 2
-            path=$(env -i HOME="$home" PATH=/usr/bin:/bin ${pkgs.lib.getExe pkgs.bash} "$@" --noprofile --norc \
-              -c ". ~/$file; printf %s \"\$PATH\"" 2>/dev/null)
-            case ":$path:" in
-              *":$local:"*) ;;
-              *) echo "devbox-local-bin: a $kind bash lacks $local: PATH=$path" >&2; fail=1 ;;
+        assert pkgs.lib.assertMsg (missing == []) "devbox's home.packages lacks ${toString missing}";
+          pkgs.runCommand "devbox-local-bin" {
+            vars = text devbox.home.sessionVariablesPackage.text;
+            bashProfile = dotfile ".bash_profile";
+            profile = dotfile ".profile";
+            bashrc = dotfile ".bashrc";
+            local = text "${devbox.home.homeDirectory}/.local/bin";
+            passAsFile = ["vars" "bashProfile" "profile" "bashrc"];
+          } ''
+            home=$PWD/home
+            mkdir "$home"
+            cp "$varsPath" vars.sh
+            sed "s|@vars@|$PWD/vars.sh|g" "$bashProfilePath" >"$home/.bash_profile"
+            sed "s|@vars@|$PWD/vars.sh|g" "$profilePath" >"$home/.profile"
+            sed "s|@vars@|$PWD/vars.sh|g" "$bashrcPath" >"$home/.bashrc"
+            fail=0
+            shell() {
+              local kind=$1 file=$2 path
+              shift 2
+              path=$(env -i HOME="$home" PATH=/usr/bin:/bin ${pkgs.lib.getExe pkgs.bash} "$@" --noprofile --norc \
+                -c ". ~/$file; printf %s \"\$PATH\"" 2>/dev/null)
+              case ":$path:" in
+                *":$local:"*) ;;
+                *) echo "devbox-local-bin: a $kind bash lacks $local: PATH=$path" >&2; fail=1 ;;
+              esac
+            }
+            # Each sources only the file it reads from HOME, so the builder's
+            # /etc/profile cannot put the directory on PATH.
+            shell login .bash_profile --login
+            shell non-interactive .bashrc
+            [ "$fail" = 0 ] || exit 1
+            touch $out
+          '';
+
+      # Linux's sandbox cannot bind a path that does not exist, so a write
+      # grant for one does nothing. On the ngrok Mac and the devbox, the
+      # sandboxWritePaths activation block, run alone, makes every directory
+      # under the home directory that Claude Code's sandbox lets commands
+      # write, leaves one that exists as it is, and fails naming one it
+      # cannot make; a writable root outside the home directory it leaves
+      # alone. No other block runs, so this does not show a full activation
+      # keeps modes: an activation block in
+      # modules/home-manager/mcp-proxy/lima-dev.nix sets each Lima outbox to
+      # 700. Only the activation's text is read, so the check
+      # builds nothing for Linux.
+      checks.${darwinOnly "sandbox-write-paths"} = let
+        homes = {
+          ngrok = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
+          devbox = self.homeConfigurations.devbox.config;
+        };
+        rooted =
+          (self.homeConfigurations.devbox.extendModules {
+            modules = [
+              {
+                wgn.home.llm.sandbox.writableRoots = [
+                  "${homes.devbox.home.homeDirectory}/sandbox-write-paths-inside"
+                  "/sandbox-write-paths-outside"
+                ];
+              }
+            ];
+          }).config.home.activation.sandboxWritePaths.data;
+        attrs =
+          pkgs.lib.concatMapAttrs (name: home: {
+            "${name}Activation" = home.home.activation.sandboxWritePaths.data or "";
+            "${name}Home" = home.home.homeDirectory;
+            "${name}AllowWrite" = builtins.toJSON home.wgn.home.claude.settings.sandbox.filesystem.allowWrite;
+          })
+          homes;
+      in
+        assert pkgs.lib.assertMsg (pkgs.lib.hasInfix "sandbox-write-paths-inside" rooted)
+        "The activation must make a writable root under the home directory";
+        assert pkgs.lib.assertMsg (!pkgs.lib.hasInfix "sandbox-write-paths-outside" rooted)
+        "The activation must leave a writable root outside the home directory alone";
+          pkgs.runCommand "sandbox-write-paths" (attrs
+            // {
+              passAsFile = builtins.filter (n: !pkgs.lib.hasSuffix "Home" n) (builtins.attrNames attrs);
+            }) ''
+            tests=${pkgs.lib.getExe' nixChecks "sandbox-paths-tests"}
+            for host in ${toString (builtins.attrNames homes)}; do
+              activation=''${host}ActivationPath home=''${host}Home allowWrite=''${host}AllowWritePath
+              echo "sandbox-write-paths: $host"
+              "$tests" -activation "''${!activation}" \
+                -home "''${!home}" -allow-write "''${!allowWrite}"
+            done
+
+            # An allowWrite entry outside the home directory is refused
+            # before any activation runs. This activation leaves ran when it
+            # runs, as it does for a list wholly inside the home directory.
+            echo "sandbox-write-paths: an entry outside the home directory"
+            echo "touch $PWD/ran" >touches
+            echo '["~/.cache"]' >inside
+            echo '["~/.cache", "/outside"]' >outside
+            "$tests" -activation touches -home /home/check -allow-write inside >/dev/null 2>&1 || true
+            [ -e ran ] || { echo "FAIL: the activation did not run for a list inside the home" >&2; exit 1; }
+            rm ran
+            if output=$("$tests" -activation touches -home /home/check -allow-write outside 2>&1); then
+              echo "FAIL: passed with /outside in the allowWrite list" >&2; exit 1
+            fi
+            case $output in
+              *"/outside is outside the home directory"*) ;;
+              *) echo "FAIL: the refusal does not name /outside: $output" >&2; exit 1 ;;
             esac
-          }
-          # Each sources only the file it reads from HOME, so the builder's
-          # /etc/profile cannot put the directory on PATH.
-          shell login .bash_profile --login
-          shell non-interactive .bashrc
-          [ "$fail" = 0 ] || exit 1
-          touch $out
-        '';
+            [ ! -e ran ] || { echo "FAIL: the activation ran before /outside was refused" >&2; exit 1; }
+            touch $out
+          '';
 
       # No Home Manager launchd agent of any Mac sets
       # LimitLoadToSessionType, which Home Manager sets to Background for an
