@@ -34,10 +34,23 @@ type Mirror struct {
 	Scope         string         `json:"scope,omitempty"`
 }
 
+// MirrorPending is the native call journalled before it runs. Refused is why
+// the last post-tool receipt for it was refused, which the hook's caller never
+// sees: Claude Code drops a PostToolUse hook's error from the model's view.
 type MirrorPending struct {
 	Tool      string `json:"tool"`
 	Call      string `json:"call"`
 	InputHash string `json:"inputHash"`
+	Refused   string `json:"refused,omitempty"`
+}
+
+// pendingError says a publication awaits reconciliation, and why its receipt
+// was refused when one was.
+func pendingError(scope string, p *MirrorPending) error {
+	if p.Refused != "" {
+		return fmt.Errorf("%s publication pending (receipt refused: %s); operator reconciliation required", scope, p.Refused)
+	}
+	return fmt.Errorf("%s publication pending; operator reconciliation required", scope)
 }
 
 // MirrorDir is where the mirrors are kept, under Dir of the process
@@ -155,7 +168,7 @@ func PrepareMirror(session, plan, title, revision string, html []byte) (Mirror, 
 			return errors.New("mirror title binding is immutable")
 		}
 		if m.Pending != nil {
-			return errors.New("mirror publication pending; operator reconciliation required")
+			return pendingError("mirror", m.Pending)
 		}
 		m.Plan = plan
 		if reusableSnapshot(m, revision) {
@@ -195,7 +208,7 @@ func BeginMirror(session, tool, call string, input json.RawMessage) error {
 			return err
 		}
 		if m.Pending != nil {
-			return errors.New("mirror publication pending; operator reconciliation required")
+			return pendingError("mirror", m.Pending)
 		}
 		if err := matchMirror(m, tool, input); err != nil {
 			return err
@@ -349,15 +362,45 @@ func RecordMirror(event []byte) error {
 		if err != nil {
 			return err
 		}
-		if m.Pending == nil || m.Pending.Tool != e.Tool || m.Pending.Call != e.Call || m.Pending.InputHash != PageHash(e.Input) {
+		if m.Pending == nil || m.Pending.Tool != e.Tool || m.Pending.Call != e.Call {
 			return errors.New("mirror receipt does not match pending call")
 		}
-		if err := applyMirrorReceipt(&m, e.Response); err != nil {
-			return err
+		published := m
+		err = matchReceiptInput(m, e.Tool, e.Input)
+		if err == nil {
+			err = applyMirrorReceipt(&published, e.Response)
 		}
-		m.Pending = nil
-		return saveMirror(m)
+		if err != nil {
+			m.Pending.Refused = err.Error()
+			return errors.Join(err, saveMirror(m))
+		}
+		published.Pending = nil
+		return saveMirror(published)
 	})
+}
+
+// matchReceiptInput ties a receipt's input to the pending call. Claude Code
+// hands PostToolUse an Artifact input that is not byte for byte the one
+// PreToolUse saw, so an Artifact receipt is matched by the fields that chose
+// its destination, which BeginMirror checked against this mirror.
+func matchReceiptInput(m Mirror, tool string, input json.RawMessage) error {
+	if tool != "Artifact" {
+		if m.Pending.InputHash != PageHash(input) {
+			return errors.New("receipt input differs from the pending call's")
+		}
+		return nil
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal(input, &args) != nil {
+		return errors.New("receipt input is not a JSON object")
+	}
+	if file := textArg(args, "file_path"); file != m.File {
+		return fmt.Errorf("receipt file_path %q is not the prepared snapshot %q", file, m.File)
+	}
+	if url := textArg(args, "url"); url != m.Page {
+		return fmt.Errorf("receipt url %q is not the bound page %q", url, m.Page)
+	}
+	return nil
 }
 
 var errMirrorReceipt = errors.New("mirror receipt is uncertain; operator reconciliation required")
@@ -523,7 +566,7 @@ func ReleaseAggregate(session string) error {
 			return errors.New("aggregate belongs to another session")
 		}
 		if m, err := loadAggregate(); err == nil && m.Pending != nil {
-			return errors.New("aggregate publication pending; operator reconciliation required")
+			return pendingError("aggregate", m.Pending)
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -606,7 +649,7 @@ func PrepareAggregate(session, revision string, html []byte) (Mirror, error) {
 		}
 		old, err := loadAggregate()
 		if err == nil && old.Pending != nil {
-			return errors.New("aggregate publication pending; operator reconciliation required")
+			return pendingError("aggregate", old.Pending)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

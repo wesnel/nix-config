@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/gitenv"
@@ -208,6 +209,72 @@ func TestMirrorArtifact(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMirrorArtifactReceipt covers the PostToolUse half of a publish. Claude
+// Code does not hand PostToolUse the tool_input bytes it handed PreToolUse:
+// in every transcript of 2026-12-15..18 the receipt for a matching call ID was
+// refused, so the receipt is matched by the fields that pick the destination.
+func TestMirrorArtifactReceipt(t *testing.T) {
+	publish := func(t *testing.T) Mirror {
+		t.Helper()
+		mirrorHome(t, "claude", "one")
+		m, err := PrepareMirror("claude:one", "plan", "Current plan", "snapshot", []byte("snapshot"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The input as the model sent it, compact and in its own key order.
+		pre := []byte(`{"file_path":"` + m.File + `","icon":"plan"}`)
+		if err := BeginMirror("claude:one", "Artifact", "call", pre); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	record := func(post string, m Mirror) error {
+		event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(post), "tool_response": artifactReceipt(m.File, "https://claude.ai/artifact/current")})
+		return RecordMirror(event)
+	}
+	for name, post := range map[string]string{
+		"keys reordered and spaced": `{"icon": "plan", "file_path": "%s"}`,
+		"tool defaults filled in":   `{"action":"publish","file_path":"%s","icon":"plan"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := publish(t)
+			if err := record(strings.Replace(post, "%s", m.File, 1), m); err != nil {
+				t.Fatalf("receipt for the published call refused: %v", err)
+			}
+			loaded, err := LoadMirror("claude:one")
+			if err != nil || loaded.Pending != nil || loaded.Page != "https://claude.ai/artifact/current" || loaded.PublishedHash != m.Hash {
+				t.Fatalf("published Artifact not bound: %+v %v", loaded, err)
+			}
+		})
+	}
+	for field, post := range map[string]string{
+		"file_path": `{"file_path":"/tmp/other.html","icon":"plan"}`,
+		"url":       `{"file_path":"%s","url":"https://claude.ai/artifact/other"}`,
+	} {
+		t.Run("another "+field+" keeps the reason", func(t *testing.T) {
+			m := publish(t)
+			if err := record(strings.Replace(post, "%s", m.File, 1), m); err == nil {
+				t.Fatalf("receipt naming another %s accepted", field)
+			}
+			_, err := PrepareMirror("claude:one", "plan", "Current plan", "next", []byte("next"))
+			if err == nil || !strings.Contains(err.Error(), "receipt "+field) {
+				t.Fatalf("pending snapshot does not say why the receipt was refused: %v", err)
+			}
+		})
+	}
+	t.Run("a tool error keeps the reason", func(t *testing.T) {
+		m := publish(t)
+		event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": map[string]any{"file_path": m.File, "icon": "plan"}, "tool_response": "Error: refused"})
+		if err := RecordMirror(event); err == nil {
+			t.Fatal("tool error accepted as a receipt")
+		}
+		_, err := PrepareMirror("claude:one", "plan", "Current plan", "next", []byte("next"))
+		if err == nil || !strings.Contains(err.Error(), "receipt refused: mirror receipt is uncertain") {
+			t.Fatalf("pending snapshot does not say why the receipt was refused: %v", err)
+		}
+	})
 }
 
 func TestMirrorRevision(t *testing.T) {
