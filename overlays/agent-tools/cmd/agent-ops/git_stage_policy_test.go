@@ -61,6 +61,11 @@ func TestGitStageDenials(t *testing.T) {
 				if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/"), denials...); err == nil {
 					t.Error("profile named a home-relative denial without a HOME")
 				}
+				// A relative HOME fails on HOME itself, not only because
+				// the joined path is relative too.
+				if _, err := gitStageSandbox(layout, "/p/private", "/bin/codex", "/bin/agent-ops", env.New("/", "HOME=u"), denials...); err == nil || !strings.Contains(err.Error(), "absolute HOME") {
+					t.Errorf("profile took a relative HOME: %v", err)
+				}
 			}
 		})
 	}
