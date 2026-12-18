@@ -326,52 +326,105 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 
 func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
 	name, start, switched := newBranch(g)
-	if (newWorktree(ctx, g) == "" && name == "") || inScratchRepo(ctx, g.dir) {
+	dest := newWorktree(ctx, g)
+	if (dest == "" && name == "") || inScratchRepo(ctx, g.dir) {
 		return
 	}
-	state := gitState{dir: g.dir}
-	recordWorktreeFact(ctx, c, session, g, now)
-	if name == "" {
+	checkedOut := name
+	made := shownWorktree(ctx, dest)
+	if made != "" && (name == "" || strings.ContainsAny(name, "$`")) {
+		// The command's words keep a variable such as "$topic"
+		// unexpanded, so its branch is the new worktree's HEAD. A name
+		// spelled out is kept: the chain may have switched the worktree
+		// since.
+		if head, _ := (gitState{dir: made}).run(ctx, "branch", "--show-current"); head != "" {
+			checkedOut = head
+			if name != "" {
+				name = head
+			}
+		}
+	}
+	// A branch git does not show is checked before any plan is read, so a
+	// call that made none costs the hook no scan of the plans.
+	value := branchValue(ctx, gitState{dir: g.dir}, name, start, switched)
+	if made == "" && value == "" {
 		return
+	}
+	p, part, ok := factPlan(ctx, c, session, g, checkedOut)
+	if !ok {
+		return
+	}
+	recordWorktreeFact(p, part, made, now)
+	if value == "" {
+		return
+	}
+	if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
+		c.LinkEvidence(ctx, p.File(), now)
+	}
+}
+
+// shownWorktree is path with its links resolved where git shows a
+// worktree's top there, and "" otherwise: only such a worktree is filed.
+func shownWorktree(ctx context.Context, path string) string {
+	if path == "" {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || toplevel(ctx, real) != real {
+		return ""
+	}
+	return real
+}
+
+// branchValue is the BRANCHES value, start..name, for the branch name a
+// call in state's directory made, or "" where it made none git shows:
+// name is "", or a switching call left another branch checked out.
+func branchValue(ctx context.Context, state gitState, name, start string, switched bool) string {
+	if name == "" {
+		return ""
 	}
 	if switched {
 		if current, _ := state.run(ctx, "branch", "--show-current"); current != name {
-			return
+			return ""
 		}
 		if start == "" {
 			start, _ = state.run(ctx, "rev-parse", "--abbrev-ref", "@{-1}")
 		}
 	} else {
 		if _, ok := state.run(ctx, "rev-parse", "--verify", "-q", "refs/heads/"+name); !ok {
-			return
+			return ""
 		}
 		if start == "" {
 			start, _ = state.run(ctx, "branch", "--show-current")
 		}
 	}
-	value := name
-	if start != "" {
-		value = start + ".." + name
+	if start == "" {
+		return name
 	}
-	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
-		if added, _ := p.AddToProperty(part, "BRANCHES", value, now); added {
-			c.LinkEvidence(ctx, p.File(), now)
-		}
-	}
+	return start + ".." + name
 }
 
-func recordWorktreeFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
-	path := newWorktree(ctx, g)
+// factPlan is the plan and part the git call g files what it made in. For
+// a git worktree add, whether or not its path resolved, it is the one
+// plans.Config.LocateMade gives for branch: the plan Locate finds for the
+// session and g's worktree, except that a plan found through g's worktree
+// takes it only where that plan names branch already or is the session's
+// one plan in progress, and otherwise it goes nowhere. For a branch made
+// by any other call it is the plan of the session or of g's worktree.
+func factPlan(ctx context.Context, c plans.Config, session string, g gitCall, branch string) (plans.Plan, string, bool) {
+	if g.sub != "worktree" {
+		return locateFactPlan(ctx, c, session, g.dir)
+	}
+	return c.LocateMade(ctx, session, toplevel(ctx, g.dir), branch)
+}
+
+// recordWorktreeFact files the worktree a `git worktree add` made at path,
+// its top with links resolved, "" for none, in part of p.
+func recordWorktreeFact(p plans.Plan, part, path string, now time.Time) {
 	if path == "" {
 		return
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil || toplevel(ctx, real) != real {
-		return
-	}
-	if p, part, ok := locateFactPlan(ctx, c, session, g.dir); ok {
-		p.AddToProperty(part, "WORKTREES", real, now)
-	}
+	p.AddToProperty(part, "WORKTREES", path, now)
 }
 
 func recordPushFacts(ctx context.Context, c plans.Config, session, cwd, command string, texts []string, now time.Time) {

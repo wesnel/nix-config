@@ -39,7 +39,16 @@ func (c Config) Locate(ctx context.Context, session, worktree string) (p Plan, p
 		return Plan{}, "", false
 	}
 	found, err := c.Find(FindOptions{Session: session, Worktree: worktree})
-	if err != nil || len(found) == 0 {
+	if err != nil {
+		return Plan{}, "", false
+	}
+	return c.locateIn(session, found)
+}
+
+// locateIn is the plan and part Locate picks of found, the files Find
+// matched by the session or the worktree.
+func (c Config) locateIn(session string, found []Found) (p Plan, part string, ok bool) {
+	if len(found) == 0 {
 		return Plan{}, "", false
 	}
 	chosen, ok := underWay(session, c.bestNamed(found))
@@ -54,8 +63,75 @@ func (c Config) Locate(ctx context.Context, session, worktree string) (p Plan, p
 			pick, best = f, r
 		}
 	}
-	p, err = c.Open(pick.Plan)
+	p, err := c.Open(pick.Plan)
 	return p, pick.Part, err == nil
+}
+
+// LocateMade is where a worktree made by a command session ran in the
+// worktree at top goes, with branch, the branch the command named or, where
+// it named none, the one the worktree has checked out ("" for none): the
+// plan and part Locate finds, unless it found them through top,
+// a linked worktree the plan names, rather than through session alone.
+// Such a plan takes it only where one of its files names branch already
+// or it is the one plan in progress that names session. A session starting
+// another plan's worktree from a task worktree would otherwise file it in
+// that worktree's plan, and the plan made for it would then be linked to
+// that one on the branch; agent-plan new files it in the plan it is for.
+//
+// It reads the plans once, as Locate does. The post hook runs it for a
+// git worktree add in a repository outside scratch whose path git shows as
+// a worktree's top, or whose branch git shows. A worktree already at that
+// path when the command ran passes the same check, so a failed add can
+// still reach it.
+func (c Config) LocateMade(ctx context.Context, session, top, branch string) (p Plan, part string, ok bool) {
+	linked := linkedWorktree(ctx, top)
+	worktree := top
+	if !linked {
+		worktree = ""
+	}
+	if session == "" && worktree == "" {
+		return Plan{}, "", false
+	}
+	found, err := c.Find(FindOptions{Session: session, Worktree: worktree, Branch: branch})
+	if err != nil {
+		return Plan{}, "", false
+	}
+	var located []Found
+	for _, f := range found {
+		if slices.Contains(f.Matched, "session") || slices.Contains(f.Matched, "worktree") {
+			located = append(located, f)
+		}
+	}
+	p, part, ok = c.locateIn(session, located)
+	if !ok || !linked || !names(found, p, "worktree") {
+		return p, part, ok
+	}
+	if branch != "" && names(found, p, "branch") {
+		return p, part, true
+	}
+	var going []string
+	for _, f := range found {
+		if slices.Contains(f.Matched, "session") && !slices.Contains(going, f.Plan) && inProgress(f.Plan) {
+			going = append(going, f.Plan)
+		}
+	}
+	if len(going) == 1 && going[0] == p.File() {
+		return p, part, true
+	}
+	return Plan{}, "", false
+}
+
+// names is whether a file of p is among found matched by what: "session",
+// "worktree" or "branch".
+func names(found []Found, p Plan, what string) bool {
+	return slices.ContainsFunc(found, func(f Found) bool { return f.Plan == p.File() && slices.Contains(f.Matched, what) })
+}
+
+// inProgress is whether the plan whose own file is file takes new work:
+// neither handed back, nor halted, nor carried to another plan.
+func inProgress(file string) bool {
+	props, err := planHeading(file)
+	return err == nil && props["STATUS"] != "handed-back" && props["STATUS"] != "halted" && props[propCarriedTo] == ""
 }
 
 // bestNamed are the plans of found, in Find's order, that name what Locate

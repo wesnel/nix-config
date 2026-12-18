@@ -85,6 +85,7 @@ func TestPost(t *testing.T) {
 	t.Run("links plans on the facts it records", testPostLinksPlans)
 	t.Run("skips worktrees and branches of scratch repositories", testPostSkipsScratchRepos)
 	t.Run("files a worktree at a scratch path", testPostFilesWorktreeInScratch)
+	t.Run("files a new worktree in its plan", testPostFilesNewWorktreeInItsPlan)
 	t.Run("hands over the pull-requests skill", testPostPullRequests)
 	t.Run("hands over the retro skill", testPostRetro)
 	t.Run("names the fix for a refused worktree write", testPostWorktreeRefusal)
