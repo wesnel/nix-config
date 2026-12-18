@@ -36,6 +36,30 @@ func TestFold(t *testing.T) {
 	}
 }
 
+func TestBody(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, message, want string
+	}{
+		{"subject alone", "fixup! A first", ""},
+		{"a trailer", "fixup! A first\n\nReview-Finding: 1.F1\n", ""},
+		{"a trailer with no space after its colon", "fixup! A first\n\nReview-Finding:1.F1", ""},
+		{"a trailer with a continuation line", "fixup! A first\n\nReview-Thread: https://example.com/a\n  /b\nReview-Round: 2", ""},
+		{"a trailer with a space before its colon", "fixup! A first\n\nReview-Finding :1.F1", ""},
+		{"a body that starts with a URL", "fixup! A first\n\nhttps://example.com/design says why.", "https://example.com/design says why."},
+		{"a body and trailers", "fixup! A first\n\nSay why.\n\nReview-Finding: 1.F1", "Say why."},
+		{"a body alone", "fixup! A first\n\nSay why.\nAnd where.", "Say why.\nAnd where."},
+		{"a body whose last paragraph is prose", "fixup! A first\n\nSay why.\n\nStart at next.go.", "Say why.\n\nStart at next.go."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := Body(c.message); got != c.want {
+				t.Errorf("Body(%q) = %q, want %q", c.message, got, c.want)
+			}
+		})
+	}
+}
+
 func TestLintMessage(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("x", 73)

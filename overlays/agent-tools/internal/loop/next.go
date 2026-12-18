@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/history"
 	"github.com/wesnel/agent-tools/internal/signpass"
 )
 
@@ -37,14 +38,17 @@ type ToOpen struct {
 }
 
 // ToSign: the operator signs the branch's commits and pushes them with
-// Command, whose ID the session mints first with Notify.
+// Command, whose ID the session mints first with Notify. Bodiless is the
+// subject of each fixup! commit the pass would sign with no body, which
+// review would read with nothing to say what it changes or why.
 type ToSign struct {
-	Kind    string `json:"kind"` // "sign"
-	Branch  string `json:"branch"`
-	Why     string `json:"why"`
-	Command string `json:"command"`
-	Notify  string `json:"notify"`
-	PR      int    `json:"pr,omitempty"`
+	Kind     string   `json:"kind"` // "sign"
+	Branch   string   `json:"branch"`
+	Why      string   `json:"why"`
+	Command  string   `json:"command"`
+	Notify   string   `json:"notify"`
+	PR       int      `json:"pr,omitempty"`
+	Bodiless []string `json:"bodiless,omitempty"`
 }
 
 // ToPush: the operator pushes the branch, signed already, with Command; when
@@ -71,7 +75,16 @@ func (s ToOpen) text() string {
 	return fmt.Sprintf("%s: open: %s; open its draft pull request:\n  %s\n", s.Branch, s.Why, s.Command)
 }
 func (s ToSign) text() string {
-	return fmt.Sprintf("%s: sign: %s; mint the ID, then hand the operator the pass:\n  %s\n  %s\n", s.Branch, s.Why, s.Notify, s.Command)
+	text := fmt.Sprintf("%s: sign: %s; mint the ID, then hand the operator the pass:\n  %s\n  %s\n", s.Branch, s.Why, s.Notify, s.Command)
+	if n := len(s.Bodiless); n > 0 {
+		noun := "fixup"
+		if n > 1 {
+			noun = "fixups"
+		}
+		text += fmt.Sprintf("  warning: %d %s with no body: %s; before handing over the pass, describe them, and outside a review loop regroup them, as the signing-pass skill's Commits says\n",
+			n, noun, strings.Join(s.Bodiless, "; "))
+	}
+	return text
 }
 func (s ToPush) text() string {
 	if s.Notify == "" {
@@ -201,7 +214,7 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {
 	case unsigned:
-		return ToSign{Kind: "sign", Branch: branch, Why: "it has commits to sign", Command: pass, Notify: notify, PR: pr}, nil
+		return nextSign(ctx, ToSign{Kind: "sign", Branch: branch, Why: "it has commits to sign", Command: pass, Notify: notify, PR: pr}, start, tip)
 	case onGitHub == tip && folds:
 		return nextSquash(ctx, repo, run, branch, pr, dest, top)
 	case onGitHub == tip:
@@ -209,6 +222,32 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string) (Next
 	default:
 		return ToPush{Kind: "push", Branch: branch, Why: "GitHub is behind its signed tip", Command: pass, Notify: notify, PR: pr}, nil
 	}
+}
+
+// nextSign is step with the fixups in start..tip that have no body.
+func nextSign(ctx context.Context, step ToSign, start, tip string) (NextStep, error) {
+	bodiless, err := bodilessFixups(ctx, start, tip)
+	if err != nil {
+		return nil, err
+	}
+	step.Bodiless = bodiless
+	return step, nil
+}
+
+// bodilessFixups is the subject of each fixup! commit in start..tip whose
+// message says nothing beyond its subject and trailers, in one git log.
+func bodilessFixups(ctx context.Context, start, tip string) ([]string, error) {
+	commits, err := commitsBetween(ctx, start, tip)
+	if err != nil {
+		return nil, err
+	}
+	var bodiless []string
+	for _, c := range commits {
+		if kind, _ := fold(c.Message); kind == history.Fixup && history.Body(c.Message) == "" {
+			bodiless = append(bodiless, subject(c.Message))
+		}
+	}
+	return bodiless, nil
 }
 
 // nextSquash is the step of branch, signed and on GitHub at its tip in pull

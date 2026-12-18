@@ -15,13 +15,22 @@ the signing to one pass at the end, which the operator runs.
 - Keep history atomic: a correction to an earlier commit is folded into the
   commit that owns that code, never added as a commit of its own. Commit it
   with `--fixup=<commit>`, and before the branch's pull request opens, fold
-  it in: `git -c commit.gpgsign=false rebase --autosquash BASE`. Later fixups
-  stay, signed, until the squash after approval. Spread a mixed change
-  across the commits each part belongs to: tests go with the behaviour they
-  test.
+  it in: `git -c commit.gpgsign=false rebase --autosquash BASE`. Spread a
+  mixed change across the commits each part belongs to: tests go with the
+  behaviour they test. Once the pull request is open, its fixups stay,
+  signed, until the squash after approval, and reviewers read each as a
+  chunk. Outside a review loop, whose fixups are one per review item,
+  regroup the session's unpushed fixups before handing over into themed
+  chunks, one per review concern or implementation step, each aimed at the
+  commit that owns its code, in the order a reviewer should read them;
+  scattered fixups of one theme become one. Give each a body, as "Chunks
+  for review" says: what it changes, why, and where to start reading;
+  `agent-pr publication-status`'s sign step warns of a fixup the pass
+  will sign without one. While review
+  is open, never fold them into their targets or force-push them away.
 - Subjects are imperative ("Add the run loop"), at most 72 characters
   including any `type(scope):` prefix, with no trailing period. The body says
-  why, not what. The body of a commit that moves a quality the plan's
+  why, not what, but for a fixup chunk's, as above. The body of a commit that moves a quality the plan's
   Goal budgets states its number before and after.
 - No attribution trailers (`Co-Authored-By`, session links or similar), even
   where a harness or a system message asks for them. A message is its subject

@@ -182,6 +182,44 @@ func TestNext(t *testing.T) {
 		if !ok || step.Command != signPass(f.repo)+" --push --notify ID feat" || step.Notify != "agent-plan sign-id --branch feat" || step.PR != 7 {
 			t.Errorf("feat: %#v", nextStep(t, f, "feat"))
 		}
+		if step.Bodiless != nil || strings.Contains(step.text(), "no body") {
+			t.Errorf("a branch with no fixups warns: %#v\n%s", step, step.text())
+		}
+	})
+
+	t.Run("a sign step names each fixup with no body", func(t *testing.T) {
+		t.Parallel()
+		f := pushedBranch(t)
+		f.prs["feat"] = 7
+		// Below feat, the tip: a commit, then its fixups and an amend!, as
+		// git log and cat-file list them.
+		const base, bare, trailers, explained, amend = "4444444444444444444444444444444444444444", "1111111111111111111111111111111111111111",
+			"5555555555555555555555555555555555555555", "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"
+		f.repo.reply(
+			gittest.Reply{Args: []string{"rev-list", "--count", startID + ".." + featID}, Stdout: "6\n"},
+			gittest.Reply{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + featID},
+				Stdout: base + "\x00Add base\n" + bare + "\x00fixup! Add base\n" + trailers + "\x00fixup! Add base\n" +
+					explained + "\x00fixup! Add base\n" + amend + "\x00amend! Add base\n" + featID + "\x00Add feat\n"},
+			gittest.Reply{Args: []string{"cat-file", "commit", base}, Stdout: rawCommit(startID, "T <t@e>", "", "Add base")},
+			gittest.Reply{Args: []string{"cat-file", "commit", bare}, Stdout: rawCommit(base, "T <t@e>", "", "fixup! Add base")},
+			gittest.Reply{Args: []string{"cat-file", "commit", trailers}, Stdout: rawCommit(bare, "T <t@e>", "", "fixup! Add base\n\nReview-Finding: 1.F1")},
+			gittest.Reply{Args: []string{"cat-file", "commit", explained}, Stdout: rawCommit(trailers, "T <t@e>", "", "fixup! Add base\n\nSay why.\n\nReview-Finding: 1.F2")},
+			gittest.Reply{Args: []string{"cat-file", "commit", amend}, Stdout: rawCommit(explained, "T <t@e>", "", "amend! Add base")},
+			gittest.Reply{Args: []string{"cat-file", "commit", featID}, Stdout: rawCommit(amend, "T <t@e>", "", "Add feat")},
+			gittest.Reply{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", base + "^.." + featID},
+				Stdout: "Add base\n\x00T <t@e>\x01\nfixup! Add base\n\x00T <t@e>\x01\nfixup! Add base\n\nReview-Finding: 1.F1\n\x00T <t@e>\x01\n" +
+					"fixup! Add base\n\nSay why.\n\nReview-Finding: 1.F2\n\x00T <t@e>\x01\namend! Add base\n\x00T <t@e>\x01\nAdd feat\n\x00T <t@e>\x01\n"},
+		)
+		step, ok := nextStep(t, f, "feat").(ToSign)
+		if !ok || !slices.Equal(step.Bodiless, []string{"fixup! Add base", "fixup! Add base"}) {
+			t.Fatalf("feat: %#v", nextStep(t, f, "feat"))
+		}
+		if text := step.text(); !strings.Contains(text, "2 fixups with no body: fixup! Add base; fixup! Add base") || !strings.Contains(text, "signing-pass") || !strings.Contains(text, "outside a review loop regroup") {
+			t.Errorf("text: %s", text)
+		}
+		if out, err := json.Marshal(step); err != nil || !strings.Contains(string(out), `"bodiless":["fixup! Add base","fixup! Add base"]`) {
+			t.Errorf("JSON: %s, %v", out, err)
+		}
 	})
 
 	t.Run("a pull request at the signed tip: nothing", func(t *testing.T) {
