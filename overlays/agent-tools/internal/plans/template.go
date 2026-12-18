@@ -89,6 +89,28 @@ func (c Config) template(name string) (map[string][]string, error) {
 	return sections, nil
 }
 
+// templatePlanned is a planned event for each step in steps, the Steps lines
+// of template name, as agent-plan step logs one for a step it adds. It
+// reads each step's ID as parseOrg does for itemList. It refuses a step
+// whose title the log would refuse in its event, so new refuses that
+// template before writing the plan.
+func templatePlanned(steps []string, name string) ([]Event, error) {
+	var events []Event
+	for _, h := range parseOrg(todoLines() + strings.Join(steps, "\n")) {
+		id := itemID(h)
+		if !stepPattern.MatchString(id) {
+			continue
+		}
+		e := Event{Kind: "planned", Item: id, Summary: sectionTitle(h) + "; from template " + name}
+		if checkLine("summary", e.Summary) != nil {
+			return nil, refusal.New("template %s's step %s has a title holding a line break or NUL, which its planned event cannot hold. "+
+				"Ask the operator to change the template, or pass another with `--template`", name, id)
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
 // withTemplate is a plan's text with each section's template lines added at
 // its end.
 func withTemplate(text string, sections map[string][]string) string {

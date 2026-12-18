@@ -62,7 +62,7 @@ func TestRecordCommit(t *testing.T) {
 		t.Parallel()
 		ctx, c := testCtx(t), testConfig(t)
 		repo := commitRepo(ctx, t)
-		p, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, day)
+		p, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, day)
 		if err != nil || !created {
 			t.Fatalf("created %v, %v", created, err)
 		}
@@ -80,7 +80,7 @@ func TestRecordCommit(t *testing.T) {
 		if goal, err := p.Goal(""); err != nil || goal != "Unplanned work in o/r.\n" {
 			t.Errorf("goal %q, %v", goal, err)
 		}
-		again, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day)
+		again, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day)
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit: %s, created %v, %v", again.File(), created, err)
 		}
@@ -94,7 +94,7 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, created, err := c.RecordCommit(ctx, "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, day)
+		p, _, created, err := c.RecordCommit(ctx, "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, day)
 		if err != nil || created || p.File() != made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want %s", p.File(), created, err, made.Plan)
 		}
@@ -110,7 +110,7 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, day)
+		p, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, day)
 		if err != nil || !created || p.File() == made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want a new plan, not %s", p.File(), created, err, made.Plan)
 		}
@@ -131,11 +131,11 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p, _, err := c.RecordCommit(ctx, "s1", main, Event{Commit: "Add x", Summary: "Add x"}, day); err != nil || p.File() != made.Plan {
+		if p, _, _, err := c.RecordCommit(ctx, "s1", main, Event{Commit: "Add x", Summary: "Add x"}, day); err != nil || p.File() != made.Plan {
 			t.Errorf("commit in the plan's repository went to %s, %v; want %s", p.File(), err, made.Plan)
 		}
 		other := commitRepo(ctx, t)
-		p, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe", Summary: "Probe"}, day)
+		p, _, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe", Summary: "Probe"}, day)
 		if err != nil || !created || p.File() == made.Plan {
 			t.Fatalf("commit in another repository went to %s, created %v, %v", p.File(), created, err)
 		}
@@ -143,7 +143,7 @@ func TestRecordCommit(t *testing.T) {
 		if props := items[p.Name].Props; props["SESSIONS"] != "" || props["WORKTREES"] != other {
 			t.Errorf("unplanned plan names sessions %q, worktrees %q", props["SESSIONS"], props["WORKTREES"])
 		}
-		again, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, day)
+		again, _, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, day)
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit there: %s, created %v, %v; want %s", again.File(), created, err, p.File())
 		}
@@ -167,7 +167,7 @@ func TestRecordCommit(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				subject := "Commit " + string(rune('a'+i))
-				if _, _, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: subject, Summary: subject}, day); err != nil {
+				if _, _, _, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: subject, Summary: subject}, day); err != nil {
 					t.Error(err)
 				}
 			}()
@@ -429,5 +429,23 @@ func TestToolKindsNotLoggable(t *testing.T) {
 			_, err := p.Log(Event{Kind: kind, Item: p.Name}, day)
 			isRefusal(t, kind, err)
 		})
+	}
+}
+
+// Unstarted names the steps still TODO: a step blocked before its work
+// began is one, as stepState leaves it TODO; a step started, done,
+// verified, abandoned or carried is not.
+func TestUnstarted(t *testing.T) {
+	t.Parallel()
+	var events []Event
+	for i, kind := range []string{"started", "blocked", "done", "verified", "abandoned", "carried", ""} {
+		id := "S" + strconv.Itoa(i+1)
+		events = append(events, Event{Kind: "planned", Item: id})
+		if kind != "" {
+			events = append(events, Event{Kind: kind, Item: id})
+		}
+	}
+	if got := strings.Join(Unstarted(events, ""), " "); got != "S2 S7" {
+		t.Errorf("unstarted %q, want %q", got, "S2 S7")
 	}
 }
