@@ -211,10 +211,61 @@ func checkAssociatedWorktree(ctx context.Context, e editPath, in input, c plans.
 	if reason := checkTaskBranch(ctx, g); reason != "" {
 		return reason
 	}
-	if in.SessionID == "" || association == nil || !slices.Contains(association.Matched, "session") {
+	if in.SessionID == "" {
 		return fmt.Sprintf("This session is not associated with %s in its newest plan. Work in your own task worktree and record its session and worktree with `agent-plan new`; for an intentional continuation, associate the session with that plan before editing.", top)
 	}
+	if association == nil || !slices.Contains(association.Matched, "session") {
+		return unassociatedRefusal(c, in, top, association)
+	}
 	return ""
+}
+
+// unassociatedRefusal is why session in.SessionID may not edit top, whose
+// newest plan, association (nil for none), does not name the session,
+// with the agent-plan command that associates them. set replaces a
+// property's values, and the guard does not read them, so the command
+// leaves CURRENT for the agent to fill.
+func unassociatedRefusal(c plans.Config, in input, top string, association *plans.Found) string {
+	session := "claude:" + in.SessionID
+	if in.TurnID != "" {
+		session = "codex:" + in.SessionID
+	}
+	unassociated := fmt.Sprintf("This session is not associated with %s in its newest plan. ", top)
+	if association != nil {
+		return unassociated + fmt.Sprintf("Work in your own task worktree; or, for an intentional continuation of %s, "+
+			"add this session to it with `agent-plan set %s SESSIONS CURRENT... %s%s`, CURRENT being the sessions its "+
+			"SESSIONS names now: set replaces the whole list.", association.Title, shellQuote(association.Plan), session,
+			partFlag(*association))
+	}
+	if own := sessionPlan(c, in.SessionID); own != nil {
+		return unassociated + fmt.Sprintf("Record the worktree in this session's plan with `agent-plan set %s "+
+			"WORKTREES CURRENT... %s%s`, CURRENT being the worktrees its WORKTREES names now: set replaces the whole "+
+			"list. Or work in your own task worktree.", shellQuote(own.Plan), shellQuote(top), partFlag(*own))
+	}
+	return unassociated + fmt.Sprintf("Record this session and the worktree in a plan of their own with "+
+		"`agent-plan new --title TITLE --slug SLUG --worktree %s --session %s`, or work in your own task worktree.", shellQuote(top), session)
+}
+
+// sessionPlan is the newest plan file naming session, or nil.
+func sessionPlan(c plans.Config, session string) *plans.Found {
+	found, err := c.Find(plans.FindOptions{Session: session})
+	if err != nil {
+		return nil
+	}
+	for i := range found {
+		if slices.Contains(found[i].Matched, "session") {
+			return &found[i]
+		}
+	}
+	return nil
+}
+
+// partFlag is the --part flag that names f's part, if it is one.
+func partFlag(f plans.Found) string {
+	if f.Part == "" {
+		return ""
+	}
+	return " --part " + f.Part
 }
 
 // mainCheckoutRefusal is why e, an edit of the repository's main checkout

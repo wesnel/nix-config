@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/wesnel/agent-tools/internal/cli"
@@ -32,13 +33,18 @@ git task-worktree topic topic.
 
 It refuses a worktree path inside the main checkout, one that exists, one
 reached through a symbolic link under WORKTREES, and a BRANCH checked out
-elsewhere or at another commit. Git runs without the repository's hooks or
+elsewhere or at another commit. Refusing a BRANCH checked out in another
+worktree, it names each live Claude Code session working there, from the
+records in ~/.claude/sessions, and says to hand the work to one that
+made the plan's pull requests' commits or was started with agent-spawn,
+and otherwise to name another branch. Git runs without the repository's hooks or
 fsmonitor, and not at all where the repository's own config names a
 program. LFS files stay pointers (GIT_LFS_SKIP_SMUDGE=1).
 
 Writes JSON on stdout: branch, base (the full ref), commit, worktree and
-recovered. Move a Claude Code session into the worktree with EnterWorktree's
-path. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
+recovered, and on stderr the next steps of a Claude Code coordinator: enter
+the worktree with EnterWorktree's path from the main checkout and leave it
+keeping it, then record it in the plan with agent-plan set. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
 `
 
 func main() {
@@ -60,7 +66,18 @@ func main() {
 		root, err = taskworktree.Root(repos.Path(e))
 	}
 	if err == nil {
-		result, err = taskworktree.Create(ctx, dir, root, args[0], args[1])
+		result, err = taskworktree.Create(ctx, dir, root, taskworktree.ClaudeSessions(e), args[0], args[1])
 	}
-	os.Exit(cli.Report("git-task-worktree", result, err, 0, os.Stdout, os.Stderr))
+	os.Exit(report(result, err, os.Stdout, os.Stderr))
+}
+
+// report writes result's JSON, or err, and once a worktree is made the
+// coordinator's next steps on stderr, leaving stdout to the JSON scripts
+// parse; it returns the exit status.
+func report(result taskworktree.Result, err error, stdout, stderr io.Writer) int {
+	code := cli.Report("git-task-worktree", result, err, 0, stdout, stderr)
+	if code == 0 {
+		fmt.Fprint(stderr, result.NextSteps())
+	}
+	return code
 }
