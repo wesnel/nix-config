@@ -177,6 +177,7 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	claudeShell := in.ToolName == "Bash" && in.TurnID == "" && who == baseline
 	shell, _, _ := shellCommand(in.ToolName, in.ToolInput, in.Cwd)
 	if claudeShell {
+		ctx = context.WithValue(ctx, claudeSandboxKey{}, true)
 		if reason := checkExcludedAlone(ctx, shell.text); reason != "" {
 			// Run alone, a command confirming on the operator's
 			// terminal would be refused all the same, so that refusal
@@ -1460,7 +1461,10 @@ func checkGit(ctx context.Context, words []string, expands []bool, env []string,
 	if reason := checkGitSession(ctx, sub, rest, gitState{dir: dir}); reason != "" {
 		return reason
 	}
-	return checkGitOperation(ctx, sub, rest, expands[min(i+1, len(expands)):], gitState{dir: dir, config: config, env: env}, fed, staged)
+	if reason := checkGitOperation(ctx, sub, rest, expands[min(i+1, len(expands)):], gitState{dir: dir, config: config, env: env}, fed, staged); reason != "" {
+		return reason
+	}
+	return checkSandboxDenied(ctx, words, expands, sub, rest, gitState{dir: dir})
 }
 
 func gitInvocationOptions(ctx context.Context, words []string, expands []bool, dir string) (i int, config []string, located bool, logical, physical, reason string) {

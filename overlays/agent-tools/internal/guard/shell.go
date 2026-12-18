@@ -288,10 +288,16 @@ func unwrapProgram(ctx context.Context, c call, v visitor) string {
 	case name == "env":
 		return unwrapEnv(ctx, wrapperRest(c, 0), v)
 	case name == "git":
-		if reason := v.call(c); reason != "" {
+		// A command handed to the operator is judged whole first, so the
+		// hand-over never carries a script the guard would refuse.
+		reason := v.call(c)
+		if reason != "" && !sandboxHandOff(reason) {
 			return reason
 		}
-		return unwrapGit(ctx, c.env, args, expands, v)
+		if inner := unwrapGit(ctx, c.env, args, expands, v); inner != "" {
+			return inner
+		}
+		return reason
 	case name == "direnv" && len(args) > 0 && args[0] == "exec":
 		return unwrap(ctx, wrapperRest(c, 2), v)
 	case name == "nwrap":
@@ -579,18 +585,49 @@ func unwrapSubmodule(rest []string, v visitor) string {
 
 func unwrapRebase(rest []string, v visitor) string {
 	for j, w := range rest {
+		script, ok := "", false
 		switch {
-		case (w == "-x" || w == "--exec") && j+1 < len(rest):
-			if reason := v.script(rest[j+1]); reason != "" {
-				return reason
-			}
+		case w == "--exec" && j+1 < len(rest):
+			script, ok = rest[j+1], true
 		case strings.HasPrefix(w, "--exec="):
-			if reason := v.script(strings.TrimPrefix(w, "--exec=")); reason != "" {
-				return reason
-			}
+			script, ok = strings.TrimPrefix(w, "--exec="), true
+		default:
+			script, ok = rebaseBundleScript(rest, j)
+		}
+		if !ok {
+			continue
+		}
+		if reason := v.script(script); reason != "" {
+			return reason
 		}
 	}
 	return ""
+}
+
+// rebaseBundleScript is the exec script rest[j] gives as a bundle of
+// rebase's short options, as git reads one: -x takes the rest of the
+// word, else the next word, as in -ix CMD; -s, -X, -C and -S take the
+// rest of the word themselves, so an x after one of them is its value.
+func rebaseBundleScript(rest []string, j int) (string, bool) {
+	w := rest[j]
+	if len(w) < 2 || w[0] != '-' || w[1] == '-' {
+		return "", false
+	}
+	for k := 1; k < len(w); k++ {
+		switch w[k] {
+		case 'x':
+			if k+1 < len(w) {
+				return w[k+1:], true
+			}
+			if j+1 < len(rest) {
+				return rest[j+1], true
+			}
+			return "", false
+		case 's', 'X', 'C', 'S':
+			return "", false
+		}
+	}
+	return "", false
 }
 
 func unwrapGitOptions(env, args []string, expands []bool, v visitor) (i int, reason string) {
