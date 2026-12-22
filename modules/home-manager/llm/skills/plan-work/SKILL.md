@@ -236,9 +236,13 @@ decision (`agent-plan ask` or `decide`), a moved base (`agent-plan set`).
 
 ## The log
 
-The log is append-only, and only `agent-plan log` writes it; the guard
-denies any other write, and a log changed some other way is refused from
-then on.
+The log is append-only, and only agent-tools' commands and hooks write
+it, each its own events: `agent-plan log` those you log, `step` and
+`new --template` a step's `planned`, the hooks `committed` and `pushed`,
+and `agent-pr push` and `open` their own `pushed`. The guard denies any
+other write. Once agent-plan has appended to a log, a log changed
+another way refuses every further append, though it is still read,
+until the operator reseals it (`agent-plan reseal`).
 
 ```sh
 agent-plan log PLAN --item S1 --kind started
@@ -246,7 +250,9 @@ agent-plan log PLAN --item S1 --kind done --revision HEAD --evidence 'go test ./
 agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-asserted'
 ```
 
-- Log `started`, `done` and `verified` for every step. `verified` names
+- Log `started`, `done` and `verified` for every step, each as it
+  happens: `started` before the step's work, `done` with its evidence
+  once it is done, never in a batch after the commit. `verified` names
   evidence you observed, never one you expect.
 - Use `observed` with a summary or evidence to record a finding without
   moving execution state, clearing a pending command or checkpoint, or
@@ -510,6 +516,11 @@ It becomes a `TODO` under Follow-ups with the next `F` ID (`--part P1`
 for a part's file), and its keyword then follows `agent-plan log` as a
 step's does. `agent-plan status` lists those still open, and `carry`
 moves them to the next plan, still follow-ups.
+
+A test that fails only because the sandbox denies a path or a tool is a
+papercut for the `retro` skill, not a follow-up. Read the failing helper
+and its comment before filing one: a path it chose on purpose is no
+defect.
 
 Before each hand-back, including one without a commit, handle every open
 follow-up for a work repository as below. A work repository is one the

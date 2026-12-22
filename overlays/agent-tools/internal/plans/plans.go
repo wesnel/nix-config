@@ -255,6 +255,10 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if err != nil {
 		return Created{}, err
 	}
+	planned, err := templatePlanned(sections["Steps"], o.Template)
+	if err != nil {
+		return Created{}, err
+	}
 	// A plan is written even where the notes repository could not be
 	// cloned, unsynced, with Init's note as the warning. The plan then
 	// keeps a later clone out of the directory, as any file there does.
@@ -271,16 +275,28 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if err != nil {
 		return Created{}, err
 	}
-	err = p.withLock(func(l *lockedPlan) error {
-		if err := l.append("#+title: Log of " + p.Name + "\n"); err != nil {
-			return err
-		}
-		return l.logNewProperties("", now)
-	})
+	err = p.withLock(func(l *lockedPlan) error { return l.startLog(planned, now) })
 	if err != nil {
 		return Created{}, err
 	}
 	return c.linkEvidence(ctx, Created{Plan: p.file(""), File: p.file(""), ID: p.Name, Log: p.log(), Note: ready.Note}, now), nil
+}
+
+// startLog writes a new plan's log: its title, the properties the plan
+// starts with, and planned, the events of the steps its template gave it.
+func (l *lockedPlan) startLog(planned []Event, now time.Time) error {
+	if err := l.append("#+title: Log of " + l.p.Name + "\n"); err != nil {
+		return err
+	}
+	if err := l.logNewProperties("", now); err != nil {
+		return err
+	}
+	for _, e := range planned {
+		if _, err := l.log(e, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c Config) newPart(ctx context.Context, o NewOptions, now time.Time) (Created, error) {

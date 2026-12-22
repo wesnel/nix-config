@@ -303,7 +303,7 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 		e.Repository, e.Revision = identity.Repository, identity.Revision
 		logged[identity.Revision] = true
 	}
-	p, created, err := c.RecordCommit(ctx, who, top, e, now)
+	p, part, created, err := c.RecordCommit(ctx, who, top, e, now)
 	if err != nil {
 		return nil
 	}
@@ -318,10 +318,29 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 	}
 	context = append(context, fmt.Sprintf("The commit %q is logged in %s. If it completes a step, which step? "+
 		"Log `done` for it with `%s` in its worktree; if none, carry on.", r.subject, p.File(), association))
-	if who != "" && commits(p, who) == 1 {
+	events, err := p.Events()
+	if err != nil {
+		return context
+	}
+	if who != "" && commits(events, who) == 1 {
 		context = append(context, commitRules)
 	}
+	if ids := plans.Unstarted(events, part); len(ids) > 0 {
+		context = append(context, unstartedSteps(p.File(), ids))
+	}
 	return context
+}
+
+// unstartedSteps asks for the progress of the steps ids of the plan in
+// file, those plans.Unstarted names: still TODO by the plan's log, a step
+// blocked before it started included, as the plan-work skill's The log says.
+func unstartedSteps(file string, ids []string) string {
+	steps := "step " + ids[0]
+	if len(ids) > 1 {
+		steps = "steps " + strings.Join(ids, ", ")
+	}
+	return fmt.Sprintf("No `started` event is logged for %s of %s. Log each one's progress now, as it stands: "+
+		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason.", steps, file)
 }
 
 func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {
@@ -491,12 +510,8 @@ func reflogCommits(ctx context.Context, c plans.Config, dir string, calls int, l
 const commitRules = "This is the session's first commit. Load the `signing-pass` skill, if it is not loaded: " +
 	"its commit rules apply to this commit and every later one, so amend this one, unsigned, if it breaks one."
 
-// commits is how many commits p's log records for session.
-func commits(p plans.Plan, session string) int {
-	events, err := p.Events()
-	if err != nil {
-		return 0
-	}
+// commits is how many commits events, a plan's log, record for session.
+func commits(events []plans.Event, session string) int {
 	n := 0
 	for _, e := range events {
 		if e.Kind == "committed" && e.Session == session {

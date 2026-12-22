@@ -73,7 +73,7 @@ func TestSessionPlanInMainCheckout(t *testing.T) {
 	if cp, ok := c.Checkpoint(ctx, "s1", repo); ok {
 		t.Errorf("checkpoint of another session's plan: %+v", cp)
 	}
-	made, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day.Add(2*time.Minute))
+	made, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day.Add(2*time.Minute))
 	if err != nil || !created {
 		t.Fatalf("created %v, %v", created, err)
 	}

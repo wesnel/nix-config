@@ -293,16 +293,17 @@ func EnvSession(e env.Env) (harness, id string) {
 // full pipeline and naming the worktree, made first where this host has
 // none; that plan names the session too, unless the session has a plan
 // of its own already, which keeps the session's other work. It returns
-// the plan and whether it made it. Calls running at once make one plan
-// between them.
-func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, now time.Time) (Plan, bool, error) {
+// the plan, the part the commit went to ("" for the plan's own) and
+// whether it made the plan. Calls running at once make one plan between
+// them.
+func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, now time.Time) (Plan, string, bool, error) {
 	e.Kind, e.Session = "committed", session
 	p, part, ok := c.Locate(ctx, session, top)
 	elsewhere := ok && !p.namesRepository(ctx, top)
 	created := false
 	if !ok || elsewhere {
 		if top == "" {
-			return Plan{}, false, refusal.New("a commit outside a worktree has no plan to go in. Run the commit inside the repository")
+			return Plan{}, "", false, refusal.New("a commit outside a worktree has no plan to go in. Run the commit inside the repository")
 		}
 		var err error
 		if elsewhere {
@@ -311,11 +312,34 @@ func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, 
 			p, part, created, err = c.unplanned(ctx, session, top, now)
 		}
 		if err != nil {
-			return Plan{}, false, err
+			return Plan{}, "", false, err
 		}
 	}
 	_, err := p.Record(part, e, now)
-	return p, created, err
+	return p, part, created, err
+}
+
+// Unstarted is the IDs of part's steps, or of the plan's own when part is
+// "", that events, the plan's log, show planned and leave TODO as
+// stepState reads it, in the order planned: a blocked step is one. It
+// takes the steps from their planned events, which agent-plan step logs
+// for a step it adds, new --template for each step it copies from its
+// template, and carry for each step it carries and each review stage its
+// --template copies, so it needs no read of the plan's files; a step
+// written there by hand is not seen.
+func Unstarted(events []Event, part string) []string {
+	prefix := ""
+	if part != "" {
+		prefix = part + "."
+	}
+	var ids []string
+	for _, e := range events {
+		if e.Kind == "planned" && stepPattern.MatchString(e.Item) && strings.HasPrefix(e.Item, prefix) &&
+			(part != "" || !strings.HasPrefix(e.Item, "P")) && !slices.Contains(ids, e.Item) {
+			ids = append(ids, e.Item)
+		}
+	}
+	return slices.DeleteFunc(ids, func(id string) bool { return stepState(events, id) != kwTodo })
 }
 
 // namesRepository is whether a worktree any of p's files names in

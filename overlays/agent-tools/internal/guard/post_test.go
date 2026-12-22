@@ -83,6 +83,7 @@ func TestPost(t *testing.T) {
 	t.Run("records facts", testPostRecordsFacts)
 	t.Run("records quiet commits in another worktree", testPostRecordsQuietCommits)
 	t.Run("links plans on the facts it records", testPostLinksPlans)
+	t.Run("names steps with no started event", testPostNamesUnstartedSteps)
 	t.Run("skips worktrees and branches of scratch repositories", testPostSkipsScratchRepos)
 	t.Run("files a worktree at a scratch path", testPostFilesWorktreeInScratch)
 	t.Run("files a new worktree in its plan", testPostFilesNewWorktreeInItsPlan)
