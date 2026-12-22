@@ -60,9 +60,10 @@ var testBin string
 var testConfig string
 
 // guardEnv is the Env a test runs the guard under: this process's, with
-// PATH testBin alone and AGENT_TOOLS_CONFIG testConfig.
+// PATH testBin alone, AGENT_TOOLS_CONFIG testConfig, and no
+// ReviewCheckoutVar, which a headless reviewer running these tests has set.
 func guardEnv() env.Env {
-	return env.Process().Set("PATH="+testBin, "AGENT_TOOLS_CONFIG="+testConfig)
+	return env.Process().Without(ReviewCheckoutVar).Set("PATH="+testBin, "AGENT_TOOLS_CONFIG="+testConfig)
 }
 
 // guardCtx is t's context, carrying guardEnv, with git answering as it does

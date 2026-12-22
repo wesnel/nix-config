@@ -242,8 +242,9 @@ repository, fetches the pull request into the clone as
 `refs/pr-review/N/head` and `refs/pr-review/N/base`, so the clone's agent
 settings apply; run anywhere else, it fetches into a clone of its own under
 `$XDG_CACHE_HOME/pr-review/OWNER/NAME/N/`, with none. It reviews
-`merge-base..head` with the same reviewers, without running its
-code; it refreshes the pull request's threads too. Run it in the
+`merge-base..head` with the same reviewers, whose headless Claude
+reviewers run its tests in their own checkouts with the host's network
+allow list; it refreshes the pull request's threads too. Run it in the
 background: a run takes minutes. Wait for it to finish before you stop or
 report. Propose comments with `agent-pr draft-comment PR --finding F
 --body-file FILE`; the operator edits and submits them in GitHub.

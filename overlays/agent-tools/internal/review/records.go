@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,17 @@ type typeRun struct {
 	redCheck  bool
 	tipChecks bool
 	failures  []string
+	// denials is each call the harness refused the reviewer, from every
+	// attempt, as refusalLine writes it.
+	denials []string
+}
+
+// refusedIn keeps the calls reply says the harness refused the reviewer;
+// reply may be nil.
+func (run *typeRun) refusedIn(reply *CodexReply) {
+	if reply != nil {
+		run.denials = append(run.denials, reply.Refused...)
+	}
 }
 
 // numbered is the next number after the highest of prefix's IDs in ids.
@@ -89,6 +101,12 @@ func appendRuns(rec *record.Range, runs []*typeRun, now time.Time, findings, rou
 			round.TipChecks = "session"
 		}
 		findings = addRunOutput(rec, &round, run, n, findings)
+		round.Unverified = slices.Clip(round.Unverified)
+		for _, d := range run.denials {
+			if !slices.Contains(round.Unverified, d) {
+				round.Unverified = append(round.Unverified, d)
+			}
+		}
 		round.Dropped = append(round.Dropped, run.failures...)
 		if run.why != "" {
 			round.Dropped = append(round.Dropped, "The review could not run: "+run.why)

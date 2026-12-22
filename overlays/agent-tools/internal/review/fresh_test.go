@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,7 +182,39 @@ func securityReply(findings ...map[string]any) map[string]any {
 func (f *fixture) writeConfig(t *testing.T) {
 	t.Helper()
 	f.config(t, map[string]any{"delegate": map[string]any{"agents": "/store/review-agents.json",
-		"settings": "/store/reviewer-settings.json"}})
+		"settings": reviewerSettings(t), "commands": []string{"git", "go test"}}})
+}
+
+// reviewerSettingsJSON stands for reviewer-settings.json.
+const reviewerSettingsJSON = `{"sandbox":{"enabled":true,"filesystem":{"denyRead":["/secret"]}},"permissions":{"deny":["Read(/secret)"]}}`
+
+// reviewerSettings writes reviewerSettingsJSON to a file of t's and
+// returns its path.
+func reviewerSettings(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "reviewer-settings.json")
+	if err := os.WriteFile(file, []byte(reviewerSettingsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// claudeRun is the arguments and environment the fake claude ran agent
+// with on its nth run.
+func (f *fixture) claudeRun(t *testing.T, agent string, n int) (args, environ []string) {
+	t.Helper()
+	args = strings.Split(strings.TrimSuffix(string(must(os.ReadFile(filepath.Join(f.log, fmt.Sprintf("%s-args-%d", agent, n))))), "\x00"), "\x00")
+	environ = strings.Split(string(must(os.ReadFile(filepath.Join(f.log, fmt.Sprintf("%s-env-%d", agent, n))))), "\n")
+	return args, environ
+}
+
+// flagValue is the argument after flag in args, and whether flag is there.
+func flagValue(args []string, flag string) (string, bool) {
+	i := slices.Index(args, flag)
+	if i < 0 || i+1 >= len(args) {
+		return "", false
+	}
+	return args[i+1], true
 }
 
 // config writes agent-tools' config as settings, with f's plans directory
