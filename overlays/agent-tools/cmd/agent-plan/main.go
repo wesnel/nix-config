@@ -157,7 +157,9 @@ have (see status) is refused and writes nothing.
                      WORKTREES, BRANCHES, PULL_REQUESTS or OWNERS value, or a
                      References entry or Related link, the log does not
                      give), Related links to no file-level ID of an Org file
-                     in the plans' repository, and structure
+                     in the plans' repository, another host's claim on PLAN
+                     not yet settled, or PLAN's own claim and whether its
+                     owner settled it (also in brief), and structure
                      drift (a top-level heading but one * Plan; a section
                      not a plan's, or twice; a heading under Goal, Related or
                      Verification; a References entry without a URL; an
@@ -227,7 +229,24 @@ have (see status) is refused and writes nothing.
                      or --session) to its SESSIONS once, set it working,
                      and print the skills it works under, its open
                      follow-ups and its brief. Refused for a plan whose
-                     work was carried on, naming the plan that holds it
+                     work was carried on, naming the plan that holds it.
+                     It pulls the plans first. A plan of this host that
+                     another host claimed is first settled to that claim,
+                     as sync does, so it is refused naming the claiming
+                     plan; work logged in PLAN since the claim becomes a
+                     question in PLAN first. Another host's plan is
+                     claimed: its open work goes to a plan of this host
+                     carried from it, made the first time, with the
+                     worktree pickup runs in, which is picked up; that
+                     host settles its plan to it. It names each branch
+                     origin lacks, or says it could not check
+  withdraw PLAN      withdraw the claim of PLAN, a plan of this host that
+                     pickup took another host's plan's work into: log a
+                     withdrawn event on it, keeping its CARRIED_FROM, so
+                     the other host settles nothing to it; a later pickup
+                     claims again. Refused once the other host settled
+                     its plan to PLAN: picking PLAN up there moves the
+                     work back. It pulls the plans first
   brief PLAN         what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
                      the operator can answer now, the steps done but not
@@ -377,7 +396,10 @@ have (see status) is refused and writes nothing.
                      question DROPPED; PLAN then takes no new work. Run
                      again, it finishes a run that stopped and otherwise
                      changes nothing. Refused while a part's steps are open,
-                     and for a plan with nothing open
+                     for a plan with nothing open, for another host's
+                     plan, whose work pickup takes to this host, and,
+                     once it has settled PLAN to it, for a plan another
+                     host's pickup claimed
   related PLAN [--json]
                      the plans, any host's, related to PLAN, and why, as
                      "- hard|soft [linked] NAME (TITLE): EVIDENCE"; writes
@@ -492,7 +514,9 @@ have (see status) is refused and writes nothing.
   sync [--pull] [--settle DURATION]
                      take the other hosts' plans by fast-forwarding the
                      checked-out branch; then, if HEAD holds the remote's
-                     branch, commit this host's plan files and workstreams
+                     branch, settle the claims other hosts' pickups made on
+                     this host's plans, as a carry would, and commit this
+                     host's plan files and workstreams
                      and nothing else
                      onto it, authored by the git user.name and user.email
                      (agent-plan sync <agent-plan@HOST.invalid> where there
@@ -903,7 +927,9 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
 	case "pickup":
-		return runPickup(ctx, lastValue(sessions), stdout, report, wantPlan)
+		return runPickup(ctx, lastValue(sessions), c, positional, stdout, stderr, report)
+	case "withdraw":
+		return runWithdraw(ctx, c, positional, stdout, stderr, report)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -1214,6 +1240,9 @@ func runStatus(format string, stdout io.Writer, report func(any, error) int, wan
 		return 2
 	}
 	s, err := p.Status()
+	if err == nil {
+		s = p.WithClaims(s)
+	}
 	if err != nil || format == "json" {
 		return report(s, err)
 	}
@@ -1285,10 +1314,11 @@ func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Conf
 }
 
 // runPickup joins this session, or the one --session names, to a plan
-// carried to it, and prints what the session starts from.
-func runPickup(ctx context.Context, session string, stdout io.Writer, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
-	p, ok := wantPlan()
-	if !ok {
+// carried to it, or claims another host's plan into one of this host's,
+// as plans.Config.Pickup says, and prints what the session starts from.
+func runPickup(ctx context.Context, session string, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 1 {
+		fmt.Fprintln(stderr, "agent-plan pickup: takes one PLAN")
 		return 2
 	}
 	if session == "" {
@@ -1296,11 +1326,32 @@ func runPickup(ctx context.Context, session string, stdout io.Writer, report fun
 			session = h + ":" + id
 		}
 	}
-	out, err := p.Pickup(session, time.Now())
+	top, _ := checkout(ctx)
+	if strings.ContainsAny(top, " \t") {
+		top = ""
+	}
+	c.Pull(ctx)
+	out, err := c.Pickup(ctx, positional[0], plans.PickupOptions{Session: session, Worktree: top}, time.Now())
+	io.WriteString(stdout, out)
 	if err != nil {
 		return report(nil, err)
 	}
-	io.WriteString(stdout, out)
+	return 0
+}
+
+// runWithdraw withdraws the claim of a plan a pickup took another host's
+// plan's work into.
+func runWithdraw(ctx context.Context, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
+	if len(positional) != 1 {
+		fmt.Fprint(stderr, commandUsage("withdraw"))
+		return 2
+	}
+	c.Pull(ctx)
+	out, err := c.Withdraw(positional[0], time.Now())
+	if err != nil {
+		return report(nil, err)
+	}
+	fmt.Fprintln(stdout, out)
 	return 0
 }
 
@@ -1309,9 +1360,12 @@ func runBrief(resume bool, stdout io.Writer, report func(any, error) int, wantPl
 	if !ok {
 		return 2
 	}
-	brief, err := p.Brief(time.Now())
+	var brief string
+	var err error
 	if resume {
 		brief, err = p.ResumeBrief(time.Now(), plans.ResumeLimit)
+	} else {
+		brief, err = p.Brief(time.Now())
 	}
 	if err != nil {
 		return report(nil, err)

@@ -227,18 +227,49 @@ func loggedProperty(events []Event, item, name string) (string, bool) {
 	return value, any
 }
 
-// planHeading is the properties of file's `* Plan` heading.
+// planHeading is the properties of file's `* Plan` heading. Where that is
+// the file's first heading, as in every plan agent-plan writes, it parses
+// only up to the next heading, since the claim scan reads every other
+// host's plan's heading on each status and brief.
 func planHeading(file string) (map[string]string, error) {
 	data, err := readPlan(file)
 	if err != nil {
 		return nil, err
 	}
-	for _, h := range parseOrg(string(data)) {
+	text := string(data)
+	if hs := parseOrg(firstHeading(text)); len(hs) > 0 && hs[0].Level == 1 && sectionTitle(hs[0]) == "Plan" {
+		return hs[0].Props, nil
+	}
+	for _, h := range parseOrg(text) {
 		if h.Level == 1 && sectionTitle(h) == "Plan" {
 			return h.Props, nil
 		}
 	}
 	return map[string]string{}, nil
+}
+
+// firstHeading is text up to its second heading line, or "" where a block
+// opens before the first: a heading-shaped line inside it is no heading,
+// and only parsing the whole text tells where it ends.
+func firstHeading(text string) string {
+	seen := false
+	for i := 0; i < len(text); {
+		end := strings.IndexByte(text[i:], '\n')
+		if end < 0 {
+			end = len(text) - i
+		}
+		if !seen && blockLine.MatchString(text[i:i+end]) {
+			return ""
+		}
+		if text[i] == '*' && headingLine.MatchString(text[i:i+end]) {
+			if seen {
+				return text[:i]
+			}
+			seen = true
+		}
+		i += end + 1
+	}
+	return text
 }
 
 // PropertyDrift is a tracked property of an item's file, or the plan's

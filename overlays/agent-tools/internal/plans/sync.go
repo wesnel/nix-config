@@ -39,6 +39,9 @@ type Synced struct {
 	// Behind says why the checked-out branch was left behind origin's, so
 	// that the other hosts' latest plans are not in the plans directory.
 	Behind string `json:"behind,omitempty"`
+	// Claims say what became of the other hosts' claims on this host's
+	// plans, which sync applies.
+	Claims []string `json:"claims,omitempty"`
 }
 
 const (
@@ -313,8 +316,11 @@ func (c Config) target(ctx context.Context) (string, error) {
 // bringing the checked-out branch forward, or catching it up as catchUp
 // says. It never rebases or commits on the operator's branch, so no commit
 // of the operator's is ever sent or re-committed, whatever they do in the
-// repository meanwhile. With PullOnly it only takes the other hosts' plans,
-// and never catches up.
+// repository meanwhile. Once the branch is forward, it settles each of
+// this host's plans that another host's pickup claimed, as applyClaims
+// says, before committing, so the settled plan goes out in the same sync;
+// a checkout behind origin settles none until it is caught up. With
+// PullOnly it only takes the other hosts' plans, and never catches up.
 func (c Config) Sync(ctx context.Context, o SyncOptions) (Synced, error) {
 	ctx = context.WithoutCancel(ctx)
 	time.Sleep(o.Settle)
@@ -359,6 +365,10 @@ func (c Config) Sync(ctx context.Context, o SyncOptions) (Synced, error) {
 		}
 		return s, nil
 	}
+	// Here, too, this host's plan files are its latest, so settling them
+	// to the claims on them cannot write an older plan's settling; and the
+	// commit below sends what it wrote.
+	s.Claims = c.applyClaims("", time.Now())
 	sent, changed, err := c.commitOnto(ctx, tip)
 	if err != nil || sent == "" {
 		return s, err
@@ -775,7 +785,9 @@ func (c Config) inProgress(ctx context.Context) (string, error) {
 
 // Pull takes the other hosts' plans, quietly and briefly, as Sync's
 // PullOnly does, and gives up on anything else, including a sync in
-// progress or a repository this process may not write.
+// progress or a repository this process may not write. It settles no
+// claim: status, find and new pull through it and write nothing of their
+// own plans.
 func (c Config) Pull(ctx context.Context) {
 	ctx = context.WithoutCancel(ctx)
 	if !c.inRepo(ctx) || !c.writableGitDir(ctx) {

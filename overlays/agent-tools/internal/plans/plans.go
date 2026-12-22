@@ -174,8 +174,9 @@ type NewOptions struct {
 	// it; where it is "", the plan takes the workstream of the plan it
 	// continues, if any. A part is in its plan's and takes none.
 	Workstream string
-	// carriedFrom is the name of the plan Carry makes this one to take
-	// the work of, written as its CARRIED_FROM; where it is set, the plan
+	// carriedFrom is the name of the plan Carry, or a pickup claiming
+	// another host's plan, makes this one to take the work of, written as
+	// its CARRIED_FROM; it may name another host's plan. Where it is set, the plan
 	// is in carriedWorkstream, that plan's workstream as it stands, or in
 	// none, and Workstream is not read.
 	carriedFrom       string
@@ -554,17 +555,28 @@ func (c Config) OpenFile(arg string) (Plan, string, error) {
 	if m == nil {
 		return Plan{}, "", notPlan()
 	}
-	p := Plan{Dir: root, Name: m[1], Host: m[2], Own: m[2] == c.Host, Repo: c.repo()}
-	for _, f := range []string{p.file(""), p.log()} {
-		if info, err := os.Lstat(f); err != nil || !soleFile(info) {
-			return Plan{}, "", notPlan()
-		}
+	p, ok := c.planAt(root, m)
+	if !ok {
+		return Plan{}, "", notPlan()
 	}
 	part := m[3]
 	if part == "log" {
 		part = ""
 	}
 	return p, part, nil
+}
+
+// planAt is the plan m, planFile's match of one of its file names, in the
+// resolved plans directory root, if its own file and its log are each a
+// regular file with no other name.
+func (c Config) planAt(root string, m []string) (Plan, bool) {
+	p := Plan{Dir: root, Name: m[1], Host: m[2], Own: m[2] == c.Host, Repo: c.repo()}
+	for _, f := range []string{p.file(""), p.log()} {
+		if info, err := os.Lstat(f); err != nil || !soleFile(info) {
+			return Plan{}, false
+		}
+	}
+	return p, true
 }
 
 // item is a heading with an ID in one of a plan's files.
@@ -749,17 +761,21 @@ func newDrawer(props map[string]string) Drawer {
 // Plans are every host's plans, newest first, and the names of the plan
 // files Open refused, such as one whose log has not arrived yet. A link in
 // the plans directory is neither, even to a plan there.
-func (c Config) Plans() ([]Plan, []string, error) { return c.plans("") }
+func (c Config) Plans() ([]Plan, []string, error) {
+	return c.plans(func(string) bool { return true })
+}
 
 // ownPlans are this host's plans, newest first.
 func (c Config) ownPlans() ([]Plan, error) {
-	out, _, err := c.plans(c.Host)
+	out, _, err := c.plans(func(host string) bool { return host == c.Host })
 	return out, err
 }
 
-// plans are host's plans, or every host's for "", newest first, each
-// opened through Open, and the names of those Open refused.
-func (c Config) plans(host string) (out []Plan, failed []string, err error) {
+// plans are the plans of each host keep takes, newest first, each checked
+// as Open checks it, and the names of those Open would refuse. The plans
+// directory is resolved once for them all: each entry taken is a regular
+// file directly in it, so its own path has no link left to resolve.
+func (c Config) plans(keep func(host string) bool) (out []Plan, failed []string, err error) {
 	entries, err := os.ReadDir(c.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -776,12 +792,13 @@ func (c Config) plans(host string) (out []Plan, failed []string, err error) {
 		}
 		return 0
 	})
+	root, rootErr := filepath.EvalSymlinks(c.Dir)
 	for _, e := range entries {
 		m := planFile.FindStringSubmatch(e.Name())
-		if m == nil || host != "" && m[2] != host || m[3] != "" || !e.Type().IsRegular() {
+		if m == nil || !keep(m[2]) || m[3] != "" || !e.Type().IsRegular() {
 			continue
 		}
-		if p, err := c.Open(filepath.Join(c.Dir, e.Name())); err == nil {
+		if p, ok := c.planAt(root, m); rootErr == nil && ok {
 			out = append(out, p)
 		} else {
 			failed = append(failed, m[1])

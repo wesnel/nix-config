@@ -227,7 +227,8 @@ done one, a part or step once `done`, `verified`, `abandoned` or
 operator and the part is not ready.
 
 An ID is never reused or renumbered, along every plan the work was carried
-through: a carried item keeps its ID, and a new one continues past the
+through, except while another host's claim waits, as "Carrying and picking
+up" says: a carried item keeps its ID, and a new one continues past the
 highest of them. A step dropped from the work keeps its ID and gets an
 `abandoned` event, whose `--summary` gives the reason. Change only your own plan file, in the
 same step as what it describes: a new step (through `agent-plan step`), a
@@ -382,7 +383,8 @@ operator when the context is large or its cache cold.
 
 Only this host's plans, the files named for it, are yours to change; another
 host's beside them are read-only here, and `agent-plan` refuses to write
-them.
+them. To go on with one here, pick it up, as "Carrying and picking up"
+says.
 
 ## Carrying and picking up
 
@@ -425,6 +427,22 @@ made before the carry and the steps left to verify in the plan carried
 from. Load those skills, read the plan, and go on
 from its ready steps. A plan halted after planning is picked up as it
 stands, without a carry.
+
+Another host's plan X is picked up the same way, and claimed: pickup
+takes X's open work into a plan Z of this host carried from X, picks Z
+up, and last logs a `claimed` event on Z, writing nothing of X's; a Z
+without one is half-made, and the next pickup of X finishes it. It names
+X's branches origin lacks, which stay on X's host, or says it could not
+check. X's host settles X
+to Z at its next sync, pickup or carry of X, as a carry would, and that
+carry then refuses, naming Z; work logged in X
+since the claim first becomes a question in X. Until then, `status` and
+`brief` on either host show the claim. Meanwhile X and Z each give new
+items their own next IDs, so one ID can name different items in each:
+neither pickup nor settling copies X's over Z's, and X's stays open in X
+after settling, for you to move into Z by hand. `agent-plan withdraw Z` takes the
+claim back while X is unsettled; once X is settled to Z, picking Z up on
+X's host moves the work back.
 
 ## Questions for the operator
 

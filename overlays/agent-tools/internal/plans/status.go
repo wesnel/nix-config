@@ -81,6 +81,10 @@ type Status struct {
 	// StructureDrift are the headings of the plan's files that its
 	// structure has no place for, such as a dated section of events.
 	StructureDrift []StructureDrift `json:"structureDrift"`
+	// Claims and ClaimProblems are the plan's Claims, which only
+	// Plan.WithClaims fills, since they read every other host's plans.
+	Claims        []ClaimState `json:"claims,omitempty"`
+	ClaimProblems []string     `json:"claimProblems,omitempty"`
 }
 
 // Drift is an item whose heading keyword, File, is not Log, the one its
@@ -503,6 +507,9 @@ func (s Status) Org() string {
 			waits = append(waits, w.ID+" for "+strings.Join(w.On, ", "))
 		}
 		fmt.Fprintf(&b, "- Waiting: %s\n", strings.Join(waits, "; "))
+	}
+	for _, line := range claimLines(strings.TrimSuffix(filepath.Base(s.Plan), ".org"), s.Claims, s.ClaimProblems) {
+		fmt.Fprintf(&b, "- %s\n", line)
 	}
 	s.writeDrift(&b)
 	return b.String()

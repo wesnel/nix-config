@@ -27,6 +27,12 @@ func pickupPrompt(p Plan) string {
 // with the line to run on that host. A second run in the same session
 // changes nothing.
 func (p Plan) Pickup(session string, now time.Time) (string, error) {
+	return p.pickup(session, now, nil)
+}
+
+// pickup is Pickup, its brief taking the other hosts' claims on p from
+// scan, as claimsFrom says.
+func (p Plan) pickup(session string, now time.Time, scan *claimScan) (string, error) {
 	if !p.Own {
 		return "", refusal.New("%s is %s's plan, and only agent-plan on %s writes its files. Pick it up in a session on %s: %s", p.Name, p.Host, p.Host, p.Host, pickupLine(p.Name))
 	}
@@ -67,7 +73,7 @@ func (p Plan) Pickup(session string, now time.Time) (string, error) {
 			fmt.Fprintf(&b, "- %s %s\n", id, items[id].Title)
 		}
 	}
-	brief, err := p.Brief(now)
+	brief, err := p.brief(now, scan)
 	if err != nil {
 		return "", err
 	}

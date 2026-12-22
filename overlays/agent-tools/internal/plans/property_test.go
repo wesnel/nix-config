@@ -251,6 +251,27 @@ func TestRemoveFromProperty(t *testing.T) {
 	})
 }
 
+func TestPlanHeading(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{
+		"first":         "#+title: x\n* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n* Notes\n",
+		"after another": "#+title: x\n* Notes\n:PROPERTIES:\n:HOST: other\n:END:\n* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n",
+		"after a block holding a sample": "#+title: x\n#+begin_example\n* Plan\n:PROPERTIES:\n:HOST: other\n:END:\n** Goal\n#+end_example\n" +
+			"* Plan\n:PROPERTIES:\n:HOST: mac\n:END:\n** Goal\nG\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := t.TempDir() + "/x.org"
+			if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := planProps(t, file)["HOST"]; got != "mac" {
+				t.Errorf("HOST = %q, want mac", got)
+			}
+		})
+	}
+}
+
 // planProps are the properties of file's `* Plan` heading.
 func planProps(t *testing.T, file string) map[string]string {
 	t.Helper()

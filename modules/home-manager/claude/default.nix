@@ -523,6 +523,7 @@ with lib; let
     "link"
     "carry"
     "pickup"
+    "withdraw"
     "ask"
     "decide"
     "followup"
