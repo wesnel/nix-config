@@ -48,6 +48,9 @@ func TestSecrets(t *testing.T) {
 		{"quoted Cookie header", "curl -H 'Cookie: session=FAKE' x", "curl -H 'Cookie: [REDACTED]' x"},
 		{"curl user", "curl -u bob:FAKEPW https://x", "curl -u bob:[REDACTED] https://x"},
 		{"curl --user", "curl --user=bob:FAKEPW https://x", "curl --user=bob:[REDACTED] https://x"},
+		{"curl user starting a later line", "curl \\\n-u bob:FAKEPW https://x", "curl \\\n-u bob:[REDACTED] https://x"},
+		{"variable after another name", "Set the key: =DB_PASSWORD=hunter2= now", "Set the key: =DB_PASSWORD=[REDACTED] now"},
+		{"AWS secret key after a marked commit", "=0123456789abcdef0123456789abcdef01234567=\n" + aws, "=0123456789abcdef0123456789abcdef01234567=\n[REDACTED AWS secret key]"},
 		{"mysql password", "mysql -ubob -pFAKEPW db", "mysql -ubob -p[REDACTED] db"},
 		{"mysqldump password", "mysqldump -h x -pFAKEPW db", "mysqldump -h x -p[REDACTED] db"},
 		{"OpenAI project key", "sk-proj-" + strings.Repeat("Fa9_", 10), "[REDACTED OpenAI key]"},
@@ -72,16 +75,41 @@ func TestSecrets(t *testing.T) {
 			if got := Secrets(tc.in); got != tc.want {
 				t.Errorf("Secrets(%q) = %q, want %q", tc.in, got, tc.want)
 			}
+			if got := Cut(tc.in, Find(tc.in)); got != tc.want {
+				t.Errorf("Cut(%q, Find) = %q, want %q", tc.in, got, tc.want)
+			}
 		})
 	}
 	for _, plain := range []string{"Add the run loop", "the KEY is in the vault", "eyJ alone", "ghp_short",
-		"commit 0123456789abcdef0123456789abcdef01234567", "routeKey := x", "https://github.com/o/r.git",
+		"commit 0123456789abcdef0123456789abcdef01234567", "routeKey := x", "if key == x = y", "if key==x && other==y", "https://github.com/o/r.git",
 		"--key-file path", "the bearer of news", "the password is in the vault", "sort -u names", "git push -u origin main",
 		"mysql -p db", "author: the operator", "credential.helper=store", "sk-ant-short", strings.Repeat("ab12", 20),
 		"go test ./internal/" + strings.Repeat("Ab1", 20) + " ok"} {
 		if got := Secrets(plain); got != plain {
 			t.Errorf("Secrets(%q) = %q, want it unchanged", plain, got)
 		}
+	}
+}
+
+func TestCut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		spans []Span
+		want  string
+	}{
+		{"none", nil, "abcdef"},
+		{"out of order", []Span{{4, 5, "<2>"}, {0, 1, "<1>"}}, "<1>bcd<2>f"},
+		{"side by side", []Span{{1, 2, "<1>"}, {2, 3, "<2>"}}, "a<1><2>def"},
+		{"overlapping", []Span{{2, 5, "<2>"}, {1, 3, "<1>"}}, "a<1>f"},
+		{"one inside another", []Span{{1, 5, "<1>"}, {2, 3, "<2>"}, {4, 5, "<3>"}}, "a<1>f"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := Cut("abcdef", tc.spans); got != tc.want {
+				t.Errorf("Cut = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
