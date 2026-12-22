@@ -451,7 +451,8 @@ outcome goes against its plan item ID and in the hand-back.
 
   For a CI failure, `Review-Check: <check>` replaces the thread and bot
   trailers. For a reviewer's finding, `Review-Finding: <round>.<id>`
-  does, with the fresh review loop's round and the finding's `id`.
+  does, with the fresh review loop's round and the finding's `id`. A fixup
+  that answers several items carries each one's trailers.
 - A reply names commits by subject, never by SHA: the signing pass rewrites
   every SHA.
 - **Public replies in a loop session:** a thread qualifies when its PR is
