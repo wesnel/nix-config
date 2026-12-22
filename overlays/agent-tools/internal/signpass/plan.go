@@ -142,10 +142,7 @@ func (pl *plan) prepareSteps(ctx context.Context, base string, tips []string, be
 	if err != nil {
 		return nil, nil, 0, 0, err
 	}
-	where := map[string]checkout{}
-	for _, c := range all {
-		where[c.branch] = c
-	}
+	where := held(all)
 	for _, t := range tips {
 		prepared, signs, err := prepareStep(ctx, t, base, before, pl.Steps)
 		if err != nil {
@@ -419,8 +416,7 @@ func mainWorktree(ctx context.Context) (context.Context, error) {
 	if err != nil {
 		return ctx, err
 	}
-	first, _, _ := strings.Cut(list, "\n")
-	return git.At(ctx, strings.TrimPrefix(first, "worktree ")), nil
+	return git.At(ctx, firstWorktree(list)), nil
 }
 
 func (s *step) prepareFork(ctx context.Context, e step) (*pending, error) {
@@ -527,14 +523,22 @@ func (s *step) findFork(ctx context.Context, previous []step) {
 }
 
 func (s *step) checkWorktrees(ctx context.Context, stacked []string, where map[string]checkout) error {
-	if c, ok := where[s.Branch]; ok {
+	c, ok, err := holder(where, s.Branch)
+	if err != nil {
+		return err
+	}
+	if ok {
 		if err := checkClean(ctx, c, true); err != nil {
 			return err
 		}
 		s.Dir = c.path
 	}
 	for _, m := range stacked {
-		if c, ok := where[m]; ok {
+		c, ok, err := holder(where, m)
+		if err != nil {
+			return err
+		}
+		if ok {
 			if err := checkClean(ctx, c, false); err != nil {
 				return err
 			}
