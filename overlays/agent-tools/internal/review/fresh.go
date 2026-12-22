@@ -383,16 +383,9 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 	defer cancel()
 	// Codex's sandbox does not start inside another macOS sandbox; Codex
 	// must then not run at all, rather than run its commands unconfined.
-	vars := slices.DeleteFunc(gitenv.Without(e.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
-	vars = append(vars, "PATH="+RealDirs(e.Get("PATH")), "CODEX_HOME="+home)
-	probe := env.Command(ctx, codex, append(append([]string{"sandbox"}, confined...),
-		"-P", profile, "-C", c.Checkout, "--", "git", "rev-parse", "--verify", "HEAD")...)
-	probe.Env = vars
-	var probeErr bytes.Buffer
-	probe.Stderr = &probeErr
-	if out, err := probe.Output(); err != nil || strings.TrimSpace(string(out)) != head {
-		return nil, Unconfined(fmt.Sprintf("Codex's sandbox, confined to the worktree, could not run git there (%v: %s)",
-			err, strings.TrimSpace(probeErr.String())))
+	vars := codexVars(e, home)
+	if err := probeConfinement(ctx, codex, c.Checkout, head, confined, vars); err != nil {
+		return nil, err
 	}
 	args := append([]string{"exec", "--json", "--ignore-user-config", "--ignore-rules", "--ephemeral", "-C", c.Checkout,
 		"--output-schema", schema, "-o", reply}, confined...)
@@ -423,6 +416,30 @@ func CodexRun(ctx context.Context, c Codex) (*CodexReply, error) {
 		return nil, fmt.Errorf("codex left no reply: %w", err)
 	}
 	return &CodexReply{Text: string(data), Model: model}, nil
+}
+
+// codexVars is the environment Codex runs in: e's, less the variables
+// that aim git at a repository, with PATH's directories real and home as
+// its Codex home.
+func codexVars(e env.Env, home string) []string {
+	vars := slices.DeleteFunc(gitenv.Without(e.Environ()), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+	return append(vars, "PATH="+RealDirs(e.Get("PATH")), "CODEX_HOME="+home)
+}
+
+// probeConfinement runs git in Codex's sandbox, confined to checkout, with
+// vars as its environment. It returns an Unconfined unless git there reads
+// head.
+func probeConfinement(ctx context.Context, codex, checkout, head string, confined, vars []string) error {
+	probe := env.Command(ctx, codex, append(append([]string{"sandbox"}, confined...),
+		"-P", profile, "-C", checkout, "--", "git", "rev-parse", "--verify", "HEAD")...)
+	probe.Env = vars
+	var probeErr bytes.Buffer
+	probe.Stderr = &probeErr
+	if out, err := probe.Output(); err != nil || strings.TrimSpace(string(out)) != head {
+		return Unconfined(fmt.Sprintf("Codex's sandbox, confined to the worktree, could not run git there (%v: %s)",
+			err, strings.TrimSpace(probeErr.String())))
+	}
+	return nil
 }
 
 // codexHome makes a Codex home of one run's own in dir, the caller's
