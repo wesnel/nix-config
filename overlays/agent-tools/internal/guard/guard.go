@@ -171,6 +171,9 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 	if reason := checkSubagentStash(ctx, in); reason != "" {
 		return reason, ""
 	}
+	if in.ToolName == "EnterWorktree" {
+		return checkEnterWorktree(ctx, in), ""
+	}
 	// Claude Code's shell, where its sandbox's exclusions apply; Codex
 	// sets TurnID, and has none, nor has a headless reviewer, whose
 	// hook is --reviewer.

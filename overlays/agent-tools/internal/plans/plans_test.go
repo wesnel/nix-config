@@ -899,6 +899,28 @@ func TestFind(t *testing.T) {
 		}
 	})
 
+	t.Run("a stored symlink, by its target", func(t *testing.T) {
+		c := testConfig(t)
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, link := filepath.Join(root, "task"), filepath.Join(root, "link")
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.New(testCtx(t), NewOptions{Title: "Task", Slug: "task", Worktrees: []string{link}}, day); err != nil {
+			t.Fatal(err)
+		}
+		found, err := c.Find(FindOptions{Worktree: target})
+		if err != nil || len(found) != 1 || strings.Join(found[0].Matched, " ") != "worktree" {
+			t.Errorf("worktree stored as a symlink: %+v, %v", found, err)
+		}
+	})
+
 	// twoHosts makes a plan on this host and one of the same name on
 	// another, and returns this host's.
 	twoHosts := func(t *testing.T) (Config, Plan) {

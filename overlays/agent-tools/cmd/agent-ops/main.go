@@ -36,7 +36,9 @@ const usage = `agent-ops: harness infrastructure.
                               PostToolUseFailure hook: when the sandbox refused
                               git a write under .git/worktrees/NAME, names the
                               cd to the main checkout and EnterWorktree that
-                              let the git command run again; else prints nothing
+                              let the git command run again, or from a session
+                              in another worktree the agent-spawn that starts a
+                              fresh session there; else prints nothing
   mcp                         serve the GitHub and review commands an agent runs (open,
                               stack, link, push, threads, reply --from, draft-comment, request,
                               status, ci, logs, wait, sign-check, end; agent-review,

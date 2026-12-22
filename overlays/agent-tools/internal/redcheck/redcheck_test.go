@@ -81,14 +81,20 @@ func nulled(paths []string) string {
 }
 
 // check runs Do on HEAD of /repo, the change, with suite. git answers as
-// 2.56.0 did a repository of that change, from a git directory the test
-// makes, since Do adds its worktrees there; the commands run in those
-// directories, which no git fills. In place of the tree checkout writes,
-// checking the commit out there writes a file named fixed, which a test
-// command reads as the change being there.
+// 2.56.0 did a repository of that change, whose git directory cannot be
+// written, as in Claude Code's sandbox. Do makes its checkouts under
+// TMPDIR, and the commands run in those directories, which no git fills.
+// In place of the tree checkout writes, checking the commit out there
+// writes a file named fixed, which a test command reads as the change being
+// there, once the checkout's alternates file names the repository's
+// objects. Do leaves nothing in TMPDIR.
 func (c change) check(t *testing.T, suite Suite) *Result {
 	t.Helper()
-	common := t.TempDir()
+	common, tmp := t.TempDir(), t.TempDir()
+	if err := os.Chmod(common, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(common, 0o755) }) //nolint:errcheck,gosec // lets TempDir's cleanup remove it
 	diff := []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
 	script := gittest.Script(t,
 		gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--show-toplevel"}, Stdout: "/repo\n"},
@@ -99,30 +105,38 @@ func (c change) check(t *testing.T, suite Suite) *Result {
 		gittest.Reply{Args: append(slices.Clone(diff), "--diff-filter=D", parentID, commitID, "--"), Stdout: nulled(c.deleted)},
 		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID, "--"), Stdout: nulled(c.tests)},
 		gittest.Reply{Args: append(slices.Clone(diff), parentID, commitID), Stdout: nulled(c.changed)},
-		gittest.Reply{Args: []string{"-C", "/repo", "worktree", "add", "--quiet", "--detach"}},
-		gittest.Reply{Args: []string{"-C", "/repo", "worktree", "remove", "--force", "--force"}},
-		gittest.Reply{Args: []string{"-C", "WT", "rev-parse", "--path-format=absolute", "--git-dir"}, Stdout: common + "/worktrees/wt\n"},
+		// A SHA-256 repository, whose objects only a SHA-256 checkout reads.
+		gittest.Reply{Args: []string{"-C", common, "rev-parse", "--show-object-format"}, Stdout: "sha256\n"},
+		gittest.Reply{Args: []string{"-C", "WT", "init", "--object-format=sha256", "--quiet"}},
 		gittest.Reply{Args: []string{"-C", "WT", "restore", "--source", commitID, "--staged", "--worktree", "--"}},
-		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--force", "--detach", commitID}},
+		gittest.Reply{Args: []string{"-C", "WT", "checkout", "--quiet", "--force", "--detach"}},
 		gittest.Reply{Args: []string{"-C", "WT", "clean", "-ffdxq"}},
 	)
-	worktrees := filepath.Join(common, "red-check") + string(filepath.Separator)
+	worktrees := filepath.Join(tmp, "red-check-")
 	answer := func(dir string, environ []string, stdin []byte, args []string) ([]byte, string, int) {
 		if len(args) > 1 && args[0] == "-C" && strings.HasPrefix(args[1], worktrees) {
 			wt := args[1]
 			args = append([]string{"-C", "WT"}, args[2:]...)
-			if slices.Equal(args[2:], []string{"checkout", "--quiet", "--force", "--detach", commitID}) {
+			// The checkout finds the commit only through an alternates
+			// file naming the repository's objects.
+			alternates, _ := os.ReadFile(filepath.Join(wt, ".git", "objects", "info", "alternates"))
+			if slices.Equal(args[2:], []string{"checkout", "--quiet", "--force", "--detach", commitID}) &&
+				string(alternates) == filepath.Join(common, "objects")+"\n" {
 				write(t, wt, "fixed", "")
 			}
 		}
 		return script(dir, environ, stdin, args)
 	}
-	r, err := Do(git.Fake(t.Context(), answer), "HEAD", Options{Dir: "/repo", Suites: []Suite{suite}})
+	ctx := env.With(t.Context(), env.From(t.Context()).Set("TMPDIR="+tmp))
+	r, err := Do(git.Fake(ctx, answer), "HEAD", Options{Dir: "/repo", Suites: []Suite{suite}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(r.Commits) != 1 {
 		t.Fatalf("%d commits checked, want 1", len(r.Commits))
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("TMPDIR holds %d entries after Do, want none", len(left))
 	}
 	return r
 }
@@ -229,6 +243,24 @@ func TestVerdict(t *testing.T) {
 		if c.Verdict != NoTestFiles || r.Exit() != ExitUnproven || len(c.Suites) != 0 ||
 			c.Why != "no test files changed, or the commit deletes every test file of each suite whose commands hold {packages}" {
 			t.Errorf("verdict %s (%q), exit %d, suites %+v", c.Verdict, c.Why, r.Exit(), c.Suites)
+		}
+	})
+}
+
+// Scratch repositories go under the context's TMPDIR, else /tmp.
+func TestScratchParent(t *testing.T) {
+	t.Parallel()
+	t.Run("TMPDIR", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if got := scratchParent(env.With(t.Context(), env.New(dir, "TMPDIR="+dir))); got != dir {
+			t.Errorf("scratchParent = %q, want %q", got, dir)
+		}
+	})
+	t.Run("no TMPDIR", func(t *testing.T) {
+		t.Parallel()
+		if got := scratchParent(env.With(t.Context(), env.New(t.TempDir()))); got != "/tmp" {
+			t.Errorf("scratchParent = %q, want /tmp", got)
 		}
 	})
 }

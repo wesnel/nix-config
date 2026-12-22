@@ -44,7 +44,9 @@ program. LFS files stay pointers (GIT_LFS_SKIP_SMUDGE=1).
 Writes JSON on stdout: branch, base (the full ref), commit, worktree and
 recovered, and on stderr the next steps of a Claude Code coordinator: enter
 the worktree with EnterWorktree's path from the main checkout and leave it
-keeping it, then record it in the plan with agent-plan set. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
+keeping it, then record it in the plan with agent-plan set. A session already
+in another task worktree cannot enter it, so start a fresh one there with
+agent-spawn. Exit status: 0 made, 2 refused or a usage error, 1 otherwise.
 `
 
 func main() {

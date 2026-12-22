@@ -316,6 +316,82 @@ func mainCheckoutRefusal(ctx context.Context, e editPath, opened []string) strin
 	return "This edits the repository's main checkout. Create a task worktree at an absolute path outside this checkout (`git worktree add --no-track /ABSOLUTE/PATH -b BRANCH origin/HEAD`)."
 }
 
+// checkEnterWorktree returns why in, a Claude Code EnterWorktree call, may
+// not enter its worktree, or "". Entering grants the session writes to the
+// worktree's git directory, so it is refused where the newest plan of
+// this host naming the worktree does not name this session, or where
+// OWNERS gives it to an agent other than main and the caller. A worktree
+// no plan names is allowed, so a session enters its new worktree before
+// `agent-plan new` records it. The worktree is the call's path, or, for
+// its name, that name under .claude/worktrees of the repository's main
+// checkout, where Claude Code creates or resumes it. Every place that
+// checkout may be is checked, whether or not the worktree exists yet: the
+// parent of in.Cwd's git common directory, and in.Cwd's toplevel where
+// in.Cwd is in the main checkout, which differ when the main checkout's
+// .git is a file naming a git directory elsewhere. Finding them runs git.
+func checkEnterWorktree(ctx context.Context, in input) string {
+	var args struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(in.ToolInput, &args) != nil {
+		return unreadable
+	}
+	switch {
+	case args.Path != "":
+		path := args.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(in.Cwd, path)
+		}
+		return enterRefusal(ctx, in, resolved(path))
+	case args.Name != "":
+		opened, ok := openedRepo(ctx, in.Cwd)
+		if !ok || len(opened) < 3 || filepath.Base(opened[1]) != ".git" {
+			return fmt.Sprintf("The guard cannot find the repository of %s, so it cannot tell whose worktree %q is. "+
+				"Enter the worktree by its path.", in.Cwd, args.Name)
+		}
+		mains := []string{filepath.Dir(opened[1])}
+		if opened[0] == opened[1] && opened[2] != mains[0] {
+			mains = append(mains, opened[2])
+		}
+		for _, main := range mains {
+			if why := enterRefusal(ctx, in, resolved(filepath.Join(main, ".claude", "worktrees", args.Name))); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+// enterRefusal returns why in may not enter the worktree at path, a path
+// with its symlinks resolved, or "".
+func enterRefusal(ctx context.Context, in input, path string) string {
+	conf, err := loadPlans(ctx)
+	if err != nil {
+		return fmt.Sprintf("The guard cannot read the plans configuration: %v, so it cannot tell whose worktree %s is. Ask the operator to repair it.", err, path)
+	}
+	owners, err := conf.Owners()
+	if err != nil {
+		return fmt.Sprintf("The guard cannot read the plans' owners: %v. Ask the operator to repair the plans before entering %s.", err, path)
+	}
+	for wt, agent := range owners {
+		if resolved(wt) == path && agent != plans.MainAgent && agent != in.AgentID {
+			return fmt.Sprintf("The worktree %s belongs to agent %s (OWNERS in its plan), so this session may not enter it. "+
+				"Send the work to that agent.", path, agent)
+		}
+	}
+	association, err := associatedPlan(*conf, in.SessionID, path)
+	if err != nil {
+		return fmt.Sprintf("The guard cannot read worktree associations: %v. Ask the operator to repair the plans before entering %s.", err, path)
+	}
+	if association != nil && (in.SessionID == "" || !slices.Contains(association.Matched, "session")) {
+		return fmt.Sprintf("The newest plan naming the worktree %s, %s, does not name this session, so this session may not "+
+			"enter it. Work in your own task worktree; for an intentional continuation, add this session to that plan first.",
+			path, association.Plan)
+	}
+	return ""
+}
+
 func associatedPlan(c plans.Config, session, top string) (*plans.Found, error) {
 	found, err := c.Find(plans.FindOptions{Session: session, Worktree: top})
 	if err != nil {

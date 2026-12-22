@@ -75,7 +75,9 @@ with `git task-worktree <branch> <base>`, a command of its own, which runs
 outside the sandbox; an existing branch is its own base. In Claude Code,
 move the session into it with EnterWorktree's `path`. EnterWorktree refuses
 a worktree a Bash `cd` made the current directory, so `cd` to the main
-checkout first, as a command of its own. In the worktree, run each
+checkout first, as a command of its own. A session working in one task
+worktree cannot enter, or commit in, another: start each further task in
+a fresh session in its own worktree with `agent-spawn`. In the worktree, run each
 command that names git alone, with literal arguments: Claude Code refuses a
 loop, `$(...)`, heredoc or `$?` whose text holds `git` anywhere, the
 scratchpad's path included, and a plain command naming git twice. Record

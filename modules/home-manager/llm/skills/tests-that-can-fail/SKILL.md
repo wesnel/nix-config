@@ -110,7 +110,7 @@ red, and the failure points at what broke. Everything below follows from that.
   the code it covers.
 - Once committed, show the red run again with `git red-check` where it is
   installed: `git red-check` for HEAD, `git red-check --fixups BASE..HEAD`
-  for a branch's fixups. In a throwaway worktree it runs the tests without
+  for a branch's fixups. In a throwaway checkout it runs the tests without
   the commit's other changes, where they must fail, and with them, where
   they must pass. Exit 0 is that evidence. Exit 3 means the tests pass
   without the change or fail with it: fix the tests. Exit 4 means the

@@ -46,7 +46,7 @@ func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 		if !runsGit(ctx, args.Command, 0) {
 			return 0
 		}
-		if hint := worktreeRefusal(in.Error); hint != "" {
+		if hint := worktreeRefusal(in.Error, in.Cwd); hint != "" {
 			json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]string{
 				"hookEventName": in.Event, "additionalContext": hint}})
 		}
@@ -85,14 +85,18 @@ func post(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
 // under a linked worktree's git directory, MAIN/.git/worktrees/NAME, with
 // "Operation not permitted" after the path on the same line, as git's
 // lock and state-directory errors print it. Claude Code's sandbox lets a
-// session write there only for a worktree it entered with EnterWorktree,
-// which refuses a worktree a Bash cd made the current directory: hence the
-// cd to MAIN first. It returns the line naming the fix, or "" when no line
-// holds such a refusal or NAME is no worktree git knows, as when `git
-// worktree add` was refused, which entering cannot fix. The worktree's path
-// comes from the gitdir file git keeps for it, since NAME need not be the
-// worktree's directory's name.
-func worktreeRefusal(text string) string {
+// session write there only for a worktree it entered with EnterWorktree.
+// From the launch directory EnterWorktree takes any registered worktree but
+// refuses one a Bash cd made the current directory, hence the cd to MAIN
+// first. From inside another linked worktree, cwd's, it switches only to
+// worktrees under the repository's own .claude/worktrees, so the task goes
+// to a fresh session that agent-spawn starts in the worktree instead. It
+// returns the line naming the fix, or "" when no line holds such a refusal
+// or NAME is no worktree git knows, as when `git worktree add` was
+// refused, which entering cannot fix. The worktree's path comes from the
+// gitdir file git keeps for it, since NAME need not be the worktree's
+// directory's name.
+func worktreeRefusal(text, cwd string) string {
 	const marker = "/.git/worktrees/"
 	for _, line := range strings.Split(text, "\n") {
 		at := strings.Index(line, marker)
@@ -123,10 +127,47 @@ func worktreeRefusal(text string) string {
 		if !filepath.IsAbs(worktree) {
 			worktree = filepath.Join(gitDir, worktree)
 		}
+		if own := linkedWorktreeAdmin(cwd); own != "" && own != gitDir {
+			return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
+				"git directory only once it has entered that worktree, and a session working in another worktree "+
+				"cannot enter it. Leave that task to a fresh session: write its prompt to a file under $TMPDIR, then run "+
+				"`agent-spawn --harness claude --dir %s --prompt-file FILE` alone on its command line, as the "+
+				"agent-spawn skill says; do not hand the commit to the operator.", gitDir, shellQuote(worktree))
+		}
 		return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
 			"git directory only once it has entered that worktree. Run `cd %s` as a command of its own, then "+
 			"EnterWorktree with path %s, then run the git command again; do not hand the commit to the operator.",
 			gitDir, shellQuote(main), worktree)
+	}
+	return ""
+}
+
+// linkedWorktreeAdmin is the git directory of the linked worktree holding
+// dir, MAIN/.git/worktrees/NAME as its .git file names it, or "" when dir
+// is in a main checkout, a submodule or no repository.
+func linkedWorktreeAdmin(dir string) string {
+	for d := filepath.Clean(dir); filepath.IsAbs(d); d = filepath.Dir(d) {
+		info, err := os.Lstat(filepath.Join(d, ".git"))
+		switch {
+		case err == nil && info.IsDir():
+			return ""
+		case err == nil && info.Mode().IsRegular():
+			body, err := os.ReadFile(filepath.Join(d, ".git"))
+			admin, ok := strings.CutPrefix(strings.TrimSpace(string(body)), "gitdir: ")
+			if err != nil || !ok {
+				return ""
+			}
+			if !filepath.IsAbs(admin) {
+				admin = filepath.Join(d, admin)
+			}
+			if filepath.Base(filepath.Dir(admin)) != "worktrees" {
+				return ""
+			}
+			return filepath.Clean(admin)
+		}
+		if d == filepath.Dir(d) {
+			return ""
+		}
 	}
 	return ""
 }
