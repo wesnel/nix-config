@@ -63,7 +63,7 @@ var tools = []tool{
 	{
 		name:        "lima_dev_job_cancel",
 		description: "Cancel a managed VM job, killing its command",
-		approval:    read,
+		approval:    confirm,
 		schema:      object(map[string]any{"job": map[string]any{"type": "string"}}, "job"),
 		call:        callJobCancel,
 	},

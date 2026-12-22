@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,22 @@ func AuthorizeGitStage(ctx context.Context, session, agent, worktree string) err
 	}
 	if reason != "" {
 		return fmt.Errorf("Git stage ownership: %s", reason)
+	}
+	return nil
+}
+
+// CheckGitStagePaths applies the credential boundary before either the
+// hook issues a grant or the broker starts its confined child. The child
+// still needs filesystem denials because paths can change after this check.
+func CheckGitStagePaths(ctx context.Context, worktree string, paths []string) error {
+	for _, path := range paths {
+		if !filepath.IsLocal(path) || filepath.Clean(path) != path || path == "." {
+			return errors.New("Scoped Git staging takes literal worktree-relative file paths")
+		}
+		absolute := filepath.Join(worktree, path)
+		if IsCredential(ctx, absolute) || IsCredential(ctx, physical(absolute)) {
+			return errors.New(secretRead)
+		}
 	}
 	return nil
 }
@@ -77,6 +94,11 @@ func checkOwner(ctx context.Context, in input, edits []editPath, conf *plans.Con
 			owners[wt] = agent
 		}
 	}
+	if in.AgentID != "" && in.ToolName == gitStageTool {
+		if reason := checkStageOwner(ctx, in.AgentID, paths, owners); reason != "" {
+			return reason
+		}
+	}
 	if in.AgentID != "" {
 		return subagentEdits(ctx, in.AgentID, paths, owners, c.Dir)
 	}
@@ -92,6 +114,16 @@ func checkOwner(ctx context.Context, in input, edits []editPath, conf *plans.Con
 		}
 		if reason := checkAssociatedWorktree(ctx, e, in, c, confErr, owners); reason != "" {
 			return reason
+		}
+	}
+	return ""
+}
+
+func checkStageOwner(ctx context.Context, agent string, paths []string, owners map[string]string) string {
+	for _, path := range paths {
+		top, _ := worktreeOf(ctx, path)
+		if top == "" || owners[top] != agent {
+			return "Scoped Git staging requires a task worktree assigned to this agent. Have the coordinator assign it with `agent-plan own PLAN --worktree WORKTREE --agent AGENT` before staging."
 		}
 	}
 	return ""
@@ -139,10 +171,14 @@ func editPaths(ctx context.Context, in input) ([]editPath, []unreadRun, string) 
 	switch in.ToolName {
 	case gitStageTool:
 		var args struct {
-			Worktree string `json:"worktree"`
+			Worktree string   `json:"worktree"`
+			Paths    []string `json:"paths"`
 		}
 		if json.Unmarshal(in.ToolInput, &args) != nil || !filepath.IsAbs(args.Worktree) {
 			return nil, nil, "The Git stage operation needs an absolute worktree path."
+		}
+		if err := CheckGitStagePaths(ctx, args.Worktree, args.Paths); err != nil {
+			return nil, nil, err.Error()
 		}
 		return []editPath{{path: physical(args.Worktree)}}, nil, ""
 	case "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch":
@@ -200,7 +236,7 @@ func checkAssociatedWorktree(ctx context.Context, e editPath, in input, c plans.
 	if findErr != nil {
 		return fmt.Sprintf("The guard cannot read worktree associations: %v. Ask the operator to repair the plans before editing.", findErr)
 	}
-	if association == nil && owners[top] == "" && len(opened) > 0 && !slices.ContainsFunc(opened, func(path string) bool {
+	if in.ToolName != gitStageTool && association == nil && owners[top] == "" && len(opened) > 0 && !slices.ContainsFunc(opened, func(path string) bool {
 		return !slices.ContainsFunc(scratchRoots(env.From(ctx)), func(root string) bool { return within(path, root) })
 	}) {
 		return ""

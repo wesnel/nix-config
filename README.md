@@ -294,24 +294,28 @@ Codex's sandbox hides the gh login and the reviewers' logins from every
 command, approved or not, so in Codex `agent-pr`'s GitHub commands and
 `agent-review` run as the tools of `agent-ops mcp`, an MCP server Codex
 starts as a process of its own outside that sandbox, registered as
-`agent_ops`. Its command tools take typed arguments and run in the
-worktree their call names. Routine `agent-plan` tools use inline text and
+`agent_ops`. Its tools take typed arguments. Tools operating on a checkout
+take a worktree; `github_*` reads take repository or profile inputs instead.
+Routine `agent-plan` tools use inline text and
 the CLI's plan-directory checks; Codex preapproves their explicit catalog
 in `overlays/agent-tools/cmd/agent-ops/plan-tools.json`. Ownership reassignment
 (`agent-plan own`) remains an approved shell command because it changes
-the edit guard's worktree boundary. Other server tools prompt, with file inputs
-confined to the worktree. A Codex review loop preapproves its named agent_ops
+the edit guard's worktree boundary. Codex also preapproves the audited reads in
+`read-tools.json`, plus agent spawning and scoped staging where enabled. Other server tools prompt,
+with file inputs confined to the worktree. A Codex review loop preapproves its named agent_ops
 tools for that session. Shell plan writes also prompt.
 Its `git_stage` tool stages literal paths in a task worktree the caller
 owns without giving commands write access to the shared Git metadata: the
 guard's hook adds a one-use grant to the call, the server checks it and
-the worktree's ownership again, stages in a private index and object
-directory with a Git child in a Codex sandbox profile of its own, run
+the worktree's ownership again, rejects credential paths and aliases,
+stages in a private index and object
+directory with a Git child in a Codex sandbox profile of its own that retains
+the effective Codex filesystem denials from an immutable policy file, run
 only once a probe in that sandbox cannot write the repository, and installs only those
 paths' entries and their verified blobs under `index.lock`. It refuses
 every call unless `wgn.home.codex.gitStage` is on; that option says what
 must pass on the machine before turning it on.
-Its GitHub read tools take a repository name without a checkout: `github_pr_view`
+The following GitHub read tools take a repository name without a checkout: `github_pr_view`
 returns a PR's description and discussion, `github_pr_diff` its unified
 diff with base and head SHAs, and `github_file` a text file at a full
 commit SHA. Reads refuse redirects and responses over 16 MiB; a diff
@@ -920,9 +924,10 @@ listed server's inventory are denied until reviewed.
 Every tool of a server it does not list asks you first in Claude
 Code, and is denied in Codex and to reviewers, but for `agent_ops`
 (`agent-ops mcp`): the guard delegates approvals to Codex, which preapproves
-the routine plan-tool catalog and prompts for other calls outside a Codex
-review-loop session. For `git_stage` the guard answers `allow` with the
-call's grant added, after the same ownership check as a file edit. Each
+the routine plan-tool and read catalogues, plus enabled agent spawning and scoped staging, and
+prompts for other calls outside a Codex review-loop session. For `git_stage`
+the guard answers `allow` with the call's grant added after checking task-worktree
+ownership. Each
 refusal says what to do instead. Each reviewer agent, defined in `modules/home-manager/claude/agents`
 with only Read, Bash and StructuredOutput, also runs `agent-ops guard
 --reviewer` from its own definition, which keeps it to reading in any
@@ -998,9 +1003,10 @@ Options in parentheses are off by default. Each server serves only
 the tools listed for it in the guard's `mcp.json`. In Claude Code those
 lists are also permission rules generated from `mcp.json`: each server's
 reads and preapproved guest writes allowed, its confirmed writes asked, and the guard still refuses any
-other tool on a listed server. Linear, Parallels and Lima calls use Codex's
-native per-call approval; Codex gets the other remote servers' reads alone. Reviewers
-get reads alone.
+other tool on a listed server. Codex preapproves those same catalogued reads
+and explicitly authorized debugging writes, with a prompt default. Linear,
+Parallels and Lima confirmed writes use native per-call approval; Codex gets
+the other remote servers' reads alone. Reviewers get reads alone.
 
 ngrok enables Parallels. It requires an installed Parallels Desktop, and
 guest commands require Parallels Tools inside Windows. The server can discover

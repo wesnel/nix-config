@@ -58,6 +58,9 @@ func TestMCPTools(t *testing.T) {
 		{"Lima stop asks", []string{"--baseline"}, claude("mcp__lima__lima_stop"), ask, "Lima"},
 		{"Lima stop uses native Codex approval", []string{"--baseline"}, codex("mcp__lima__lima_stop"), "", ""},
 		{"Lima stop from a reviewer", []string{"--reviewer"}, codex("mcp__lima__lima_stop"), deny, "reviewer only reads"},
+		{"Lima cancellation asks", []string{"--baseline"}, claude("mcp__lima__lima_dev_job_cancel"), ask, "Lima"},
+		{"Lima cancellation uses native Codex approval", []string{"--baseline"}, codex("mcp__lima__lima_dev_job_cancel"), "", ""},
+		{"Lima cancellation from a reviewer", []string{"--reviewer"}, codex("mcp__lima__lima_dev_job_cancel"), deny, "reviewer only reads"},
 		{"Lima exec refused", []string{"--baseline"}, codex("mcp__lima__lima_exec"), deny, "lima_exec"},
 		{"Lima deletion", []string{"--baseline"}, codex("mcp__lima__lima_delete"), deny, "lima_delete"},
 		{"Parallels read", []string{"--baseline"}, claude("mcp__parallels__parallels_list_vms"), "", ""},
@@ -105,7 +108,7 @@ func TestMCPTools(t *testing.T) {
 		{"unlisted plugin server asks", []string{"--baseline"}, claude("mcp__plugin_x_files__write_file"), ask, "mcp.json"},
 		{"unlisted server from Codex", []string{"--baseline"}, codex("mcp__somewhere__get_thing"), deny, "mcp.json"},
 		{"unlisted server from a reviewer", []string{"--reviewer"}, claude("mcp__somewhere__get_thing"), deny, "mcp.json"},
-		// agent-ops mcp, whose every call Codex asks the operator about itself.
+		// agent-ops mcp delegates confirmation to Codex's per-tool policy.
 		{"ops tool from Codex", []string{"--baseline"}, codex("mcp__agent_ops__agent_pr_push"), "", ""},
 		{"ops tool asks in Claude Code", []string{"--baseline"}, claude("mcp__agent_ops__agent_pr_push"), ask, "confirms each call"},
 		{"ops tool from a reviewer", []string{"--reviewer"}, codex("mcp__agent_ops__agent_pr_threads"), deny, "reviewer only reads"},

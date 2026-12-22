@@ -976,21 +976,57 @@
 
       checks.${darwinOnly "codex-rules"} = let
         ngrok = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
+        stagingDisabled =
+          (self.darwinConfigurations.ngrok.extendModules {
+            modules = [{home-manager.users.${darwinSystems.ngrok.username}.wgn.home.codex.gitStage = pkgs.lib.mkForce false;}];
+          }).config.home-manager.users.${
+            darwinSystems.ngrok.username
+          };
+        alternateProfile =
+          (self.darwinConfigurations.ngrok.extendModules {
+            modules = [
+              {
+                home-manager.users.${darwinSystems.ngrok.username}.wgn.home.codex.sandbox = pkgs.lib.mkForce (ngrok.wgn.home.codex.sandbox
+                  // {
+                    default_permissions = "stage-test";
+                    permissions.stage-test =
+                      ngrok.wgn.home.codex.sandbox.permissions.wgn
+                      // {
+                        filesystem = ngrok.wgn.home.codex.sandbox.permissions.wgn.filesystem // {"/synthetic-stage-denial" = "deny";};
+                      };
+                  });
+              }
+            ];
+          }).config.home-manager.users.${
+            darwinSystems.ngrok.username
+          };
+        selectedFilesystem = home: let
+          sandbox = home.wgn.home.codex.sandbox;
+        in
+          sandbox.permissions.${sandbox.default_permissions}.filesystem;
       in
         assert pkgs.lib.assertMsg (builtins.elem "${ngrok.xdg.stateHome}/agent-tools/git-authorizations" ngrok.wgn.home.llm.sandbox.deniedReads)
         "Git authorization grants must be inaccessible to sandboxed commands";
+        assert pkgs.lib.assertMsg (!self.homeConfigurations.devbox.config.wgn.home.codex.gitStage)
+        "Scoped staging must remain disabled on hosts without native validation";
           pkgs.runCommand "codex-rules" {
             nativeBuildInputs = [pkgs.bash];
             activation = ngrok.home.activation.codexRules.data;
             opsActivation = ngrok.home.activation.codexOpsServer.data;
+            opsDisabledActivation = stagingDisabled.home.activation.codexOpsServer.data;
+            opsAlternateActivation = alternateProfile.home.activation.codexOpsServer.data;
+            opsProfile = builtins.toJSON (selectedFilesystem ngrok);
+            opsAlternateProfile = builtins.toJSON (selectedFilesystem alternateProfile);
             statusLineActivation = ngrok.home.activation.codexStatusLine.data;
             otelActivation = ngrok.home.activation.codexOtel.data;
             otelUrl = ngrok.wgn.home.otel-collector.url;
             sandboxParentsActivation = self.homeConfigurations.devbox.config.home.activation.codexSandboxParents.data or "";
-            passAsFile = ["activation" "opsActivation" "statusLineActivation" "otelActivation" "sandboxParentsActivation"];
+            passAsFile = ["activation" "opsActivation" "opsDisabledActivation" "opsAlternateActivation" "opsProfile" "opsAlternateProfile" "statusLineActivation" "otelActivation" "sandboxParentsActivation"];
           } ''
             ${pkgs.lib.getExe' nixChecks "codex-rules-tests"} -activation "$activationPath"
-            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsActivationPath" -git-stage -profile "$opsProfilePath"
+            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsDisabledActivationPath"
+            ${pkgs.lib.getExe' nixChecks "codex-ops-tests"} -activation "$opsAlternateActivationPath" -git-stage -profile "$opsAlternateProfilePath"
             ${pkgs.lib.getExe' nixChecks "codex-statusline-tests"} -activation "$statusLineActivationPath"
             ${pkgs.lib.getExe' nixChecks "codex-otel-tests"} -activation "$otelActivationPath" -url "$otelUrl"
             ${pkgs.lib.getExe' nixChecks "codex-sandbox-parent-tests"} -activation "$sandboxParentsActivationPath"

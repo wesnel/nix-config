@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +10,39 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitstage"
+	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
+
+func TestGitStageCredentialPaths(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{".env", "nested/.env.production", "denied.txt", "README.md"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			root := realTempDir(t)
+			config := filepath.Join(root, "agent-tools", "config.json")
+			if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(map[string]any{"guard": map[string]any{"credentialPaths": []string{filepath.Join(root, "denied.txt")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(config, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := env.With(t.Context(), env.New(root, append(hostpaths.TestBaked(root, filepath.Join(root, "state")), "HOME="+root)...))
+			var out, stderr bytes.Buffer
+			code := gitStage(ctx, root, []string{path}, &out, &stderr)
+			want := "credential"
+			if path == "README.md" {
+				want = "off on this machine"
+			}
+			if code == 0 || out.Len() != 0 || !strings.Contains(stderr.String(), want) {
+				t.Fatalf("exit %d, output %q, error %q; want %s refusal", code, out.String(), stderr.String(), want)
+			}
+		})
+	}
+}
 
 // realTempDir is a temporary directory without symlinks on its path, which
 // staging requires of its private directory; $TMPDIR may be one, such as
