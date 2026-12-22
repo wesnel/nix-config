@@ -86,13 +86,13 @@ A review loop over a stack, which the operator starts with
   Assign the worktree before the sub-agent starts writing:
 
   ```sh
-  agent-plan own PLAN --worktree ~/.claude/worktrees/<repo>/<branch> --agent <agent ID>
+  agent-plan own PLAN --worktree <main checkout>/.claude/worktrees/<branch> --agent <agent ID>
   ```
 
   Once the sub-agent has stopped, hand the worktree back to yourself:
 
   ```sh
-  agent-plan own PLAN --worktree <worktrees>/<repo>/<branch> --agent main
+  agent-plan own PLAN --worktree <main checkout>/.claude/worktrees/<branch> --agent main
   ```
 
   The guard refuses a sub-agent's

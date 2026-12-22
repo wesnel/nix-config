@@ -68,12 +68,12 @@ sub-agents as the `coordinate-subagents` skill says.
 Before the first repository edit, use a linked task worktree. For new
 independent work, create a unique branch based on the remote-tracking
 default branch; for a requested existing change, use its branch. Task
-worktrees live at `~/.claude/worktrees/<repo>/<branch>`, the one directory
-outside the working directory that Claude Code's and Codex's sandboxes both
-write, so a plan begun in one harness continues in the other. Create one
-with `git task-worktree <branch> <base>`, a command of its own, which runs
-outside the sandbox; an existing branch is its own base. In Claude Code,
-move the session into it with EnterWorktree's `path`. EnterWorktree refuses
+worktrees live at `<main checkout>/.claude/worktrees/<branch>`, which
+Claude Code enters without an approval prompt (one outside it asks every
+time) and git ignores. Create one with `git task-worktree <branch>
+<base>`, a command of its own, which runs outside the sandbox; an
+existing branch is its own base. In Claude Code, move the session into it
+with EnterWorktree's `path`. EnterWorktree refuses
 a worktree a Bash `cd` made the current directory, so `cd` to the main
 checkout first, as a command of its own. A session working in one task
 worktree cannot enter, or commit in, another: start each further task in
@@ -84,8 +84,8 @@ scratchpad's path included, and a plain command naming git twice. Record
 the worktree and this session in the plan. An explicitly assigned task
 worktree may be reused; an intentional continuation adds its session to
 that plan. Independent tasks use separate worktrees, even when each has
-only one agent. Leave the main checkout's branch and files as the operator
-left them.
+only one agent. Leave the main checkout's branch and files, its
+`.claude/worktrees` aside, as the operator left them.
 
 ## Know which branch you are on
 

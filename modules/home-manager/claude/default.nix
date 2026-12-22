@@ -620,10 +620,11 @@ with lib; let
     #   rule below take them all.
     # - git task-worktree: `git worktree add` writes the repository's
     #   .git/worktrees, which the sandbox denies. It writes only a new
-    #   branch and its worktree under wgn.home.llm.sandbox.worktrees, takes
-    #   a branch name git accepts and a ref as its base, and runs git
-    #   without the repository's hooks or fsmonitor, refusing repository
-    #   config that names a program.
+    #   branch, its worktree under the main checkout's .claude/worktrees
+    #   and, where git does not yet ignore that directory, a line in
+    #   .git/info/exclude; it takes a branch name git accepts and a ref as
+    #   its base, and runs git without the repository's hooks or
+    #   fsmonitor, refusing repository config that names a program.
     # - agent-pr's GitHub commands and agent-plan's writes: neither takes a
     #   program or a host from its arguments. The guard refuses a file
     #   argument that names a credential (wgn.home.llm.guard.credentialPaths,
