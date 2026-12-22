@@ -13,9 +13,11 @@ import (
 	"time"
 
 	shared "github.com/wesnel/agent-tools/internal/availability"
+	"github.com/wesnel/agent-tools/internal/checkedfile"
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/guard"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -30,7 +32,7 @@ const Usage = `usage: agent-review [--reviewer TYPE]... [--plan PLAN [--part P]]
        agent-review show SOURCE                                      (see agent-review show -h)
        agent-review settle SOURCE FINDING OUTCOME [--target X] [--reason-file F]
        agent-review --print-prompt [--reviewer TYPE] [--plan PLAN [--part P]] [--items FILE]
-                    [--red-check FILE] [--description FILE] SOURCE
+                    [--red-check FILE] [--description FILE] [--out FILE] SOURCE
 
 Reviews SOURCE with reviewers that did not write it, and keeps what they
 found in its review record, $XDG_STATE_HOME/agent-tools/reviews/ranges/
@@ -249,9 +251,17 @@ earlier findings include those of its newest review at another head.
   --print-prompt    print the selected type's prompt for a sub-agent the
                     caller starts, and run no provider; diagram exports
                     both drawing and critique tasks
+  --out FILE        with --print-prompt, write the prompt to FILE and print
+                    only FILE's path, for the sub-agent to read. FILE must
+                    be new and under /tmp, /private/tmp or $TMPDIR, so the
+                    prompt is not left in a worktree under the home
+                    directory; anything there already, a link included, is
+                    refused
 
 Every file argument is read as given: write it under the working
 directory, never $TMPDIR, which differs inside and outside the sandbox.
+--out's FILE, which is written, is the exception: give a path under
+/tmp, which both sides share.
 
 Writes JSON on stdout: source, range, tip, the record's path, each type's
 review (reviewer, model, findings with their record IDs, dropped and
@@ -357,6 +367,7 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	model := flags.String("model", "", "")
 	timeout := flags.Int("timeout", 1800, "")
 	printPrompt := flags.Bool("print-prompt", false, "")
+	out := flags.String("out", "", "")
 
 	// Flags may follow the source, as with git's own commands.
 	var positional []string
@@ -375,9 +386,12 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return 2
 	}
 	report := func(result any, err error, code int) int { return reportRecord(result, err, code, stdout, stderr) }
-	if err := checkReviewFlags(flags, reviewers, *plan, *part); err != nil {
+	if err := checkReviewFlags(flags, reviewers, *plan, *part, *out, *printPrompt); err != nil {
 		return report(nil, err, 0)
 	}
+	// --out is the caller's: relative to its directory, in its scratch
+	// directories, before ctx becomes the source's.
+	dest := promptFile{path: *out, ctx: ctx}
 	s, err := parseSource(ctx, positional[0])
 	if err != nil {
 		return report(nil, err, 0)
@@ -401,12 +415,51 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 
 	return reviewChange(ctx, s, r, reviewOptions{reviewers: reviewers, plan: *plan, part: *part, items: *items,
 		redCheckFile: *redCheckFile, description: *description, model: *model,
-		timeout: time.Duration(*timeout) * time.Second, printPrompt: *printPrompt}, stdin, stdout, stderr)
+		timeout: time.Duration(*timeout) * time.Second, printPrompt: *printPrompt, out: dest}, stdin, stdout, stderr)
 }
 
-func checkReviewFlags(flags *flag.FlagSet, reviewers []string, plan, part string) error {
-	goalGiven := false
-	flags.Visit(func(f *flag.Flag) { goalGiven = goalGiven || f.Name == "goal" })
+// promptFile is where --out sends the prompt: path as the caller gave it,
+// "" for stdout, and ctx the caller's, whose directory and scratch roots
+// it is taken in.
+type promptFile struct {
+	path string
+	ctx  context.Context
+}
+
+// write puts text in o's file, if it is in one of the caller's scratch
+// directories, and returns the file's path. The prompt holds the change
+// it reviews, so it is not left in a task worktree, under the home
+// directory, where it could be committed.
+func (o promptFile) write(text string) (string, error) {
+	path, err := checkedfile.Write(o.ctx, o.path, []byte(text), guard.ScratchRoots(o.ctx))
+	switch {
+	case errors.Is(err, checkedfile.ErrControl):
+		return "", refusal.New("--out %q holds a control character, so the path printed would not be one line; name a "+
+			"new file under /tmp without one", o.path)
+	case errors.Is(err, checkedfile.ErrOutside):
+		return "", refusal.New("--out %s is not in a scratch directory (%s); write the prompt under one, as "+
+			"`--out /tmp/NAME.md`, not in the worktree it reviews", o.path, strings.Join(guard.ScratchRoots(o.ctx), ", "))
+	case err != nil:
+		return "", refusal.New("--out %s: %v; name a new file under /tmp", o.path, err)
+	}
+	return path, nil
+}
+
+func checkReviewFlags(flags *flag.FlagSet, reviewers []string, plan, part, out string, printPrompt bool) error {
+	if out != "" && !printPrompt {
+		return refusal.New("--out names the file --print-prompt writes the prompt to; pass " +
+			"`--print-prompt --out FILE`, or neither to run the review")
+	}
+	goalGiven, outGiven := false, false
+	flags.Visit(func(f *flag.Flag) {
+		goalGiven, outGiven = goalGiven || f.Name == "goal", outGiven || f.Name == "out"
+	})
+	// An empty --out is most often a variable left unset; the prompt
+	// printed in its place would land in the caller's context.
+	if outGiven && out == "" {
+		return refusal.New("--out names no file; pass `--out FILE` with FILE under /tmp, or leave --out " +
+			"out to print the prompt")
+	}
 	if goalGiven {
 		return refusal.New("agent-review reads the goal statement from the plan, not a file; pass " +
 			"`--plan PLAN` in place of `--goal`, with `--part P1` for a part's goal")
@@ -429,6 +482,8 @@ type reviewOptions struct {
 	plan, part, items, redCheckFile, description, model string
 	timeout                                             time.Duration
 	printPrompt                                         bool
+	// out is where --print-prompt writes the prompt.
+	out promptFile
 }
 
 func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -445,7 +500,7 @@ func reviewChange(ctx context.Context, s *source, r *span, opts reviewOptions, s
 			t = opts.reviewers[0]
 		}
 		base.printed = true
-		if err := printReview(ctx, base, t, tests, stdout, stderr); err != nil {
+		if err := printReview(ctx, base, t, tests, opts.out, stdout, stderr); err != nil {
 			return report(nil, err, 0)
 		}
 		return 0
@@ -543,17 +598,27 @@ func reviewInputs(ctx context.Context, s *source, r *span, opts reviewOptions, s
 	return base, path, tests, nil
 }
 
-func printReview(ctx context.Context, base inputs, t string, tests *adequacy, stdout, stderr io.Writer) error {
+// printReview prints type t's prompt, or writes it to out and prints only
+// the file's path where out names one.
+func printReview(ctx context.Context, base inputs, t string, tests *adequacy, out promptFile, stdout, stderr io.Writer) error {
 	in, err := typeInputs(ctx, base, t, tests, stderr)
 	if err != nil {
 		return err
 	}
 	in.where = where(base.r)
+	text := prompt(in)
 	if reviewerTypes[t].diagram {
-		fmt.Fprint(stdout, diagramFallback(in))
+		text = diagramFallback(in)
+	}
+	if out.path == "" {
+		fmt.Fprint(stdout, text)
 		return nil
 	}
-	fmt.Fprint(stdout, prompt(in))
+	path, err := out.write(text)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, path)
 	return nil
 }
 

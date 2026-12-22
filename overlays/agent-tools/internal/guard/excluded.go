@@ -53,6 +53,62 @@ func cdAdvice(words []string) string {
 	return ""
 }
 
+// bareForms is, for an excluded program or subcommand, its form that does
+// bare what a line does with it, when the line does that: logs several
+// events, or keeps a review prompt out of the caller's context. A
+// subcommand with no such form has no does: agent-review's others take
+// no --out.
+var bareForms = map[string]struct {
+	does   func(l level) bool
+	advice string
+}{
+	"agent-plan log": {logsSeveral, " To log several events in one call, write them to a file under $TMPDIR, one JSON " +
+		"object of log's flags a line, and run `agent-plan log PLAN --events-file FILE`."},
+	"agent-review": {pipedOrRedirected, " To keep a review prompt out of your context, run " +
+		"`agent-review --print-prompt --out FILE` with FILE under /tmp, which prints only FILE's path, and give " +
+		"the sub-agent FILE to read."},
+	"agent-review ask":          {},
+	"agent-review availability": {},
+	"agent-review settle":       {},
+	"agent-review show":         {},
+}
+
+// bareForm is bareForms' advice for the longest of the command words'
+// first three that it holds, if one of in does what that form does bare.
+// in are the whole line and the script of each shell between it and the
+// command, any of which may pipe or redirect the shell inside it.
+func bareForm(in []level, words []string) string {
+	for n := min(3, len(words)); n > 0; n-- {
+		form, ok := bareForms[strings.Join(words[:n], " ")]
+		if !ok {
+			continue
+		}
+		if form.does != nil && slices.ContainsFunc(in, form.does) {
+			return form.advice
+		}
+		return ""
+	}
+	return ""
+}
+
+// logsSeveral reports whether l's text runs agent-plan log more than once.
+func logsSeveral(l level) bool {
+	logs := 0
+	for _, segment := range segments(l.text) {
+		if words, _ := split(segment); len(words) > 1 && base(words[0]) == "agent-plan" && words[1] == "log" {
+			logs++
+		}
+	}
+	return logs > 1
+}
+
+// pipedOrRedirected reports whether the segment of l's text holding the
+// command pipes its output or redirects it.
+func pipedOrRedirected(l level) bool {
+	segments, _, ends, _ := backgroundSegments(l.text)
+	return ends[l.at] == "|" || unquoted(segments[l.at], "<>")
+}
+
 // excludedSandboxed is why a line naming an excluded command is refused
 // for holding sandboxedSyntax, with %s the command and then the syntax
 // found.
@@ -106,11 +162,15 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 	if len(patterns) == 0 {
 		return ""
 	}
-	var words []string // the named call's, its program by base name
-	named := firstCall(ctx, text, 0, func(c call) []string {
+	// The named call's words, its program by base name and the
+	// redirections before its first argument left out, as the shell takes
+	// `agent-review > FILE ask` for `agent-review ask`.
+	var words []string
+	named, in := firstCallIn(ctx, text, 0, func(c call) []string {
 		pattern := excludedCall(c, patterns)
 		if pattern != nil {
-			words = append([]string{base(c.words[0])}, c.words[1:]...)
+			args := c.words[1:]
+			words = append([]string{base(c.words[0])}, args[leadingRedirections(args):]...)
 		}
 		return pattern
 	})
@@ -121,7 +181,7 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 		return fmt.Sprintf(excludedSandboxed, strings.Join(named, " "), strings.Join(found, ", "))
 	}
 	if !ExcludedAlone(text, named) {
-		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "), cdAdvice(words))
+		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "), cdAdvice(words)) + bareForm(in, words)
 	}
 	if slices.Equal(named, []string{"codex", "queue"}) && (unquoted(text, "${*?[") || dollarOutsideSingleQuotes(text)) {
 		return codexQueueExpands
@@ -241,10 +301,26 @@ func checkPlainGh(ctx context.Context, text string) string {
 // firstCall is what match says of the first command in text it names,
 // once wrappers, assignments and shells are taken off, or nil.
 func firstCall(ctx context.Context, text string, depth int, match func(c call) []string) []string {
+	named, _ := firstCallIn(ctx, text, depth, match)
+	return named
+}
+
+// level is a script a command is inside and the index, among its
+// segments, of the one holding the command.
+type level struct {
+	text string
+	at   int
+}
+
+// firstCallIn is firstCall's answer and the scripts that command is
+// inside: text, then the script of each shell between it and the command,
+// as `bash -c SCRIPT`, the one the command is a line of last.
+func firstCallIn(ctx context.Context, text string, depth int, match func(c call) []string) ([]string, []level) {
 	if depth > maxDepth {
-		return nil
+		return nil, nil
 	}
 	var named []string
+	var in []level
 	var v visitor
 	v = visitor{
 		call: func(c call) string {
@@ -258,18 +334,18 @@ func firstCall(ctx context.Context, text string, depth int, match func(c call) [
 			return ""
 		},
 		script: func(script string) string {
-			if named = firstCall(ctx, script, depth+1, match); named != nil {
+			if named, in = firstCallIn(ctx, script, depth+1, match); named != nil {
 				return "named"
 			}
 			return ""
 		},
 	}
-	for _, segment := range segments(text) {
+	for i, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 && unwrap(ctx, call{words: words, expands: expands}, v) != "" {
-			return named
+			return named, append([]level{{text, i}}, in...)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // leadingRedirections is how many of words, from the first, are

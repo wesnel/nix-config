@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,6 +443,114 @@ func TestPrintPrompt(t *testing.T) {
 	if !strings.Contains(prompt, "no mechanical test adequacy") {
 		t.Errorf("the prompt does not say that nothing checked the tests:\n%s", prompt)
 	}
+}
+
+// --print-prompt --out FILE writes the prompt to FILE, in a scratch
+// directory, and prints only FILE's path, so the prompt reaches the
+// sub-agent that reads FILE and not the caller's context.
+func TestPrintPromptOut(t *testing.T) {
+	t.Parallel()
+	// setUp is a fixture of the subtest's own, the arguments that print
+	// its prompt and its scratch directory.
+	setUp := func(t *testing.T) (*fixture, []string, string) {
+		t.Helper()
+		f := setUpFake(t, false)
+		scratch, _ := filepath.EvalSymlinks(f.env.Get("TMPDIR"))
+		return f, []string{"--print-prompt", "--plan", f.plan, f.base + "..HEAD"}, scratch
+	}
+
+	t.Run("in a scratch directory", func(t *testing.T) {
+		t.Parallel()
+		f, args, scratch := setUp(t)
+		code, prompt, stderr := f.delegateCmd(t, args...)
+		if code != 0 || !strings.HasPrefix(prompt, Contract) {
+			t.Fatalf("exit %d\n%s", code, stderr)
+		}
+		out := filepath.Join(scratch, "prompt.md")
+		code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", out}, args...)...)
+		if code != 0 || stdout != out+"\n" {
+			t.Fatalf("exit %d, stdout %q, want %q\n%s", code, stdout, out+"\n", stderr)
+		}
+		if data, _ := os.ReadFile(out); string(data) != prompt {
+			t.Errorf("%s holds %d bytes, want the %d of the printed prompt", out, len(data), len(prompt))
+		}
+	})
+
+	// A relative path is the caller's directory's, here the repository,
+	// which the test's temporary directory, a scratch one, holds.
+	t.Run("a relative path", func(t *testing.T) {
+		t.Parallel()
+		f, args, _ := setUp(t)
+		code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", "prompt.md"}, args...)...)
+		repo, _ := filepath.EvalSymlinks(f.repo)
+		if want := filepath.Join(repo, "prompt.md"); code != 0 || stdout != want+"\n" {
+			t.Fatalf("exit %d, stdout %q, want %q\n%s", code, stdout, want+"\n", stderr)
+		}
+	})
+
+	// A file outside the scratch directories, such as in a worktree under
+	// the home directory, is refused before anything is made; so is a
+	// link, which is not followed.
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		// Each case's fixture, given its scratch directory, makes what the
+		// case needs and returns the --out it passes, what the refusal
+		// says and a path the refusal leaves absent.
+		for _, c := range []struct {
+			name    string
+			fixture func(scratch string) (out, says, absent string)
+		}{
+			// The root directory is on every host and outside every scratch
+			// one, and a random name is in none of them.
+			{"outside the scratch directories", func(string) (string, string, string) {
+				out := fmt.Sprintf("/agent-review-test-%d.md", rand.Uint64())
+				return out, "not in a scratch directory", out
+			}},
+			{"a link", func(scratch string) (string, string, string) {
+				link, target := filepath.Join(scratch, "link.md"), filepath.Join(scratch, "elsewhere.md")
+				os.Symlink(target, link)
+				return link, "--out " + link, target
+			}},
+			// The path printed is all of one line.
+			{"a newline", func(scratch string) (string, string, string) {
+				out := filepath.Join(scratch, "a\nb.md")
+				return out, "control character", out
+			}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				f, args, scratch := setUp(t)
+				out, says, absent := c.fixture(scratch)
+				code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", out}, args...)...)
+				if code != 2 || stdout != "" || !strings.Contains(stderr, says) {
+					t.Errorf("exit %d, stdout %q, stderr %q, want 2 and %q", code, stdout, stderr, says)
+				}
+				if _, err := os.Lstat(absent); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%q: %v, want it absent", absent, err)
+				}
+			})
+		}
+	})
+
+	// An empty --out, as an unset variable gives, names no file: the
+	// prompt does not fall back to stdout.
+	t.Run("an empty --out", func(t *testing.T) {
+		t.Parallel()
+		f, args, _ := setUp(t)
+		code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", ""}, args...)...)
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--out") {
+			t.Errorf("exit %d, stdout %d bytes, stderr %q, want 2 naming --out", code, len(stdout), stderr)
+		}
+	})
+
+	t.Run("without --print-prompt", func(t *testing.T) {
+		t.Parallel()
+		f, _, scratch := setUp(t)
+		code, stdout, stderr := f.delegateCmd(t, "--out", filepath.Join(scratch, "review.md"), "--plan", f.plan, f.base+"..HEAD")
+		if code != 2 || stdout != "" || !strings.Contains(stderr, "--print-prompt") {
+			t.Errorf("exit %d, stdout %q, stderr %q, want 2 naming --print-prompt", code, stdout, stderr)
+		}
+	})
 }
 
 // A hint to run a review elsewhere names the plan and part given, the
