@@ -77,8 +77,16 @@
       home = {
         stateVersion = "25.11";
 
-        # Holds ngrok's idle shutdown off while nobody is connected.
-        packages = [pkgs.devbox-awake];
+        packages = [
+          # Holds ngrok's idle shutdown off while nobody is connected.
+          pkgs.devbox-awake
+          # Repositories pin their tools in mise.toml and run their checks
+          # through `mise exec`.
+          pkgs.mise
+          # cgo, which `go test -race` needs, calls gcc; Ubuntu installs
+          # none, and a sandboxed session cannot fetch one.
+          pkgs.gcc
+        ];
 
         # Ubuntu ships its own ~/.bashrc and ~/.profile, which home-manager
         # replaces; without this, activation refuses to overwrite them.
