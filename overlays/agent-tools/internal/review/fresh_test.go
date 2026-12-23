@@ -477,10 +477,12 @@ func TestPrintPromptOut(t *testing.T) {
 	})
 
 	// A relative path is the caller's directory's, here the repository,
-	// which the test's temporary directory, a scratch one, holds.
+	// made a scratch one, which it is not where the tests' temporary
+	// directories are outside /tmp, as in a Nix build.
 	t.Run("a relative path", func(t *testing.T) {
 		t.Parallel()
 		f, args, _ := setUp(t)
+		f.setenv("TMPDIR", f.repo)
 		code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", "prompt.md"}, args...)...)
 		repo, _ := filepath.EvalSymlinks(f.repo)
 		if want := filepath.Join(repo, "prompt.md"); code != 0 || stdout != want+"\n" {
