@@ -16,6 +16,9 @@ import (
 // the context carries none, as in production, is the real thing.
 type outside struct {
 	graphQL func(ctx context.Context, query string, vars map[string]any, out any) error
+	// scopes is what GitHub says the token of every call may do, as
+	// gh.Scopes gives it.
+	scopes func(ctx context.Context) ([]string, bool, error)
 	// objectsREST creates Git objects, commentsREST posts and deletes
 	// top-level comments, stacksREST changes stacks, and mergeREST asks
 	// GitHub to merge.
@@ -44,6 +47,9 @@ func reach(ctx context.Context) outside {
 	o, _ := ctx.Value(outsideKey{}).(outside)
 	if o.graphQL == nil {
 		o.graphQL = gh.GraphQL
+	}
+	if o.scopes == nil {
+		o.scopes = gh.Scopes
 	}
 	if o.objectsREST == nil {
 		o.objectsREST = gh.REST
@@ -88,6 +94,8 @@ func reach(ctx context.Context) outside {
 func graphQL(ctx context.Context, query string, vars map[string]any, out any) error {
 	return reach(ctx).graphQL(ctx, query, vars, out)
 }
+
+func scopes(ctx context.Context) ([]string, bool, error) { return reach(ctx).scopes(ctx) }
 
 func objectsREST(ctx context.Context, method, path string, body, out any) error {
 	return reach(ctx).objectsREST(ctx, method, path, body, out)

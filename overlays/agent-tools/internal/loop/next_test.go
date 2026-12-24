@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -155,6 +156,111 @@ func TestNext(t *testing.T) {
 		step, ok := nextStep(t, f, "fresh").(ToOpen)
 		if !ok || step.Kind != "open" || !strings.HasPrefix(step.Command, "agent-pr open --title") || !strings.HasSuffix(step.Command, " fresh") {
 			t.Errorf("fresh: %+v", step)
+		}
+		if f.scopeReads != 0 {
+			t.Errorf("a branch changing no workflow read the token's scopes %d times", f.scopeReads)
+		}
+	})
+
+	// GitHub refuses to create a branch whose new commits change a
+	// workflow for a token without the workflow scope, so the operator's
+	// sign-pass pushes it, setting its upstream.
+	for _, c := range []struct {
+		name   string
+		scopes []string
+		known  bool
+		open   bool
+		why    string
+	}{
+		{"a token without the workflow scope", []string{"repo", "read:org"}, true, false, "token lacks the workflow scope"},
+		{"a token of unknown scopes", nil, false, false, "GitHub lists no scopes for agent-pr's GitHub token"},
+		{"a token with the workflow scope", []string{"repo", "workflow"}, true, true, ""},
+	} {
+		t.Run("not on GitHub, changing a workflow, with "+c.name, func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			unpublished(f.repo, "fresh", freshID)
+			f.repo.reply(gittest.Reply{Args: workflowChanges(freshID), Stdout: freshID + "\n"})
+			f.scopes, f.scopesKnown = c.scopes, c.known
+			step := nextStep(t, f, "fresh")
+			if f.scopeReads != 1 {
+				t.Errorf("scope reads: %d", f.scopeReads)
+			}
+			if c.open {
+				if open, ok := step.(ToOpen); !ok || !strings.HasSuffix(open.Command, " fresh") {
+					t.Errorf("fresh: %#v", step)
+				}
+				return
+			}
+			sign, ok := step.(ToSign)
+			if !ok || sign.Command != signPass(f.repo)+" --set-upstream --notify ID fresh" || !strings.Contains(sign.Why, ".github/workflows/") ||
+				!strings.Contains(sign.Why, c.why) {
+				t.Errorf("fresh: %#v", step)
+			}
+		})
+	}
+
+	// Where agent-pr cannot tell whether GitHub would create the branch, the
+	// operator's push creates it, which GitHub allows whatever it changes;
+	// the failure is that branch's reason, not an error dropping every
+	// branch's step.
+	for _, c := range []struct {
+		name    string
+		changes gittest.Reply
+		err     error
+		why     string
+	}{
+		{
+			"reading the token's scopes fails",
+			gittest.Reply{Args: workflowChanges(freshID), Stdout: freshID + "\n"},
+			errors.New("GitHub answered 502"), "GitHub answered 502",
+		},
+		{
+			"finding a workflow change fails",
+			gittest.Reply{Args: workflowChanges(freshID), Stderr: "fatal: bad revision\n", Code: 128},
+			nil, "bad revision",
+		},
+	} {
+		t.Run("not on GitHub, when "+c.name+": sign it", func(t *testing.T) {
+			t.Parallel()
+			f := pushedBranch(t)
+			unpublished(f.repo, "fresh", freshID)
+			f.repo.reply(c.changes)
+			f.scopes, f.scopesKnown, f.scopesErr = []string{"repo", "workflow"}, true, c.err
+			sign, ok := nextStep(t, f, "fresh").(ToSign)
+			if !ok || sign.Command != signPass(f.repo)+" --set-upstream --notify ID fresh" || !strings.Contains(sign.Why, c.why) {
+				t.Errorf("fresh: %#v", sign)
+			}
+		})
+	}
+
+	t.Run("signed, not on GitHub, changing a workflow, with a token without the workflow scope: push it", func(t *testing.T) {
+		t.Parallel()
+		f := pushedOperatorBranch(t)
+		// feat, signed, as GitHub has never had it, named fresh.
+		c := f.repo
+		c.mu.Lock()
+		delete(c.refs, "refs/remotes/origin/feat")
+		delete(c.config, "branch.feat.remote")
+		delete(c.config, "branch.feat.merge")
+		c.mu.Unlock()
+		delete(f.heads, "feat")
+		renameBranch(c, "feat", "fresh")
+		c.set("push-guard.allowPublic", "o/r")
+		c.reply(gittest.Reply{Args: []string{"cat-file", "--batch-check=%(objectname) %(objecttype)"}, Stdout: signedFeatID + " commit\n"})
+		f.repo.reply(
+			gittest.Reply{Args: []string{"rev-list", "--topo-order", "--reverse", signedFeatID, "--not", startID, "--remotes=origin/*"}, Stdout: signedFeatID + "\n"},
+			gittest.Reply{Args: workflowChanges(signedFeatID), Stdout: signedFeatID + "\n"},
+			gittest.Reply{Args: []string{"merge-base", "refs/heads/fresh", "refs/remotes/origin/main"}, Stdout: startID + "\n"},
+			gittest.Reply{Args: []string{"rev-list", "--count", signedFeatID, "--not", startID, "--remotes=origin/*"}, Stdout: "1\n"},
+			gittest.Reply{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", signedFeatID, "--not", startID, "--remotes=origin/*"}, Stdout: "Add feat\n\x00T <t@e>\x01\n"},
+			gittest.Reply{Args: []string{"rev-list", "--objects", signedFeatID, "--not", startID, "--remotes=origin/*"}, Stdout: signedFeatID + "\n"},
+		)
+		f.scopes, f.scopesKnown = []string{"repo"}, true
+		step := nextStep(t, f, "fresh")
+		push, ok := step.(ToPush)
+		if !ok || push.Command != signPass(f.repo)+" --set-upstream --notify ID fresh" || !strings.Contains(push.Why, "workflow scope") {
+			t.Errorf("fresh: %#v", step)
 		}
 	})
 

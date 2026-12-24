@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -192,22 +193,22 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string, workt
 		return nil, err
 	}
 	onGitHub := view.Heads[branch]
-	pr := 0
-	if view.PRs[branch] != nil {
-		// Every incomplete step pushes to the pull request's branch,
-		// which the loop does only to the viewer's own.
-		p, err := checkBranch(repo, view.PRs, branch)
-		if err != nil {
-			return nil, err
-		}
-		pr = p.Number
+	pr, err := ownPR(repo, view, branch)
+	if err != nil {
+		return nil, err
 	}
 	run.prs[branch] = pr
 	if empty && (onGitHub == "" || onGitHub == tip) {
 		return Done{Kind: "complete", Branch: branch, Why: "it has no commits since it left the default branch"}, nil
 	}
+	// gap is why the operator's push, not agent-pr open, creates the
+	// branch on GitHub; nextOpen gives none with a step or an error.
+	var gap string
 	if onGitHub == "" || onGitHub == tip && pr == 0 {
-		return nextOpen(ctx, repo, view, branch)
+		var step NextStep
+		if step, gap, err = nextOpen(ctx, repo, view, branch); gap == "" {
+			return step, err
+		}
 	}
 
 	dest, err := nextDestination(ctx, branch, onGitHub, tip)
@@ -228,12 +229,26 @@ func next(ctx context.Context, repo *Repo, run *stackReads, branch string, workt
 	notify := "agent-plan sign-id --branch " + shellQuote(branch)
 	switch {
 	case unsigned:
-		return nextSign(ctx, ToSign{Kind: "sign", Branch: branch, Why: "it has commits to sign", Command: pass, Notify: notify, PR: pr}, start, tip)
+		return nextSign(ctx, ToSign{Kind: "sign", Branch: branch, Why: cmp.Or(gap, "it has commits to sign"), Command: pass, Notify: notify, PR: pr}, start, tip)
 	case onGitHub == tip:
 		return nextSquash(ctx, repo, run, branch, pr, dest, where)
 	default:
-		return ToPush{Kind: "push", Branch: branch, Why: "GitHub is behind its signed tip", Command: pass, Notify: notify, PR: pr}, nil
+		return ToPush{Kind: "push", Branch: branch, Why: cmp.Or(gap, "GitHub is behind its signed tip"), Command: pass, Notify: notify, PR: pr}, nil
 	}
+}
+
+// ownPR is the number of branch's open pull request in view, 0 for none.
+// Every incomplete step pushes to the pull request's branch, which the
+// loop does only to the viewer's own, so another's is refused.
+func ownPR(repo *Repo, view *remoteView, branch string) (int, error) {
+	if view.PRs[branch] == nil {
+		return 0, nil
+	}
+	p, err := checkBranch(repo, view.PRs, branch)
+	if err != nil {
+		return 0, err
+	}
+	return p.Number, nil
 }
 
 // nextSign is step with the fixups in start..tip that have no body.
@@ -511,7 +526,7 @@ func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpas
 		return dest, refuse("%s/%s is at %.12s here but GitHub has %s at %.12s; run `git fetch %s %s`, then %s",
 			dest.Remote, branch, dest.Tracking, branch, onGitHub, shellQuote(dest.Remote), shellQuote(branch), retry)
 	}
-	if onGitHub != tip && !git.In(ctx).OK("merge-base", "--is-ancestor", onGitHub, tip) {
+	if onGitHub != "" && onGitHub != tip && !git.In(ctx).OK("merge-base", "--is-ancestor", onGitHub, tip) {
 		return dest, refuse("GitHub's %s, at %.12s, has history the local branch does not contain; fetch with "+
 			"`git fetch %s %s`, then reconcile the histories by hand and %s", branch, onGitHub,
 			shellQuote(dest.Remote), shellQuote(branch), retry)
@@ -519,15 +534,57 @@ func nextDestination(ctx context.Context, branch, onGitHub, tip string) (signpas
 	return dest, nil
 }
 
-func nextOpen(ctx context.Context, repo *Repo, view *remoteView, branch string) (NextStep, error) {
+// nextOpen is the open step for branch, or, with no step, why agent-pr
+// open could not create it on GitHub, which the operator's push can.
+func nextOpen(ctx context.Context, repo *Repo, view *remoteView, branch string) (NextStep, string, error) {
 	o, err := planOpen(ctx, repo, view, branch, repo.Default, operatorFormatSigned)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	why := "GitHub does not have it"
 	if o.onGitHub {
 		why = "GitHub has it at its tip, with no pull request"
+	} else if gap := workflowGap(ctx, o); gap != "" {
+		return nil, gap, nil
 	}
 	return ToOpen{Kind: "open", Branch: branch, Why: why, OnGitHub: o.onGitHub,
-		Command: "agent-pr open --title TITLE --body-file FILE " + shellQuote(branch)}, nil
+		Command: "agent-pr open --title TITLE --body-file FILE " + shellQuote(branch)}, "", nil
+}
+
+// workflowGap is why GitHub would refuse agent-pr open's createRef for o, a
+// branch GitHub lacks, or "" where it would not. GitHub refuses a token
+// without the workflow scope a branch whose new commits change a file under
+// .github/workflows/, and a token it lists no scopes for may lack it. A
+// failure to tell is a reason too: the operator's push creates the branch
+// whatever it changes, and the other branches keep their steps.
+func workflowGap(ctx context.Context, o *opening) string {
+	// :(top) anchors the pathspec at the top of the tree; git reads a bare
+	// one from the directory the command runs in. --full-history walks a
+	// merge's every parent: git's default follows only a parent the merge
+	// is TREESAME to, which skips a side line whose workflow change a later
+	// commit or the merge (-s ours) undid, and GitHub still checks it.
+	args := append(append([]string{"rev-list", "-1", "--full-history", o.local, "--not"}, o.known...), "--", ":(top).github/workflows/")
+	// A caller's GIT_LITERAL_PATHSPECS=1 would make git read ":(top)" as
+	// part of a path, which matches nothing, and the step say open.
+	changed, err := git.In(ctx).RunEnv([]string{"GIT_LITERAL_PATHSPECS=0"}, args...)
+	if err != nil {
+		return fmt.Sprintf("GitHub does not have it, and finding whether its new commits change .github/workflows/ failed (%v), "+
+			"so the operator's push creates it", err)
+	}
+	if changed == "" {
+		return ""
+	}
+	granted, known, err := scopes(ctx)
+	if known && slices.Contains(granted, "workflow") && err == nil {
+		return ""
+	}
+	lack := "agent-pr's GitHub token lacks the workflow scope"
+	switch {
+	case err != nil:
+		lack = fmt.Sprintf("reading agent-pr's GitHub token's scopes failed (%v), so it may lack the workflow scope", err)
+	case !known:
+		lack = "GitHub lists no scopes for agent-pr's GitHub token, which may lack the workflow scope"
+	}
+	return fmt.Sprintf("GitHub does not have it, and its commit %.12s changes .github/workflows/; %s, "+
+		"without which GitHub refuses to create the branch, so the operator's push creates it", changed, lack)
 }
