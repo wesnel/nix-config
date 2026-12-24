@@ -86,7 +86,12 @@
       pkgs,
       ...
     }: let
-      # The devbox's ssh ProxyCommand: devbox-ssh-proxy NAME REGION OWNER PORT.
+      # The devbox's shared connection, which its ProxyCommand checks for too,
+      # so it takes only tokens ssh expands in both options.
+      controlPath = "${homeDirectory}/.ssh/control/%r@%h:%p";
+
+      # The devbox's ssh ProxyCommand: devbox-ssh-proxy NAME REGION OWNER PORT
+      # CONTROL, CONTROL being the path of ssh's control socket.
       # ngrok's proxy (scripts/devbox/ssh-proxy.sh in ngrok, downloaded to
       # ~/.local/bin) takes the EC2 instance ID, which changes each time the
       # devbox is recreated, so this finds it by the devbox's Name and Owner
@@ -97,16 +102,19 @@
       # exec writes to stderr.
       devboxSshProxy = pkgs.writeShellApplication {
         name = "devbox-ssh-proxy";
-        runtimeInputs = [pkgs.awscli2 pkgs.ssm-session-manager-plugin pkgs.buildkite-cli pkgs.coreutils];
+        # ps is nixpkgs' because a Nix build, which the check runs in, cannot
+        # run the setuid /bin/ps.
+        runtimeInputs = [pkgs.awscli2 pkgs.ssm-session-manager-plugin pkgs.buildkite-cli pkgs.coreutils pkgs.unixtools.ps];
         text = ''
-          if [[ $# -ne 4 ]]; then
-            echo "usage: devbox-ssh-proxy NAME REGION OWNER PORT" >&2
+          if [[ $# -ne 5 ]]; then
+            echo "usage: devbox-ssh-proxy NAME REGION OWNER PORT CONTROL" >&2
             exit 2
           fi
           name=$1
           region=$2
           owner=$3
           port=$4
+          control=$5
 
           proxy=$HOME/.local/bin/ngrok-devbox-ssh-proxy
           if [[ ! -x $proxy ]]; then
@@ -121,22 +129,80 @@
           # connection runs this ProxyCommand, so a second one while the
           # first is open or waking the devbox is refused. The lock holds this
           # process's ID, which exec keeps for ngrok's proxy, so it is held for
-          # the whole connection; one whose holder has exited is taken over.
-          # The locks sit beside ssh's control sockets rather than in TMPDIR,
-          # which each nix develop or direnv shell sets to a directory of its
-          # own, hiding one shell's lock from another.
+          # the whole connection. The locks sit beside ssh's control sockets
+          # rather than in TMPDIR, which each nix develop or direnv shell sets
+          # to a directory of its own, hiding one shell's lock from another.
           locks=$HOME/.ssh/control
           mkdir -p "$locks"
           conn_lock=$locks/devbox-ssh-$name.lock
+
+          # Prints when process $1 started, or nothing if there is no such
+          # process, which ps reports by its exit status alone. It fails if ps
+          # does.
+          started() {
+            local answer
+            answer=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>&1) || [[ $? -eq 1 && -z $answer ]] || return 1
+            echo "$answer"
+          }
+
+          # Ends process $1, which started at $2, and succeeds once it is gone.
+          end_process() {
+            local now
+            for _ in {1..48}; do
+              now=$(started "$1") || return 1
+              [[ -n $now && $now == "$2" ]] || return 0
+              kill "$1" 2>/dev/null || true
+              sleep 0.1
+            done
+            return 1
+          }
+
+          # Succeeds if process $1, which the lock names, no longer holds a
+          # connection: it has exited, its ID now belongs to a process that
+          # started at another time, or it is a tunnel whose ssh is gone,
+          # which this ends along with the session-manager-plugin it started.
+          # A persisted master's tunnel may have lost its parent too, so only
+          # a control socket that is missing or that nothing listens on shows
+          # that the ssh is gone; ssh exits 255 for one it may not open as
+          # well. That socket is the one the lock names, since an ssh as
+          # another user has a path of its own. The plugin ends first, so that
+          # while it runs the lock still names a live process.
+          release_holder() {
+            local now was held answer children child
+            now=$(started "$1") || return 1
+            [[ -n $now ]] || return 0
+            # A time that does not end in its year was not written in full.
+            was=$(cat "$conn_lock/started" 2>/dev/null) && [[ $was =~ [0-9]{4}\ *$ ]] || return 1
+            [[ $now == "$was" ]] || return 0
+            [[ $(ps -o ppid= -p "$1") -eq 1 ]] || return 1
+            held=$(cat "$conn_lock/control") || return 1
+            answer=$(LC_ALL=C timeout 10 /usr/bin/ssh -F /dev/null -S "$held" -O check "$name" </dev/null 2>&1) || true
+            [[ $answer == *"): No such file or directory"* || $answer == *"): Connection refused"* ]] || return 1
+            # pgrep exits 1 when there are none.
+            children=$(/usr/bin/pgrep -P "$1") || [[ $? -eq 1 ]] || return 1
+            echo "Ending process $1, a tunnel to the devbox $name whose ssh is gone." >&2
+            for child in $children; do
+              now=$(started "$child") || return 1
+              # Its ID may have gone to another process since pgrep ran.
+              [[ $(ps -o ppid= -p "$child") -eq $1 ]] || continue
+              end_process "$child" "$now" || return 1
+            done
+            end_process "$1" "$was"
+          }
+
+          start=$(started $$)
           while ! mkdir "$conn_lock" 2>/dev/null; do
             pid=$(cat "$conn_lock/pid" 2>/dev/null || true)
-            if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
+            if [[ -n $pid ]] && release_holder "$pid"; then
               rm -rf "$conn_lock"
               continue
             fi
             echo "Another ssh connection to the devbox $name is open or still waking it (process ''${pid:-starting}). Run ssh again once that one is up, and it will share it; if no ssh to it is running, remove $conn_lock." >&2
             exit 1
           done
+          # The ID comes last: a lock without one is refused as starting.
+          echo "$control" >"$conn_lock/control"
+          echo "$start" >"$conn_lock/started"
           echo $$ >"$conn_lock/pid"
 
           export AWS_CONFIG_FILE=${config.sops.templates."aws-config".path}
@@ -254,7 +320,7 @@
               # it finds for each option, so this block comes before the
               # shared one, and another devbox is one more block like it.
               Host devbox
-                  ProxyCommand ${devboxSshProxy}/bin/devbox-ssh-proxy ${config.sops.placeholder.devbox-name} ${config.sops.placeholder.devbox-region} ${config.sops.placeholder.email-work} %p
+                  ProxyCommand ${devboxSshProxy}/bin/devbox-ssh-proxy ${config.sops.placeholder.devbox-name} ${config.sops.placeholder.devbox-region} ${config.sops.placeholder.email-work} %p ${controlPath}
 
               # The agent forwards ride the interactive connection, so a
               # touch only follows a command run in the foreground. A
@@ -267,7 +333,7 @@
                   User ${config.sops.placeholder.devbox-user}
                   AddKeysToAgent yes
                   ControlMaster auto
-                  ControlPath ~/.ssh/control/%r@%h:%p
+                  ControlPath ${controlPath}
                   ControlPersist 10m
                   ConnectTimeout 900
                   ServerAliveInterval 30
