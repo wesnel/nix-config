@@ -2,7 +2,7 @@
 // `ranges/<base>..<head>.org`, and one per pull request's threads,
 // `<owner>/<repo>/pr-<n>.org`, under Dir. A range's record at
 // `<owner>/<repo>/<base>..<head>.org` is read where it is (FindRange).
-// Agents, Emacs and the Agent plans page read them; only Update and
+// Agents and Emacs read them; only Update and
 // UpdateRange write them, through the renderer, which keeps every piece of
 // text from a model, GitHub or a test run from forming Org syntax Emacs
 // would act on (see text.go).

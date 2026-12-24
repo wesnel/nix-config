@@ -359,8 +359,8 @@ have (see status) is refused and writes nothing.
                      write TEXT as the demo digest named for that day, the
                      last of the range it covers, at
                      digests/YYYY/MM-DD-demo.org in the notes repository,
-                     replacing the one there. Refused over the 64 KiB the
-                     export reads, and for text without a level-1 heading per change whose
+                     replacing the one there. Refused over 64 KiB, and for
+                     text without a level-1 heading per change whose
                      property drawer holds PLAN, an id: link, and PR,
                      OWNER/NAME#N or its GitHub URL. The same text again
                      writes nothing
