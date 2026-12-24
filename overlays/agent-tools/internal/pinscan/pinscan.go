@@ -475,3 +475,24 @@ func NixPinned(old, next string) bool {
 func FlakeConfigured(old, next string) bool {
 	return strings.Contains(old, "nixConfig") || strings.Contains(next, "nixConfig")
 }
+
+// workflowPin is a line of a workflow or composite action that pins what
+// CI runs: a `uses` key, bare, in a block sequence (`- uses:`), in a flow
+// mapping (`{uses:` or `, uses:`) or in a flow sequence (`[uses:`), and
+// quoted with ' or "; a `docker://` image anywhere in the line; or what
+// reads as an action's OWNER/REPO@REF (as a folded scalar's next line
+// holds it, and as upgrade's actionsUnread reads it). A YAML complex key
+// (`? uses`) is not matched. A tool's version input pins nothing here:
+// upgrade has no reader for it.
+var workflowPin = regexp.MustCompile(
+	`(?i)(?:^|[\s{,\[-])["']?uses["']?\s*:|docker://|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@`)
+
+// WorkflowPinned reports whether a change of a workflow or composite
+// action file from old to next changes a line on either side
+// (ChangedLines) that workflowPin takes. Other inputs, such as a step's
+// `with:` options or an allow list, pin nothing.
+func WorkflowPinned(old, next string) bool {
+	removed, added := ChangedLines(old, next)
+	return slices.ContainsFunc(removed, func(l Line) bool { return workflowPin.MatchString(l.Text) }) ||
+		slices.ContainsFunc(added, func(l Line) bool { return workflowPin.MatchString(l.Text) })
+}

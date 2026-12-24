@@ -2,12 +2,15 @@ package routes
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/gitenv"
+	"github.com/wesnel/agent-tools/internal/pinscan"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -187,8 +190,9 @@ func TestCompatRules(t *testing.T) {
 }
 
 // The built-in upgrade rules route a commit that changes a lock file, a
-// version pin in a Nix file or the version of a workflow's action, and
-// not one that only resembles one; security keeps every lock file too.
+// version pin in a Nix file, and not one that only resembles one (a
+// workflow's change is TestUpgradeWorkflowRule's); security keeps every
+// lock file too.
 func TestUpgradeRules(t *testing.T) {
 	rules, err := compile(Builtin)
 	if err != nil {
@@ -227,15 +231,9 @@ func TestUpgradeRules(t *testing.T) {
 		{"overlays/x/default.nix", `  versionCheck = true;`, false},
 		{"overlays/x/default.nix", `  inherit version;`, false},
 		{"README.md", `  version = "1.2.3";`, false},
-		{".github/workflows/ci.yml", `      - uses: actions/checkout@v4`, true},
-		{".github/workflows/ci.yml", `        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.0.2`, true},
+		// A workflow's lines decide nothing alone: TestUpgradeWorkflowRule
+		// and pinscan's TestWorkflowPinned read its change whole.
 		{".github/workflows/ci.yml", `      - run: make`, false},
-		// Every form that may name an action routes, a local one too.
-		{".github/workflows/ci.yml", `      - uses: ./local-action`, true},
-		{".github/workflows/ci.yml", `      - uses: docker://alpine:3.18`, true},
-		{".github/workflows/ci.yml", `      - "uses": actions/checkout@main`, true},
-		{".github/workflows/ci.yml", `          actions/checkout@main`, true},
-		{".github/workflows/ci.yml", `    steps: [{uses: evil/checkout@main}]`, true},
 		{"docs/ci.md", `      - uses: actions/checkout@v4`, false},
 		{"modules/x.nix", `    url = "https://example.com";`, false},
 		{"pkgs/x.nix", `  src = fetchFromGitHub { owner = "o"; repo = "r"; rev = "v2.0"; hash = "sha256-B="; };`, true},
@@ -244,8 +242,6 @@ func TestUpgradeRules(t *testing.T) {
 		{"pkgs/y.nix", `    myversion = "1";`, false},
 		{"nix/sources.json", `    "rev": "abc",`, true},
 		{"npins/sources.json", `    "revision": "abc",`, true},
-		{".github/actions/x/action.yml", `    uses: actions/checkout@v5`, true},
-		{"action.yml", `    uses: actions/checkout@v5`, true},
 		{"go.work", `go 1.26`, true},
 		{"go.work.sum", `example.com/m v1.0.0 h1:CCCC=`, true},
 	} {
@@ -261,6 +257,72 @@ func TestUpgradeRules(t *testing.T) {
 			t.Errorf("%s routes to %v, want security and upgrade", name, got)
 		}
 	}
+}
+
+// A workflow or action file is routed to upgrade by what its change pins,
+// from its text before and after, not by the lines it touches: an action's
+// ref moving routes, whether by tag or by commit with a comment; an edit
+// of a step's inputs does not.
+func TestUpgradeWorkflowRule(t *testing.T) {
+	t.Parallel()
+	rules, err := compile(Builtin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade := func(path, old, next string) bool {
+		for _, r := range rules {
+			if r.Route != "upgrade" || !slices.ContainsFunc(r.paths, func(re *regexp.Regexp) bool { return re.MatchString(path) }) {
+				continue
+			}
+			if r.Changed != nil && r.Changed(old, next) {
+				return true
+			}
+			if matches(map[string][]string{path: lineChanges(old, next)}, r) {
+				return true
+			}
+		}
+		return false
+	}
+	const bullfrog = "      - uses: bullfrogsec/bullfrog@%s\n        with:\n          allowed-domains: |\n            github.com:443\n%s"
+	at := func(ref, more string) string { return fmt.Sprintf(bullfrog, ref, more) }
+	for _, tc := range []struct {
+		name, path, old, next string
+		want                  bool
+	}{
+		{"bullfrog bumped", ".github/workflows/ci.yml", at("v0.11.1", ""), at("v0.11.2", ""), true},
+		{"bullfrog pinned to a commit with a comment", ".github/workflows/ci.yml",
+			at("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.11.1", ""),
+			at("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb # v0.11.2", ""), true},
+		{"a composite action's action bumped", "x/action.yml", at("v1", ""), at("v2", ""), true},
+		{"a go version input bumped, which upgrade has no reader for", ".github/workflows/ci.yml", "          go-version: '1.25'\n", "          go-version: '1.26'\n", false},
+		{"allowed-domains edited", ".github/workflows/ci.yml", at("v0.11.1", ""), at("v0.11.1", "            proxy.golang.org:443\n"), false},
+		{"with inputs edited", ".github/workflows/ci.yml",
+			at("v0.11.1", "          egress-policy: audit\n"), at("v0.11.1", "          egress-policy: block\n"), false},
+		{"a domain holding the letters uses", ".github/workflows/ci.yml",
+			at("v0.11.1", ""), at("v0.11.1", "            houses.example.com:443\n"), false},
+		{"a file that is no workflow", "docs/ci.md", at("v1", ""), at("v2", ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := upgrade(tc.path, tc.old, tc.next); got != tc.want {
+				t.Errorf("routed to upgrade %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// lineChanges are the lines old and next do not share, marked - and +, as
+// a scan's diff gives them.
+func lineChanges(old, next string) []string {
+	removed, added := pinscan.ChangedLines(old, next)
+	var out []string
+	for _, l := range removed {
+		out = append(out, "-"+l.Text)
+	}
+	for _, l := range added {
+		out = append(out, "+"+l.Text)
+	}
+	return out
 }
 
 // A Nix change is routed to upgrade as its scanner reads the file whole:
