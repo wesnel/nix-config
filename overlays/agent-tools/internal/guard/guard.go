@@ -119,11 +119,10 @@ func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	if in.Cwd == "" {
 		in.Cwd = env.From(ctx).Dir()
 	}
-	var hint string
 	var updatedInput map[string]any
 	reason := judged(ctx, func(ctx context.Context) string {
 		var reason string
-		reason, hint, updatedInput = judgeCall(ctx, in, who)
+		reason, updatedInput = judgeCall(ctx, in, who)
 		return reason
 	})
 	if in.TurnID != "" && who == baseline && (reason == opsCall || nativeMCPApproval(ctx, in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
@@ -131,7 +130,7 @@ func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		reason = ""
 	}
 	if reason == "" {
-		writeAllowed(stdout, updatedInput, hint)
+		writeAllowed(stdout, updatedInput)
 		return 0
 	}
 	if reason == sleeping && in.TurnID == "" {
@@ -156,39 +155,34 @@ func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 }
 
 // writeAllowed answers an allowed call: with updatedInput, the input it
-// runs with, where the guard changed it; else with hint, context for the
-// agent; else with nothing.
-func writeAllowed(stdout io.Writer, updatedInput map[string]any, hint string) {
-	switch {
-	case updatedInput != nil:
+// runs with, where the guard changed it; else with nothing.
+func writeAllowed(stdout io.Writer, updatedInput map[string]any) {
+	if updatedInput != nil {
 		json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]any{
 			"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": updatedInput}})
-	case hint != "":
-		json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]string{
-			"hookEventName": "PreToolUse", "additionalContext": hint}})
 	}
 }
 
-// judgeCall is judgeInput's reason and hint, and for a Codex git_stage
-// call it allows, the input the call runs with, which carries its grant.
-func judgeCall(ctx context.Context, in input, who role) (string, string, map[string]any) {
-	reason, hint := judgeInput(ctx, in, who)
+// judgeCall is judgeInput's reason, and for a Codex git_stage call it
+// allows, the input the call runs with, which carries its grant.
+func judgeCall(ctx context.Context, in input, who role) (string, map[string]any) {
+	reason := judgeInput(ctx, in, who)
 	if reason != "" || !codexGitStage(in) {
-		return reason, hint, nil
+		return reason, nil
 	}
 	updatedInput, reason := grantGitStage(in)
-	return reason, "", updatedInput
+	return reason, updatedInput
 }
 
-func judgeInput(ctx context.Context, in input, who role) (string, string) {
+func judgeInput(ctx context.Context, in input, who role) string {
 	if handled, reason := checkMirror(ctx, in, who); handled {
-		return reason, ""
+		return reason
 	}
 	if reason := checkSubagentStash(ctx, in); reason != "" {
-		return reason, ""
+		return reason
 	}
 	if in.ToolName == "EnterWorktree" {
-		return checkEnterWorktree(ctx, in), ""
+		return checkEnterWorktree(ctx, in)
 	}
 	// Claude Code's shell, where its sandbox's exclusions apply; Codex
 	// sets TurnID, and has none, nor has a headless reviewer, whose
@@ -202,40 +196,39 @@ func judgeInput(ctx context.Context, in input, who role) (string, string) {
 			// terminal would be refused all the same, so that refusal
 			// comes first.
 			if terminal := operatorTerminal(ctx, shell.text, who); terminal != "" {
-				return terminal, ""
+				return terminal
 			}
-			return reason, ""
+			return reason
 		}
 	}
 	// Codex's git_stage is judged by its worktree's owner, as an edit,
 	// rather than by the approval every other agent_ops call gets.
 	if reason := check(ctx, in.ToolName, in.ToolInput, who, in.Cwd); reason != "" && (reason != opsCall || !codexGitStage(in)) {
-		return reason, ""
+		return reason
 	}
 	if claudeShell {
 		if reason := checkPlainGh(ctx, shell.text); reason != "" {
-			return reason, ""
+			return reason
 		}
 	}
 	// Codex alone keeps a command's terminal for write_stdin.
 	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(ctx, shell.text) {
-		return readsTerminal, ""
+		return readsTerminal
 	}
 	return judgeEdits(ctx, in, who)
 }
 
 // judgeEdits is judgeInput's checks of a call's edits, which share its
-// paths and this host's plans: why the call is denied, or the branch
-// hint for a file edit.
-func judgeEdits(ctx context.Context, in input, who role) (string, string) {
+// paths and this host's plans: why the call is denied, or "".
+func judgeEdits(ctx context.Context, in input, who role) string {
 	// A reviewer's file-tool edits are held to its review checkout, which
 	// is detached and owned by no plan, in place of the worktree checks.
 	if who == reviewer && fileToolEdit(in.ToolName) {
-		return checkReviewerEdit(ctx, in), ""
+		return checkReviewerEdit(ctx, in)
 	}
 	edits, runs, reason := editPaths(ctx, in)
 	if reason != "" {
-		return reason, ""
+		return reason
 	}
 	if !reviewHolds(in) {
 		runs = nil
@@ -247,16 +240,9 @@ func judgeEdits(ctx context.Context, in input, who role) (string, string) {
 		conf, confErr = loadPlans(ctx)
 	}
 	if reason := checkOwner(ctx, in, edits, conf, confErr); reason != "" {
-		return reason, ""
+		return reason
 	}
-	if reason := checkPlanReview(ctx, in, edits, runs, conf); reason != "" {
-		return reason, ""
-	}
-	// The hint runs git too, so it is judged with the rest.
-	if conf != nil && (in.ToolName == "Edit" || in.ToolName == "Write" || in.ToolName == "MultiEdit") {
-		return "", branchHint(ctx, in.SessionID, in.ToolInput, in.Cwd, *conf)
-	}
-	return "", ""
+	return checkPlanReview(ctx, in, edits, runs, conf)
 }
 
 // agentSpawnTool is agent_ops' agent_spawn, which starts a session in a

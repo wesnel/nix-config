@@ -537,7 +537,7 @@ func testPostFilesNewWorktreeInItsPlan(t *testing.T) {
 			}
 			// The session's latest event is in the loop plan, so Locate takes
 			// it over the other plan, as it does the plan a session works on.
-			if _, _, _, err := p.NoteBranch("claude:s1", "main", main.head, main.top, now); err != nil {
+			if _, err := p.Record("", plans.Event{Kind: "committed", Session: "claude:s1", Commit: "Start the loop"}, now); err != nil {
 				t.Fatal(err)
 			}
 			dir := linked.top
