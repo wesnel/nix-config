@@ -21,6 +21,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -47,14 +49,13 @@ var (
 
 func main() {
 	s := settings{
-		Trash:     trashCommand,
-		Git:       gitProgram,
-		Realpath:  realpathProgram,
-		Protected: protectedPaths,
-		RunGit:    execGit,
-		// Each session's directory is under its project, named by the
-		// session's ID.
+		Trash:       trashCommand,
+		Git:         gitProgram,
+		Realpath:    realpathProgram,
+		Protected:   protectedPaths,
+		RunGit:      execGit,
 		ScratchBase: fmt.Sprintf("/tmp/claude-%d", os.Getuid()),
+		TempName:    fmt.Sprintf("claude-%d", os.Getuid()),
 		// On macOS's file system, as it is by default, two spellings that
 		// differ in case name one file.
 		CaseInsensitive: runtime.GOOS == "darwin",
@@ -81,9 +82,15 @@ type settings struct {
 	// writes, absolute or relative to the working directory: no path in
 	// one, nor one holding it, is scratch.
 	Protected []string
-	// ScratchBase holds each session's scratch directory, under its
-	// project, named by the session's ID.
+	// ScratchBase is the temp root Claude Code uses without a TMPDIR. A
+	// temp root holds each session's scratchpad, s/NUMBER/scratchpad, and
+	// a directory per project for each session, named by its ID, which an
+	// older Claude Code's scratch was.
 	ScratchBase string
+	// TempName is the temp root's name in the TMPDIR Claude Code started
+	// with, claude-UID: an unsandboxed command has that TMPDIR, a sandboxed
+	// one the temp root itself.
+	TempName string
 	// CaseInsensitive compares paths folded to lower case.
 	CaseInsensitive bool
 }
@@ -143,8 +150,13 @@ type run struct {
 	env env.Env
 	// repo is the working directory's worktree, or "".
 	repo string
-	// session is this session's scratch directory, or "".
-	session string
+	// sessions are this session's scratch directories, each with its root
+	// resolved and the rest as named, which may hold a link: sessionDir
+	// says why.
+	sessions []string
+	// taskOutputs are where Claude Code writes the session's task output,
+	// which is not scratch: tasks in each PROJECT/ID directory of sessions.
+	taskOutputs []string
 	// planTrees are the linked worktrees this session's plans name and give
 	// no other agent.
 	planTrees []string
@@ -178,30 +190,40 @@ func newRun(ctx context.Context, s settings) (*run, error) {
 	return r, nil
 }
 
-// readSession finds this session's own scratch directory, named by its ID
-// under the scratch base; another session's beside it is not this one's to
-// remove. And the linked worktrees its plans name, such as its task
-// worktrees while the working directory is the main checkout: those this
-// host's plans and parts naming the session name, but those OWNERS gives
-// another agent. SessionWorktrees reads the plan files without pulling the
-// notes repository, so a delete waits on no network. Where it fails, no
-// plan's worktree holds scratch.
+// readSession finds this session's own scratch directories, named from its
+// ID under each temp root, the scratch base and the one in the caller's
+// TMPDIR; another session's beside them, and the temp root itself, which
+// every session shares, are not this one's to remove. And the linked
+// worktrees its plans name, such as its task worktrees while the working
+// directory is the main checkout: those this host's plans and parts naming
+// the session name, but those OWNERS gives another agent. SessionWorktrees
+// reads the plan files without pulling the notes repository, so a delete
+// waits on no network. Where it fails, no plan's worktree holds scratch.
 func (r *run) readSession(caller env.Env) {
 	id := caller.Get("CLAUDE_CODE_SESSION_ID")
 	if !sessionID.MatchString(id) {
 		return
 	}
+	roots := []string{r.ScratchBase}
+	if tmp := caller.Get("TMPDIR"); filepath.IsAbs(tmp) {
+		roots = append(roots, filepath.Join(tmp, r.TempName))
+	}
+	for _, root := range roots {
+		if dir, ok := sessionDir(root, filepath.Join("s", scratchpadNumber(id), "scratchpad")); ok {
+			r.sessions = append(r.sessions, dir)
+		}
+	}
 	candidates, _ := filepath.Glob(filepath.Join(r.ScratchBase, "*", id))
 	for _, candidate := range candidates {
 		// A project named with a leading dot holds no session's scratch:
 		// Claude Code names each from its absolute path, / spelt -.
-		if strings.HasPrefix(filepath.Base(filepath.Dir(candidate)), ".") {
+		project := filepath.Base(filepath.Dir(candidate))
+		if strings.HasPrefix(project, ".") {
 			continue
 		}
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
-				r.session = resolved
-			}
+		if dir, ok := sessionDir(r.ScratchBase, filepath.Join(project, id)); ok {
+			r.sessions = append(r.sessions, dir)
+			r.taskOutputs = append(r.taskOutputs, filepath.Join(dir, "tasks"))
 		}
 	}
 	session := "claude:" + id
@@ -220,6 +242,31 @@ func (r *run) readSession(caller env.Env) {
 			r.planTrees = append(r.planTrees, tree)
 		}
 	}
+}
+
+// sessionDir is the directory rel names in root, with root resolved, where
+// it is one. rel stays as named: checkOne compares paths with every link
+// resolved, and none lies under a link, so a scratch directory reached
+// through one, which a sandboxed command could make in a temp root it
+// writes, holds nothing checkOne accepts.
+func sessionDir(root, rel string) (string, bool) {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	dir := filepath.Join(resolvedRoot, rel)
+	info, err := os.Stat(dir)
+	return dir, err == nil && info.IsDir()
+}
+
+// scratchpadNumber is the name of the directory holding a session's
+// scratchpad: the first 8 bytes of the SHA-256 of its ID, big-endian,
+// modulo 10^12, in 12 digits. Claude Code does not document it; this is how
+// 2.1.358 named each of 17 sessions' scratchpads on Linux. Named otherwise,
+// a scratchpad is refused, never another one accepted.
+func scratchpadNumber(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("%012d", binary.BigEndian.Uint64(sum[:8])%1_000_000_000_000)
 }
 
 // git runs git in dir, without a filesystem monitor or untracked cache, and
@@ -387,15 +434,20 @@ func (r *run) checkOne(arg string) (string, error) {
 			tree = candidate
 		}
 	}
-	switch {
-	case tree != "":
+	if tree != "" {
 		return path, r.checkInWorktree(arg, path, tree)
-	case r.session != "" && r.within(path, r.session):
-		if r.fold(path) == r.fold(r.session) {
-			return "", refused("the session's scratch directory itself is not scratch")
-		}
-		if r.within(path, filepath.Join(r.session, "tasks")) {
+	}
+	for _, tasks := range r.taskOutputs {
+		if r.within(path, tasks) {
 			return "", refused("the session's task output is not scratch")
+		}
+	}
+	for _, session := range r.sessions {
+		if !r.within(path, session) {
+			continue
+		}
+		if r.fold(path) == r.fold(session) {
+			return "", refused("the session's scratch directory itself is not scratch")
 		}
 		return path, nil
 	}
