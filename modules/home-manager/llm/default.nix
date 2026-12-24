@@ -658,10 +658,17 @@ in {
         description = ''
           The caches of Go, golangci-lint, Nix and uv where they are by
           default, which every sandbox lets its commands write. Nothing on
-          PATH (~/go/bin among it) and nothing a program outside the
-          sandbox loads code or configuration from belongs here.
+          PATH (~/go/bin among it) belongs here, nor anything a program
+          outside the sandbox loads code or configuration from, but these
+          caches themselves: code a sandboxed command writes to Go's
+          module or build cache is compiled or linked by a later `go`
+          build outside the sandbox, unchecked, and only `go mod verify`
+          notices a changed module.
         '';
 
+        # Never mise's or buf's caches: mise runs the program a cached
+        # bin_paths entry names, and buf loads native code from its Wasm
+        # runtime cache, for commands outside the sandbox too.
         default =
           ["~/go/pkg"]
           ++ (
