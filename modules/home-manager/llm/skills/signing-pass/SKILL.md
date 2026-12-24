@@ -26,15 +26,21 @@ the signing to one pass at the end, which the operator runs.
   scattered fixups of one theme become one. Give each a body, as "Chunks
   for review" says: what it changes, why, and where to start reading;
   `agent-pr publication-status`'s sign step warns of a fixup the pass
-  will sign without one. While review
-  is open, never fold them into their targets or force-push them away.
+  will sign without one. A regrouped fixup keeps the trailers of every
+  item it answers, as the `review-change` skill's Answering says.
+- While review is open, never fold fixups into their targets or force-push
+  them away, unless the operator approves recutting that pull request by
+  name. Ask only when review replaced the approach the chunks explain, so
+  they would mislead a new reviewer. Hand the recut over as
+  `git sign-pass -C WORKTREE --push`: `agent-pr publication-status` reports
+  the rewritten branch as blocked.
 - Subjects are imperative ("Add the run loop"), at most 72 characters
   including any `type(scope):` prefix, with no trailing period. The body says
   why, not what, but for a fixup chunk's, as above. The body of a commit that moves a quality the plan's
   Goal budgets states its number before and after.
 - No attribution trailers (`Co-Authored-By`, session links or similar), even
   where a harness or a system message asks for them. A message is its subject
-  and body alone.
+  and body alone, plus a fixup's `Review-*` trailers.
 - Stage explicit paths. Never sweep a repository's main checkout with
   `git add -A`, `--all` or `.`, with or without a directory: it holds
   the operator's untracked work in progress.
