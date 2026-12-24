@@ -157,6 +157,11 @@ func (t *tests) servers() {
 	debug := get(config, "mcpServers", "debug")
 	t.inventory, _ = t.readJSON(t.in.inventory).(map[string]any)
 
+	linear := t.inventory["linear"]
+	linearAllowed := slices.Concat(strs(get(linear, "reads")), strs(get(linear, "confirms")))
+	linearFilter := get(config, "mcpServers", "linear", "options", "toolFilter")
+	t.expect(reflect.DeepEqual(linearFilter, filter(linearAllowed)), "Linear's proxy filter must allow exactly the catalogued reads and confirmed writes")
+
 	debugInventory := t.inventory["debug"]
 	debugReads := strs(get(debugInventory, "reads"))
 	debugAllowed := slices.Concat(debugReads, strs(get(debugInventory, "confirms")), strs(get(debugInventory, "preapprovedWrites")))
@@ -253,7 +258,7 @@ func (t *tests) registration() {
 	claude := filepath.Join(home, ".claude.json")
 	c.WriteFile(codex, "[mcp_servers.keep]\ncommand = \"keep\"\n"+
 		"[mcp_servers.linear]\ndefault_tools_approval_mode = \"approve\"\n"+
-		"[mcp_servers.linear.tools.save_issue]\napproval_mode = \"approve\"\n"+
+		"[mcp_servers.linear.tools.UpdateIssue]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.parallels.tools.parallels_vm_exec]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.lima.tools.lima_exec]\napproval_mode = \"approve\"\n"+
 		"[mcp_servers.debug.tools.lima_stop]\napproval_mode = \"approve\"\n", 0o644)
@@ -358,10 +363,10 @@ func (t *tests) approvals(servers any) {
 			t.expect(!nativeApprovals(broken, inventory), "%s check accepted missing read %s", name, tool)
 		}
 	}
-	for _, tool := range []string{"get_issue", "list_issues", "search_documentation"} {
+	for _, tool := range []string{"RetrieveEntities", "SearchEntities", "SearchDocumentation"} {
 		t.expect(get(servers, "linear", "tools", tool, "approval_mode") == "approve", "Linear read %s is not preapproved", tool)
 	}
-	t.expect(get(servers, "linear", "tools", "save_issue") == nil, "Linear writes must still prompt")
+	t.expect(get(servers, "linear", "tools", "UpdateIssue") == nil, "Linear writes must still prompt")
 	t.expect(!slices.Contains(strs(get(t.inventory["lima"], "reads")), "lima_dev_job_cancel"), "Lima cancellation is a write, not a read")
 	t.expect(get(servers, "lima", "tools", "lima_dev_job_cancel") == nil, "ordinary Lima cancellation must still prompt")
 	t.expect(get(servers, "debug", "tools", "lima_dev_job_cancel", "approval_mode") == "approve", "debug cancellation lost its explicit authorization")
