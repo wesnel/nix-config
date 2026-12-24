@@ -350,14 +350,16 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
 verified, abandoned nor carried), those done but not `verified`, those
 carried, the parts ready to start, the steps ready now, what still
 waits on an `:AFTER:` item, keyword, property and structure drift, steps
-started with nothing logged for a day, and commits no `done` event names
-(a `fixup!`, `amend!` or `squash!` commit counts as itself or as the one
-it names, which a plan this one links under Related or was carried from
-may record instead, by a done event whose `REPOSITORY` label is the
-fixup's or is empty on either). Log
-`done` with `--revision REF` in the worktree for each listed commit that
-completes a step, or say why none does. A legacy subject-only event can
-still be accounted for with `--commit SUBJECT`.
+started with nothing logged for a day, and commits no `done` or
+`verified` event names (a `fixup!`, `amend!` or `squash!` commit counts
+as itself or as the one it names, which a plan this one links under
+Related or was carried from may record instead, by such an event whose
+`REPOSITORY` label is the fixup's or is empty on either). For each listed
+commit that completes a step, log it with `--revision REF` in the
+worktree: `done`, or `verified` with its evidence if the step is already
+VERIFIED, where `log` refuses `done`. Otherwise say why none does. A
+legacy subject-only event can still be accounted for with
+`--commit SUBJECT`.
 
 ## Finding it again
 

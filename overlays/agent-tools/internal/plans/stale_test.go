@@ -105,6 +105,45 @@ func TestStaleAndUnrecorded(t *testing.T) {
 		}
 	})
 
+	// A commit that completes a step already verified is recorded by
+	// verifying the step again, since done is refused there.
+	t.Run("a commit verified on a verified step", func(t *testing.T) {
+		p := newPlan(t, testConfig(t), "x")
+		addItems(t, p.file(""), "** Steps", "S1")
+		for _, e := range []Event{{Kind: "started", Item: "S1"}, {Kind: "done", Item: "S1", Commit: "Add the loop"},
+			{Kind: "verified", Item: "S1", Commit: "Add the loop"}} {
+			if _, err := p.Log(e, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, c := range []string{"Add the loop", "Handle the empty loop"} {
+			if _, err := p.Record(p.Name, Event{Kind: "committed", Item: p.Name, Commit: c, Summary: c}, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _ := p.StatusAt(day)
+		if strings.Join(before.Unrecorded, "; ") != "Handle the empty loop" {
+			t.Fatalf("before verifying it, unrecorded %q", before.Unrecorded)
+		}
+		// The advice the hooks give must be one log accepts here.
+		if want := "or `verified` with it where the step is already VERIFIED"; !strings.Contains(before.GapsText(), want) {
+			t.Errorf("gaps text lacks %q:\n%s", want, before.GapsText())
+		}
+		if _, err := p.Log(Event{Kind: "verified", Item: "S1", Commit: "Handle the empty loop"}, day); err != nil {
+			t.Fatal(err)
+		}
+		s, err := p.StatusAt(day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Unrecorded) != 0 {
+			t.Errorf("after verifying it, unrecorded %q", s.Unrecorded)
+		}
+		if got := strings.Join(s.Steps[0].Commits, "; "); got != "Add the loop; Handle the empty loop" {
+			t.Errorf("S1 commits %q", got)
+		}
+	})
+
 	// The hand-back is the checkpoint: it is refused while a step is
 	// unsettled, and the refusal names what the log lacks; once every step
 	// is settled, logging it still names the rest, where any other event
