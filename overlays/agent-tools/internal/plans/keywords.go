@@ -53,21 +53,26 @@ const archiveTag = "ARCHIVE"
 func stepState(events []Event, id string) string {
 	state := kwTodo
 	for _, e := range events {
-		if e.Item != id {
-			continue
+		if e.Item == id {
+			state = nextState(state, e.Kind)
 		}
-		switch e.Kind {
-		case "started":
-			state = kwStarted
-		case "done":
-			state = kwDone
-		case "verified":
-			state = kwVerified
-		case "abandoned":
-			state = kwAbandoned
-		case carriedKind:
-			state = kwCarried
-		}
+	}
+	return state
+}
+
+// nextState is the keyword an event of kind leaves an item in state at.
+func nextState(state, kind string) string {
+	switch kind {
+	case "started":
+		return kwStarted
+	case "done":
+		return kwDone
+	case "verified":
+		return kwVerified
+	case "abandoned":
+		return kwAbandoned
+	case carriedKind:
+		return kwCarried
 	}
 	return state
 }

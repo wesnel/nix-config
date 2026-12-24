@@ -161,6 +161,12 @@ func TestAcknowledge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A step is handed back once started.
+	for _, id := range []string{"S1", "S2"} {
+		if _, err := p.Log(plans.Event{Kind: "started", Item: id}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	marker := filepath.Join(t.TempDir(), "never-run")
 	back, err := p.Log(plans.Event{Kind: "handed-back", Item: "S1", Command: "touch " + marker}, time.Now())
 	if err != nil {
@@ -1387,6 +1393,9 @@ func TestCommands(t *testing.T) {
 	t.Run("waiting", func(t *testing.T) {
 		t.Parallel()
 		ctx, plan := sessionPlan(t)
+		if code, _, errs := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "started"); code != 0 {
+			t.Fatalf("log started: %d %s", code, errs)
+		}
 		if code, _, errs := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "handed-back", "--summary", "ready to sign",
 			"--command", "git sign-pass --push", "--dir", "/w/loop"); code != 0 {
 			t.Fatalf("log: %d %s", code, errs)

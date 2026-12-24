@@ -29,7 +29,7 @@ func validLabel(repository string) bool {
 // is its identity, and its subject. Repository is a label, which matching
 // by revision ignores: origin's GitHub owner/name where it has one, else
 // localLabel's. unrecorded compares it only against a linked plan's done
-// event naming a fixup's target, where both events carry one.
+// or verified event naming a fixup's target, where both events carry one.
 func CommitIdentity(ctx context.Context, top, ref string) (Event, error) {
 	g := git.In(ctx)
 	repository := ""
