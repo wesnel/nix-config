@@ -66,9 +66,9 @@ hand-off, or a step whose cost did not buy useful evidence.
 
 For example:
 
-- A handed-off `!` one-liner fails: `agent-plan remind` files it in Codex,
-  and in Claude Code asks you to judge it when it wrote to stderr; capture
-  one it missed yourself, with the command, the harness that ran it and the
+- A handed-off `!` one-liner fails: `agent-plan remind` files it in Codex;
+  capture one in Claude Code, or one it missed, yourself, with the
+  command, the harness that ran it and the
   failure. Propose the change at the source of the bad command, so the
   next hand-off works.
 - You need `--help` for a tool maintained in nix-config: consider whether

@@ -12,29 +12,24 @@ import (
 	"time"
 )
 
-// A line the operator pasted with ! runs where no hook sees it, in Claude
-// Code and in Codex alike, so remind finds it in the session's transcript
-// at the next event that comes with the transcript's path:
+// A line the operator pasted with ! runs where no hook sees it, so remind
+// finds it in Codex's rollout at the next UserPromptSubmit: Codex records
+// the line with its exit code and starts no turn for it, so remind files a
+// retro question in the session's plan for each line with a non-zero exit
+// code since the agent last spoke, and tells the agent its ID. The retro
+// skill says what such a question holds.
 //
-//   - Codex records the line with its exit code and starts no turn for it,
-//     so the next UserPromptSubmit files a retro question in the session's
-//     plan for each line with a non-zero exit code since the agent last
-//     spoke, and tells the agent its ID.
-//   - Claude Code records no exit code, and stderr alone is no failure
-//     (git sign-pass reports its progress there). It does start a turn for
-//     the line, so Stop, after the agent's reply to a line that wrote to
-//     stderr, blocks once and asks the agent to judge and file it.
-//
-// The retro skill says what such a question holds.
+// Claude Code's transcript records no exit code for such a line, only its
+// stdout and stderr, and stderr alone is no failure (git sign-pass reports
+// its progress there), so nothing reads Claude Code's.
 
-// hookTranscript is what both harnesses send these hooks.
+// hookTranscript is what Codex sends this hook.
 type hookTranscript struct {
 	Event      string `json:"hook_event_name"`
 	SessionID  string `json:"session_id"`
 	AgentID    string `json:"agent_id"`
 	Cwd        string `json:"cwd"`
 	Transcript string `json:"transcript_path"`
-	StopActive bool   `json:"stop_hook_active"`
 }
 
 // pastedLine is a line the operator ran with !, and where the transcript
@@ -106,71 +101,6 @@ func codexFailedLines(path string, limit int) []pastedLine {
 		return nil
 	}
 	return failed
-}
-
-var (
-	claudeBashInput  = regexp.MustCompile(`(?s)^<bash-input>(.*)</bash-input>$`)
-	claudeBashStderr = regexp.MustCompile(`(?s)^<bash-stdout>.*</bash-stdout><bash-stderr>(.*)</bash-stderr>$`)
-)
-
-// claudeAnsweredLine is the line the operator ran with ! that the agent's
-// last turn answered in a Claude Code transcript, when that line wrote to
-// stderr: the last input of the main thread that is not a tool's result is
-// that line's output. None when the transcript cannot be read to its end.
-func claudeAnsweredLine(path string, limit int) (pastedLine, bool) {
-	var last, command string
-	err := eachTranscriptLine(path, limit, func(line []byte) {
-		var r struct {
-			Type      string `json:"type"`
-			Sidechain bool   `json:"isSidechain"`
-			Meta      bool   `json:"isMeta"`
-			Message   struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &r) != nil || r.Type != "user" || r.Sidechain || r.Meta {
-			return
-		}
-		// A tool's result is a list; the operator's input is a string.
-		var text string
-		if json.Unmarshal(r.Message.Content, &text) != nil {
-			return
-		}
-		if m := claudeBashInput.FindStringSubmatch(text); m != nil {
-			command = strings.TrimSpace(m[1])
-		}
-		last = text
-	})
-	m := claudeBashStderr.FindStringSubmatch(last)
-	if err != nil || m == nil || strings.TrimSpace(m[1]) == "" || command == "" || notifies.MatchString(command) {
-		return pastedLine{}, false
-	}
-	return pastedLine{Command: command}, true
-}
-
-// stopAfterPastedLine is Claude Code's Stop output asking the agent to
-// judge the line it just answered, or nil.
-func (c Config) stopAfterPastedLine(ctx context.Context, in hookTranscript) []byte {
-	if in.Event != "Stop" || in.StopActive || in.Transcript == "" {
-		return nil
-	}
-	line, ok := claudeAnsweredLine(in.Transcript, maxTranscriptLine)
-	if !ok {
-		return nil
-	}
-	plan, where := "PLAN", " in the session's plan once it has one"
-	top, _ := checkout(ctx, in.Cwd)
-	if p, _, found := c.Locate(ctx, in.SessionID, top); found {
-		plan, where = p.File(), ""
-	}
-	reason := fmt.Sprintf("The operator ran this line with ! and it wrote to stderr:\n\n%s\n\n"+
-		"If it failed, file the papercut now, as the retro skill says: `agent-plan ask %s --kind retro`%s, with the line, "+
-		"what it printed and the source of the bad line (the instruction or tool that produced it, or the sandbox), "+
-		"with any secret in them as <REDACTED>. "+
-		"Hand the operator a corrected line if one is still needed. If it did what it was for, say nothing of this and end your turn.",
-		line.Command, plan, where)
-	data, _ := json.Marshal(map[string]string{"decision": "block", "reason": reason})
-	return data
 }
 
 // fileFailedLines files a retro question for each line Codex ran for the
