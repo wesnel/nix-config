@@ -145,8 +145,7 @@ two markings above.
 
 ## 6. Write the digest
 
-The digest is Org that `agent-plan digest` checks and the Agent plans
-page parses:
+The digest is Org that `agent-plan digest` checks:
 
 ```org
 Written on devbox for SINCE to UNTIL (ZONE), in the run's plan NAME.

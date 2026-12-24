@@ -6,18 +6,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// agent-plan digest writes a digest the export then reads, and writing it
-// again changes nothing.
+// agent-plan digest writes a digest, and writing it again changes nothing.
 func TestDigestCommand(t *testing.T) {
 	ctx, c := setup(t)
 	file := filepath.Join(t.TempDir(), "digest.org")
-	os.WriteFile(file, []byte("* Add the loop\n:PROPERTIES:\n:PR: o/r#1\n:PLAN: id:abc-1\n:END:\nSHOWN-IN-THE-EXPORT\n"), 0o644)
+	digest := "* Add the loop\n:PROPERTIES:\n:PR: o/r#1\n:PLAN: id:abc-1\n:END:\nWRITTEN-AS-GIVEN\n"
+	os.WriteFile(file, []byte(digest), 0o644)
 	var w plans.NotesWrite
 	for i, changed := range []bool{true, false} {
 		code, out, errs := agentPlan(ctx, t, "", "digest", "--date", "2026-11-06", "--text-file", file)
@@ -28,9 +26,8 @@ func TestDigestCommand(t *testing.T) {
 	if w.File != filepath.Join(filepath.Dir(c.Dir), "digests", "2026", "11-06-demo.org") {
 		t.Errorf("wrote %s", w.File)
 	}
-	today, err := export.TodayOf(c, time.Date(2026, 11, 7, 12, 0, 0, 0, time.Local))
-	if err != nil || len(today.Digests) != 1 || !strings.Contains(today.Digests[0].Text, "SHOWN-IN-THE-EXPORT") || today.Date != "2026-11-06" {
-		t.Errorf("the export read %+v, %v", today, err)
+	if data, err := os.ReadFile(w.File); err != nil || !strings.Contains(string(data), "WRITTEN-AS-GIVEN") {
+		t.Errorf("%s holds %q, %v", w.File, data, err)
 	}
 	// The last day of the digest's range names it, whatever its weekday.
 	if code, out, errs := agentPlan(ctx, t, "", "digest", "--date", "2026-11-05", "--text-file", file); code != 0 || !strings.Contains(out, "11-05-demo.org") {

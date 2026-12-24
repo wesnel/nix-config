@@ -50,11 +50,7 @@ func Mirror(ctx context.Context, c plans.Config, planFile string, now time.Time)
 	if err != nil {
 		return nil, err
 	}
-	sync, err := SyncOf(ctx, c, now)
-	if err != nil {
-		return nil, err
-	}
-	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: sync.Fetched, Sources: len(all), Aggregate: planFile == ""}
+	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: stamp(c.SyncState(ctx).Fetched), Sources: len(all), Aggregate: planFile == ""}
 	if planFile != "" {
 		doc.Title = "Current plan"
 	}

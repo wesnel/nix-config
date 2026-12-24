@@ -14,15 +14,15 @@ func TestPaths(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
 	e := env.New(t.TempDir(), "XDG_STATE_HOME="+state)
-	if Out(e) != filepath.Join(state, "agent-plans", "out") || Session(e) != filepath.Join(state, "agent-plans", "session") {
-		t.Errorf("out %s, session %s", Out(e), Session(e))
+	if Dir(e) != filepath.Join(state, "agent-plans") || Session(e) != filepath.Join(state, "agent-plans", "session") {
+		t.Errorf("dir %s, session %s", Dir(e), Session(e))
 	}
 	// A build that bakes the directories in takes neither from the
 	// environment.
 	baked := t.TempDir()
 	e = e.Set(hostpaths.TestBaked(filepath.Join(baked, "config"), filepath.Join(baked, "state"))...)
-	if Out(e) != filepath.Join(baked, "state", "agent-plans", "out") {
-		t.Errorf("baked: out %s", Out(e))
+	if Dir(e) != filepath.Join(baked, "state", "agent-plans") {
+		t.Errorf("baked: dir %s", Dir(e))
 	}
 }
 
