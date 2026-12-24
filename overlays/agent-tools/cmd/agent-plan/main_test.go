@@ -1584,6 +1584,34 @@ func TestLog(t *testing.T) {
 		}
 	})
 
+	// --reopens reaches the log from a flag and from a file, where a second
+	// fix of the finding it names waits on the premise check.
+	t.Run("reopens", func(t *testing.T) {
+		t.Parallel()
+		ctx, plan := sessionPlan(t)
+		for _, line := range []string{
+			`{"item": "S1", "kind": "finding-settled", "review": "1.F1", "outcome": "fix"}`,
+			`{"item": "S1", "kind": "finding-settled", "review": "2.F2", "reopens": "1.F1", "outcome": "needs-operator"}`,
+		} {
+			if code, errs := singly(ctx, t, plan, line); code != 0 {
+				t.Fatalf("log %s: %d %s", line, code, errs)
+			}
+		}
+		refix := `{"item": "S1", "kind": "finding-settled", "review": "2.F2", "reopens": "1.F1", "outcome": "fix"}`
+		if code, errs := singly(ctx, t, plan, refix); code != 2 || !strings.Contains(errs, "attack-the-premise") {
+			t.Errorf("a refix with no premise check: %d %s", code, errs)
+		}
+		ctx, file := eventsFile(ctx, t,
+			`{"item": "S1", "kind": "observed", "review": "2.F2", "summary": "Premise: x", "evidence": "Probe: y. Result: z"}`, refix)
+		if code, out, errs := agentPlan(ctx, t, "", "log", plan, "--events-file", file); code != 0 {
+			t.Fatalf("log --events-file: %d %s %s", code, out, errs)
+		}
+		events, _ := logged(ctx, t, plan)
+		if n := len(events); n != 4 || events[1].Reopens != "1.F1" || events[3].Reopens != "1.F1" || events[3].Outcome != "fix" {
+			t.Errorf("logged %+v", events)
+		}
+	})
+
 	// One line the single call refuses, after one it takes, logs neither
 	// and changes no plan file; the refusal is the single call's, naming
 	// the line.
