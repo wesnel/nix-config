@@ -86,25 +86,26 @@ func Token(ctx context.Context) (string, error) {
 // for.
 const defaultVersion = "2022-11-28"
 
-// do sends a request for path, under api(ctx).
-func do(ctx context.Context, method, path string, body any, accept, version string, transport *http.Client, limit int64) ([]byte, error) {
+// do sends a request for path, under api(ctx), returning the reply's body
+// and headers.
+func do(ctx context.Context, method, path string, body any, accept, version string, transport *http.Client, limit int64) ([]byte, http.Header, error) {
 	path = "/" + strings.TrimPrefix(path, "/")
 	url := api(ctx) + path
 	tok, err := Token(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		reader = bytes.NewReader(encoded)
 	}
 	req, err := http.NewRequest(method, url, reader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", accept)
@@ -114,7 +115,7 @@ func do(ctx context.Context, method, path string, body any, accept, version stri
 	}
 	resp, err := transport.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	var source io.Reader = resp.Body
@@ -123,15 +124,38 @@ func do(ctx context.Context, method, path string, body any, accept, version stri
 	}
 	data, err := io.ReadAll(source)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if limit > 0 && int64(len(data)) > limit {
-		return nil, fmt.Errorf("GitHub response exceeds %d bytes; no partial content returned", limit)
+		return nil, nil, fmt.Errorf("GitHub response exceeds %d bytes; no partial content returned", limit)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &StatusError{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
+		return nil, nil, &StatusError{resp.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
 	}
-	return data, nil
+	return data, resp.Header, nil
+}
+
+// Scopes is what GitHub's X-OAuth-Scopes header says Token(ctx) may do, as
+// a reply to GET /user carries it. known is false where the reply has no
+// such header: GitHub sends it for OAuth and classic tokens, and a
+// fine-grained token's access is not a list of scopes.
+func Scopes(ctx context.Context) (scopes []string, known bool, err error) {
+	_, header, err := do(ctx, "GET", "user", nil, "application/vnd.github+json", defaultVersion, client, 1<<20)
+	if err != nil {
+		return nil, false, err
+	}
+	values, known := header[http.CanonicalHeaderKey("X-OAuth-Scopes")]
+	if !known {
+		return nil, false, nil
+	}
+	for _, value := range values {
+		for scope := range strings.SplitSeq(value, ",") {
+			if scope = strings.TrimSpace(scope); scope != "" {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	return scopes, true, nil
 }
 
 // StatusError is a reply from GitHub with a status of 300 or above.
@@ -161,7 +185,7 @@ func REST(ctx context.Context, method, path string, body, out any) error {
 // RESTVersion is REST for an endpoint GitHub serves only under a later API
 // version, named in GitHub's documentation of the endpoint.
 func RESTVersion(ctx context.Context, version, method, path string, body, out any) error {
-	data, err := do(ctx, method, path, body, "application/vnd.github+json", version, client, 0)
+	data, _, err := do(ctx, method, path, body, "application/vnd.github+json", version, client, 0)
 	if err != nil || out == nil || len(data) == 0 {
 		return err
 	}
@@ -170,7 +194,8 @@ func RESTVersion(ctx context.Context, version, method, path string, body, out an
 
 // Raw returns a GET response body as is, following redirects.
 func Raw(ctx context.Context, path string) ([]byte, error) {
-	return do(ctx, "GET", path, nil, "application/vnd.github+json", defaultVersion, client, 0)
+	data, _, err := do(ctx, "GET", path, nil, "application/vnd.github+json", defaultVersion, client, 0)
+	return data, err
 }
 
 // Read returns at most 16 MiB from an API path, refusing redirects and
@@ -178,12 +203,13 @@ func Raw(ctx context.Context, path string) ([]byte, error) {
 func Read(ctx context.Context, path, accept string) ([]byte, error) {
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return do(ctx, "GET", path, nil, accept, defaultVersion, &transport, 16<<20)
+	data, _, err := do(ctx, "GET", path, nil, accept, defaultVersion, &transport, 16<<20)
+	return data, err
 }
 
 // GraphQL runs a query and decodes its data into out.
 func GraphQL(ctx context.Context, query string, variables map[string]any, out any) error {
-	data, err := do(ctx, "POST", "graphql", map[string]any{"query": query, "variables": variables}, "application/json", defaultVersion, client, 0)
+	data, _, err := do(ctx, "POST", "graphql", map[string]any{"query": query, "variables": variables}, "application/json", defaultVersion, client, 0)
 	if err != nil {
 		return err
 	}

@@ -39,6 +39,13 @@ type fakeOpen struct {
 	unlisted int
 	failPR   bool
 	calls    []string
+	// scopes are what GitHub says the token may do, unknown unless
+	// scopesKnown; scopesErr fails reading them, as an unreachable GitHub
+	// does, and scopeReads counts the reads.
+	scopes      []string
+	scopesKnown bool
+	scopesErr   error
+	scopeReads  int
 	// repo is the checkout, and e the Env Open runs in there, which a test
 	// changes with set and bake.
 	repo *checkout
@@ -54,7 +61,12 @@ func (f *fakeOpen) ctx(t *testing.T) context.Context {
 // answering is ctx with git's answers from answer.
 func (f *fakeOpen) answering(t *testing.T, answer git.Answer) context.Context {
 	ctx := git.Fake(git.At(env.With(t.Context(), f.e), f.repo.dir), answer)
-	return withOutside(ctx, outside{graphQL: f.graphQL})
+	return withOutside(ctx, outside{graphQL: f.graphQL, scopes: f.tokenScopes})
+}
+
+func (f *fakeOpen) tokenScopes(context.Context) ([]string, bool, error) {
+	f.scopeReads++
+	return f.scopes, f.scopesKnown, f.scopesErr
 }
 
 // set sets vars, each "NAME=value", on f's Env.
