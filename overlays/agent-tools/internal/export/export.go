@@ -637,14 +637,23 @@ func enum(v string) string {
 	return "unknown"
 }
 
-// text is s without control characters but tab and newline, nor format
-// characters, such as bidirectional overrides and zero-width ones, which
-// could reorder or hide what the page shows, nor line and paragraph
-// separators; then with known secret shapes redacted, and cut to max
+// text is visible s with known secret shapes redacted, and cut to max
 // runes. Stripping comes first, so a hidden character cannot split a
 // secret's shape.
 func text(s string, max int) string {
-	s = strings.Map(func(r rune) rune {
+	s = redact.Secrets(visible(s))
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max])
+	}
+	return s
+}
+
+// visible is s without control characters but tab and newline, nor format
+// characters, such as bidirectional overrides and zero-width ones, which
+// could reorder or hide what the page shows, nor line and paragraph
+// separators.
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
 		}
@@ -653,11 +662,6 @@ func text(s string, max int) string {
 		}
 		return r
 	}, strings.ToValidUTF8(s, "�"))
-	s = redact.Secrets(s)
-	if r := []rune(s); len(r) > max {
-		s = string(r[:max])
-	}
-	return s
 }
 
 // stamp is t in RFC 3339, or "" for the zero time.

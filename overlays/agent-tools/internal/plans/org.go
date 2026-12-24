@@ -2,6 +2,7 @@ package plans
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -58,22 +59,30 @@ func set(words ...string) map[string]bool {
 func blockLines(lines []string) []bool {
 	in := make([]bool, len(lines))
 	for i := 0; i < len(lines); i++ {
-		begin := blockLine.FindStringSubmatch(lines[i])
-		if begin == nil || !strings.EqualFold(begin[1], "begin") {
-			continue
-		}
-		for j := i + 1; j < len(lines); j++ {
-			if end := blockLine.FindStringSubmatch(lines[j]); end != nil && strings.EqualFold(end[1], "end") &&
-				strings.EqualFold(end[2], begin[2]) {
-				for k := i; k <= j; k++ {
-					in[k] = true
-				}
-				i = j
-				break
+		if end := blockEnd(lines, i); end > 0 {
+			for ; i < end; i++ {
+				in[i] = true
 			}
+			in[end] = true
 		}
 	}
 	return in
+}
+
+// blockEnd is the line that ends the block line i starts, or 0 where line
+// i starts none.
+func blockEnd(lines []string, i int) int {
+	begin := blockLine.FindStringSubmatch(lines[i])
+	if begin == nil || !strings.EqualFold(begin[1], "begin") {
+		return 0
+	}
+	for j := i + 1; j < len(lines); j++ {
+		if end := blockLine.FindStringSubmatch(lines[j]); end != nil && strings.EqualFold(end[1], "end") &&
+			strings.EqualFold(end[2], begin[2]) {
+			return j
+		}
+	}
+	return 0
 }
 
 // parseOrg reads the headings of an Org file, with the TODO keywords the
@@ -169,6 +178,17 @@ func propsID(props map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// ItemID is the index in p of the property that gives an entry's ID, as
+// itemIDProperties orders them, or -1.
+func (p Properties) ItemID() int {
+	for _, name := range itemIDProperties {
+		if i := slices.IndexFunc(p, func(q Property) bool { return strings.EqualFold(q.Name, name) && q.Value != "" }); i >= 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 // drawerProps are the properties of a property drawer's lines, their
