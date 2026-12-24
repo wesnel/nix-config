@@ -65,8 +65,8 @@ have (see status) is refused and writes nothing.
   workstream list [--json]
                      every host's workstreams, by title
   log PLAN --item ID --kind KIND [--summary S] [--role R] [--agent A] [--branch B]
-      [--commit SUBJECT | --revision REF] [--evidence E] [--review ROUND.ID --outcome O]
-      [--command CMD [--dir DIR]]
+      [--commit SUBJECT | --revision REF] [--evidence E]
+      [--review ROUND.ID --outcome O [--reopens ROUND.ID]] [--command CMD [--dir DIR]]
                      append an event about item ID to the plan's log, and
                      write a step's or part's heading keyword from its log.
                      observed requires summary or evidence and preserves
@@ -75,7 +75,12 @@ have (see status) is refused and writes nothing.
                      runs next, in the absolute --dir if given. done is
                      refused on a VERIFIED item: log verified again for a
                      new commit. handed-back is refused on a step still
-                     TODO. --revision
+                     TODO. A finding-settled's --reopens names the earlier
+                     finding its finding reports again; settling it fix
+                     while that one was last settled fix is refused until
+                     an observed event on the item with --review the new
+                     finding holds the premise (--summary) and its probe
+                     (--evidence). --revision
                      records an exact commit, by its full object ID in the
                      current worktree, deriving the subject. Its repository
                      label is origin's GitHub owner/name, else local/ and
@@ -806,6 +811,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		evidence = flags.String("evidence", "", "")
 		review   = flags.String("review", "", "")
 		outcome  = flags.String("outcome", "", "")
+		reopens  = flags.String("reopens", "", "")
 		format   = flags.String("format", "org", "")
 		hook     = flags.Bool("hook", false, "")
 		chosen   = flags.Bool("chosen", false, "")
@@ -926,7 +932,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 			Sessions: sessions, Harness: *harness, Parent: *parent, Part: *part, Template: *template, Workstream: stream}, c, positional, stderr, report)
 	case "log":
 		return runLog(ctx, plans.Event{Kind: *kind, Item: *item, Summary: *summary, Role: *role, Agent: *agent,
-			Branch: branch, Commit: *commit, Evidence: *evidence, Review: *review, Outcome: *outcome,
+			Branch: branch, Commit: *commit, Evidence: *evidence, Review: *review, Outcome: *outcome, Reopens: *reopens,
 			Command: *run, Dir: *runDir}, *revision, batch, report, wantPlan)
 	case "commits":
 		return runCommits(e, *item, *revision, repos, c, positional, report)
@@ -1142,7 +1148,7 @@ func withRevision(ctx context.Context, e plans.Event, revision string) (plans.Ev
 // eventFlags are log's flags for one event, which each line of
 // --events-file gives in their place.
 var eventFlags = []string{"item", "kind", "summary", "role", "agent", "branch", "commit", "revision", "evidence", "review",
-	"outcome", "command", "dir"}
+	"outcome", "reopens", "command", "dir"}
 
 // batchEvent is a line of --events-file: log's flags for one event, by
 // name, but --command and --dir, which only a hand-back takes, and a
@@ -1159,6 +1165,7 @@ type batchEvent struct {
 	Evidence string `json:"evidence"`
 	Review   string `json:"review"`
 	Outcome  string `json:"outcome"`
+	Reopens  string `json:"reopens"`
 }
 
 // runLogBatch logs each event a line of file holds, as log --events-file:
@@ -1207,7 +1214,7 @@ func parseEvent(ctx context.Context, line string) (plans.Event, error) {
 			"`{\"item\": \"S1\", \"kind\": \"done\", \"revision\": \"HEAD\"}`", err)
 	}
 	return withRevision(ctx, plans.Event{Kind: b.Kind, Item: b.Item, Summary: b.Summary, Role: b.Role, Agent: b.Agent,
-		Branch: b.Branch, Commit: b.Commit, Evidence: b.Evidence, Review: b.Review, Outcome: b.Outcome}, b.Revision)
+		Branch: b.Branch, Commit: b.Commit, Evidence: b.Evidence, Review: b.Review, Outcome: b.Outcome, Reopens: b.Reopens}, b.Revision)
 }
 
 // atLine is err about line n of file, a refusal still if it was one.

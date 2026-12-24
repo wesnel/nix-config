@@ -36,6 +36,10 @@ type Event struct {
 	Evidence    string `json:"evidence,omitempty"`
 	Review      string `json:"review,omitempty"`
 	Outcome     string `json:"outcome,omitempty"`
+	// Reopens is a finding-settled event's earlier finding, as Review
+	// names one, that its finding reports again after that one was
+	// settled.
+	Reopens string `json:"reopens,omitempty"`
 	// Session is the session whose tool call the event records, as its
 	// hook names it: Claude Code's or Codex's session_id.
 	Session string `json:"session,omitempty"`
@@ -152,6 +156,9 @@ func (p Plan) check(e Event) error {
 	if err := e.checkCommand(); err != nil {
 		return err
 	}
+	if err := e.checkReopens(); err != nil {
+		return err
+	}
 	switch {
 	case (e.Kind == "acknowledged") != (e.Acknowledges != ""):
 		return refusal.New("only an acknowledgement names its handoff. Use `agent-plan acknowledge PLAN EVENT --evidence TEXT`")
@@ -220,6 +227,16 @@ func (e Event) checkCommand() error {
 	return nil
 }
 
+func (e Event) checkReopens() error {
+	switch {
+	case e.Reopens != "" && e.Kind != "finding-settled":
+		return refusal.New("only a settled finding reopens an earlier one. Pass --reopens with `--kind finding-settled`")
+	case e.Reopens != "" && !reviewPattern.MatchString(e.Reopens):
+		return refusal.New("reopens %q is not <round>.<finding id>. Pass it as `--reopens 1.F3`", e.Reopens)
+	}
+	return nil
+}
+
 // checkSettled refuses the hand-back of the plan, or of a part, while any
 // of its steps or parts is unsettled, naming them, and adds the gaps
 // status shows (Status.Gaps) so the session fixes them in the same pass.
@@ -243,15 +260,24 @@ func (p Plan) checkSettled(item string, now time.Time) error {
 
 // readsHistory reports whether checkSequence needs the log to judge e.
 func readsHistory(e Event) bool {
-	return e.Kind == "done" || e.Kind == handedBack
+	return e.Kind == "done" || e.Kind == handedBack || e.Reopens != "" && e.Outcome == "fix"
 }
 
 // checkSequence refuses an event an agent logs that undoes or skips what
 // events, the log so far, says of its item: done on a verified item,
-// which would put it back to DONE and lose the verification, and the
-// hand-back of a step not yet started. Tools' events go through record,
-// which skips it; audit names logs that hold either (auditSequence).
+// which would put it back to DONE and lose the verification, the
+// hand-back of a step not yet started, and a second fix of a finding that
+// came back after its fix (refixWithoutPremise). Tools' events go through
+// record, which skips it; audit names logs that hold done after verified
+// or an early hand-back (auditSequence).
 func (p Plan) checkSequence(events []Event, e Event) error {
+	if refixWithoutPremise(events, e) {
+		return refusal.New("%s reopens %s, which was settled fix, and a second fix on the same premise tends to fail the same way. "+
+			"Test the premise first, as the `attack-the-premise` skill says, and log it as "+
+			"`agent-plan log %s --item %s --kind observed --review %s --summary 'Premise: ...' --evidence 'Probe: ... Result: ...'`, "+
+			"or settle it `--outcome needs-operator`",
+			e.Review, e.Reopens, shellWord(p.file("")), e.Item, e.Review)
+	}
 	state := stepState(events, e.Item)
 	switch {
 	case e.Kind == "done" && state == kwVerified:
@@ -262,6 +288,27 @@ func (p Plan) checkSequence(events []Event, e Event) error {
 			e.Item, shellWord(p.file("")), e.Item)
 	}
 	return nil
+}
+
+// refixWithoutPremise reports whether e settles fix a finding that reopens
+// one events last settled fix, with no observed event on e's item naming
+// e's finding that holds both the premise (summary) and the probe that
+// tested it with its result (evidence).
+func refixWithoutPremise(events []Event, e Event) bool {
+	if e.Reopens == "" || e.Outcome != "fix" {
+		return false
+	}
+	fixed := false
+	for _, old := range events {
+		switch {
+		case old.Kind == "finding-settled" && old.Review == e.Reopens:
+			fixed = old.Outcome == "fix"
+		case old.Kind == "observed" && old.Item == e.Item && old.Review == e.Review &&
+			strings.TrimSpace(old.Summary) != "" && strings.TrimSpace(old.Evidence) != "":
+			return false
+		}
+	}
+	return fixed
 }
 
 // carriedKind is the kind of event carry logs for each step and follow-up
@@ -573,7 +620,7 @@ func eventText(e Event) string {
 	b.WriteString("\n:PROPERTIES:\n")
 	for _, kv := range [][2]string{{"EVENT", e.ID}, {"AGENT", e.Agent}, {"ROLE", e.Role}, {"ITEM", e.Item},
 		{"KIND", e.Kind}, {"BRANCH", e.Branch}, {"COMMIT", e.Commit}, {"EVIDENCE", e.Evidence},
-		{"REVIEW", e.Review}, {"OUTCOME", e.Outcome}, {"SESSION", e.Session}, {"WORKTREE", e.Worktree}, {"TIP", e.Tip},
+		{"REVIEW", e.Review}, {"OUTCOME", e.Outcome}, {"REOPENS", e.Reopens}, {"SESSION", e.Session}, {"WORKTREE", e.Worktree}, {"TIP", e.Tip},
 		{"SIGN", e.Sign}, {"EXIT", e.Exit}, {"DELIVERS", e.Delivers}, {"PROPERTY", e.Property}, {"VALUE", e.Value},
 		{"COMMAND", e.Command}, {"DIR", e.Dir}, {"BASE", e.Base}, {"ACKNOWLEDGES", e.Acknowledges}, {"WATERMARK", e.Watermark}} {
 		if kv[1] != "" {
@@ -882,7 +929,7 @@ func (p Plan) Events() ([]Event, error) {
 		}
 		e := Event{ID: h.Props["EVENT"], Kind: h.Props["KIND"], Item: h.Props["ITEM"], Agent: h.Props["AGENT"],
 			Role: h.Props["ROLE"], Branch: h.Props["BRANCH"], Commit: h.Props["COMMIT"],
-			Evidence: h.Props["EVIDENCE"], Review: h.Props["REVIEW"], Outcome: h.Props["OUTCOME"],
+			Evidence: h.Props["EVIDENCE"], Review: h.Props["REVIEW"], Outcome: h.Props["OUTCOME"], Reopens: h.Props["REOPENS"],
 			Session: h.Props["SESSION"], Worktree: h.Props["WORKTREE"], Tip: h.Props["TIP"], Sign: h.Props["SIGN"],
 			Repository: h.Props["REPOSITORY"], Revision: h.Props["REVISION"], OldRevision: h.Props["OLD_REVISION"],
 			Exit: h.Props["EXIT"], Delivers: h.Props["DELIVERS"], Property: h.Props["PROPERTY"], Value: h.Props["VALUE"]}

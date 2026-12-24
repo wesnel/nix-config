@@ -793,6 +793,77 @@ func TestLog(t *testing.T) {
 		}
 	})
 
+	// A finding back after its fix is not fixed again until the premise the
+	// fix assumed is written down with the probe that tested it: an
+	// observed event on the review item naming the new finding.
+	t.Run("refix of a reopened finding", func(t *testing.T) {
+		p := withSteps(t)
+		if _, err := p.Log(Event{Kind: "finding-settled", Item: "S1", Review: "1.F1", Outcome: "fix"}, day); err != nil {
+			t.Fatal(err)
+		}
+		refix := Event{Kind: "finding-settled", Item: "S1", Review: "2.F3", Reopens: "1.F1", Outcome: "fix"}
+		_, err := p.Log(refix, day)
+		isRefusal(t, "a second fix of a reopened finding", err)
+		if err == nil || !strings.Contains(err.Error(), "attack-the-premise") || !strings.Contains(err.Error(), "--kind observed --review 2.F3") {
+			t.Errorf("the refusal names neither the skill nor the observed event: %v", err)
+		}
+		_, err = p.LogBatch([]Event{{Kind: "finding-settled", Item: "S2", Review: "1.F2", Outcome: "fix"},
+			{Kind: "finding-settled", Item: "S2", Review: "2.F4", Reopens: "1.F2", Outcome: "fix"}}, day)
+		var batch *BatchError
+		if !errors.As(err, &batch) || batch.Index != 1 {
+			t.Errorf("a batch that fixes 1.F2 and then its reopening: %v, want the second event refused", err)
+		}
+		// A premise with no probe, a probe with no premise, or a probe of
+		// another finding, is not the check.
+		for _, e := range []Event{
+			{Kind: "observed", Item: "S1", Review: "2.F3", Summary: "Premise: the proxy reads allowed-domains"},
+			{Kind: "observed", Item: "S1", Review: "2.F3", Evidence: "Probe: curl a host outside it. Result: refused"},
+			{Kind: "observed", Item: "S1", Review: "2.F9", Summary: "Premise: x", Evidence: "Probe: y. Result: z"},
+			{Kind: "observed", Item: "S2", Review: "2.F3", Summary: "Premise: x", Evidence: "Probe: y. Result: z"},
+		} {
+			if _, err := p.Log(e, day); err != nil {
+				t.Fatal(err)
+			}
+			_, err := p.Log(refix, day)
+			isRefusal(t, fmt.Sprintf("a refix after %+v", e), err)
+		}
+		if _, err := p.Log(Event{Kind: "finding-settled", Item: "S1", Review: "2.F3", Reopens: "1.F1", Outcome: "needs-operator"}, day); err != nil {
+			t.Errorf("a reopened finding handed to the operator: %v", err)
+		}
+		if _, err := p.Log(Event{Kind: "observed", Item: "S1", Review: "2.F3", Summary: "Premise: the proxy reads allowed-domains",
+			Evidence: "Probe: curl a host outside it. Result: refused"}, day); err != nil {
+			t.Fatal(err)
+		}
+		got, err := p.Log(refix, day)
+		if err != nil {
+			t.Errorf("a refix after its premise check: %v", err)
+		}
+		if events := eventsBut(t, p, "property"); events[len(events)-1].ID != got.ID || events[len(events)-1].Reopens != "1.F1" {
+			t.Errorf("the log reads back %+v, want reopens 1.F1", events[len(events)-1])
+		}
+		// A finding rebutted, or settled in no event of this log, was not
+		// fixed here.
+		if _, err := p.Log(Event{Kind: "finding-settled", Item: "S2", Review: "1.F5", Outcome: "rebut"}, day); err != nil {
+			t.Fatal(err)
+		}
+		for _, reopens := range []string{"1.F5", "1.F6"} {
+			if _, err := p.Log(Event{Kind: "finding-settled", Item: "S2", Review: "2.F7", Reopens: reopens, Outcome: "fix"}, day); err != nil {
+				t.Errorf("a fix of a finding that reopens %s: %v", reopens, err)
+			}
+		}
+	})
+
+	for what, bad := range map[string]Event{
+		"reopens on another kind": {Kind: "observed", Item: "S1", Summary: "x", Reopens: "1.F1"},
+		"a malformed reopens":     {Kind: "finding-settled", Item: "S1", Review: "2.F1", Outcome: "fix", Reopens: "F1"},
+	} {
+		t.Run("refused/"+what, func(t *testing.T) {
+			p := withSteps(t)
+			_, err := p.Log(bad, day)
+			isRefusal(t, what, err)
+		})
+	}
+
 	// A log changed other than by appending through Log is no longer trusted.
 	t.Run("after a rewrite in place", func(t *testing.T) {
 		p := withSteps(t)
