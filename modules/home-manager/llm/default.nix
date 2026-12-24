@@ -645,9 +645,14 @@ in {
         default = "~/.claude/worktrees";
 
         description = ''
-          A directory every harness's sandbox lets its commands write, for
-          task worktrees made there as `<this>/<repo>/<branch>`; its `.env`
-          files are denied to reads.
+          A directory every harness's sandbox lets its commands write, with
+          its `.env` files denied to reads, for the task worktrees made here
+          before `git task-worktree` moved them to
+          `<main checkout>/.claude/worktrees/<branch>`; it stays while a
+          plan names a worktree under it. The new place is written through
+          the sandbox's grant of the session's working directory, not
+          through this option: no one value here can name a directory in
+          every repository, since Linux's sandbox skips globs in write lists.
         '';
       };
 
