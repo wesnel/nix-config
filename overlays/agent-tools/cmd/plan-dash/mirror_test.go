@@ -15,6 +15,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/export"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
@@ -418,7 +419,7 @@ func withCodex(t *testing.T, ctx context.Context, script string) context.Context
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
+	if err := exefile.Write(filepath.Join(bin, "codex"), script); err != nil {
 		t.Fatal(err)
 	}
 	e := env.From(ctx)

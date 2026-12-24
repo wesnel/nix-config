@@ -2,7 +2,6 @@ package limavm
 
 import (
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // zombieQEMU starts a copy of /bin/sleep named qemu-system-test that
@@ -19,19 +20,11 @@ import (
 func zombieQEMU(t *testing.T) int {
 	t.Helper()
 	exe := filepath.Join(t.TempDir(), "qemu-system-test")
-	src, err := os.Open("/bin/sleep")
+	sleep, err := os.ReadFile("/bin/sleep")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer src.Close()
-	dst, err := os.OpenFile(exe, os.O_CREATE|os.O_WRONLY, 0o700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		t.Fatal(err)
-	}
-	if err := dst.Close(); err != nil {
+	if err := exefile.Write(exe, string(sleep)); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(exe, "0")

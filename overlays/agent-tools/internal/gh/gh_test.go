@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // The token is the Env's own: $GH_TOKEN, else $GITHUB_TOKEN. Neither case
@@ -101,7 +101,7 @@ func TestCommand(t *testing.T) {
 	t.Run("the Env's gh and variables", func(t *testing.T) {
 		t.Parallel()
 		bin := t.TempDir()
-		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGh), 0o755); err != nil {
+		if err := exefile.Write(filepath.Join(bin, "gh"), fakeGh); err != nil {
 			t.Fatal(err)
 		}
 		ctx := env.With(t.Context(), env.New(t.TempDir(), "PATH="+bin+":/usr/bin:/bin", "FAKE_GH_SAYS=hello"))

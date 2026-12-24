@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
@@ -31,7 +32,7 @@ func TestAgentSpawnTool(t *testing.T) {
 	form := filepath.Join(dir, "form")
 	fake := filepath.Join(dir, "emacsclient")
 	script := fmt.Sprintf("#!/bin/sh\nfor a; do :; done\nprintf '%%s' \"$a\" > %s\nprintf '\"*agent-spawn: codex repo*\"\\n'\n", form)
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+	if err := exefile.Write(fake, script); err != nil {
 		t.Fatal(err)
 	}
 	config := filepath.Join(dir, "config", "agent-tools", "config.json")

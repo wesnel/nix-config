@@ -1,11 +1,11 @@
 package diagram
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // TestGitRepo holds a blob's read to the Env of the caller's context: the
@@ -16,7 +16,7 @@ func TestGitRepo(t *testing.T) {
 	// as git does of a four-byte file, in a directory that is no repository.
 	bin := t.TempDir()
 	script := "#!/bin/sh\ncase \"$*\" in\n*'cat-file -s'*) echo 4 ;;\n*'cat-file blob'*) echo env ;;\n*) exit 1 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+	if err := exefile.Write(filepath.Join(bin, "git"), script); err != nil {
 		t.Fatal(err)
 	}
 	ctx := env.With(t.Context(), env.New(t.TempDir(), "PATH="+bin))

@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/history"
@@ -256,7 +257,7 @@ func TestResumeCommand(t *testing.T) {
 	check(exe)
 	// Another git-sign-pass on PATH, such as an older install.
 	other := filepath.Join(bin, "git-sign-pass")
-	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := exefile.Write(other, "#!/bin/sh\n"); err != nil {
 		t.Fatal(err)
 	}
 	check(exe)

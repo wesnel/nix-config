@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
@@ -83,7 +84,7 @@ func withVars(ctx context.Context, vars ...string) context.Context {
 func withTrash(t *testing.T, ctx context.Context) context.Context {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "trash"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	if err := exefile.Write(filepath.Join(dir, "trash"), "#!/bin/sh\n"); err != nil {
 		t.Fatal(err)
 	}
 	return withVars(ctx, "PATH="+dir+string(os.PathListSeparator)+env.From(ctx).Get("PATH"))

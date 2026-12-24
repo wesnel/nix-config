@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -355,8 +356,8 @@ func newFixture(t *testing.T, withCodex bool) *fixture {
 
 	bin := t.TempDir()
 	if withCodex {
-		os.WriteFile(filepath.Join(bin, "codex"), []byte(fakeCodex), 0o755)
-		os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755)
+		exefile.Write(filepath.Join(bin, "codex"), fakeCodex)
+		exefile.Write(filepath.Join(bin, "claude"), fakeClaude)
 	}
 	path := []string{bin}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -657,7 +658,7 @@ func TestCodexConfinement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			if err := exefile.Write(filepath.Join(bin, "codex"), "#!/bin/sh\n"); err != nil {
 				t.Fatal(err)
 			}
 			denied := strings.ReplaceAll(tc.denied, "DIR", bin)
