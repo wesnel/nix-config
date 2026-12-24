@@ -444,15 +444,18 @@ outcome goes against its plan item ID and in the hand-back.
 
   ```sh
   git -c commit.gpgsign=false commit --fixup=<commit> \
+    -m "<what it changes, why, and where to start reading>" \
     --trailer "Review-Thread: <thread URL>" \
     --trailer "Review-Bot: <bot>" \
     --trailer "Review-Round: <round>"
   ```
 
-  For a CI failure, `Review-Check: <check>` replaces the thread and bot
-  trailers. For a reviewer's finding, `Review-Finding: <round>.<id>`
-  does, with the fresh review loop's round and the finding's `id`. A fixup
-  that answers several items carries each one's trailers.
+  These three answer a review bot's thread, in that bot's round; a person's
+  thread takes `Review-Thread` alone. For a CI failure,
+  `Review-Check: <check>` replaces all three. For a reviewer's finding,
+  `Review-Finding: <round>.<id>` does, with the fresh review loop's round
+  and the finding's `id`. A fixup that answers several items carries each
+  one's trailers.
 - A reply names commits by subject, never by SHA: the signing pass rewrites
   every SHA.
 - **Public replies in a loop session:** a thread qualifies when its PR is
