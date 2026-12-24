@@ -11,7 +11,7 @@ import (
 func TestServiceRegistration(t *testing.T) {
 	if scenario := os.Getenv("NIX_CHECKS_REGISTRATION_CASE"); scenario != "" {
 		inventory := map[string]any{
-			"linear":    map[string]any{"reads": anyList([]string{"get_issue", "list_issues", "search_documentation"})},
+			"linear":    map[string]any{"reads": anyList([]string{"RetrieveEntities", "SearchEntities", "SearchDocumentation"})},
 			"lima":      map[string]any{},
 			"debug":     map[string]any{"preapprovedWrites": anyList([]string{"lima_dev_job_cancel"})},
 			"parallels": map[string]any{},
@@ -25,9 +25,9 @@ func TestServiceRegistration(t *testing.T) {
 			servers[name] = map[string]any{"default_tools_approval_mode": "prompt", "tools": map[string]any{}}
 		}
 		servers["linear"].(map[string]any)["tools"] = map[string]any{
-			"get_issue":            map[string]any{"approval_mode": "approve"},
-			"list_issues":          map[string]any{"approval_mode": "approve"},
-			"search_documentation": map[string]any{"approval_mode": "approve"},
+			"RetrieveEntities":    map[string]any{"approval_mode": "approve"},
+			"SearchEntities":      map[string]any{"approval_mode": "approve"},
+			"SearchDocumentation": map[string]any{"approval_mode": "approve"},
 		}
 		servers["debug"].(map[string]any)["tools"] = map[string]any{"lima_dev_job_cancel": map[string]any{"approval_mode": "approve"}}
 		if scenario != "complete" {

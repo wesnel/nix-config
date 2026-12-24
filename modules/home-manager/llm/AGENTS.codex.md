@@ -30,7 +30,7 @@ diffs with `github_pr_diff`, and repository text at a commit with
 Catalogued GitHub reads, including `agent_pr_ci` and `agent_pr_logs`, are
 preapproved. CI and log reads accept explicit PR numbers regardless of author
 or open/closed state. The worktree selects the repository. Service MCP reads
-and searches, such as Linear's `get_issue` and `list_issues`, are preapproved
+and searches, such as Linear's `RetrieveEntities` and `SearchEntities`, are preapproved
 by their explicit operation lists; new tools and writes retain their controls.
 Routine `agent-plan` operations
 use that server's preapproved `agent_plan_X` tools, dashes as underscores;
