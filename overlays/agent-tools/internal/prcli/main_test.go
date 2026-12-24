@@ -132,14 +132,14 @@ func TestRun(t *testing.T) {
 	})
 
 	// logs takes --job before another flag, as the logs command a check
-	// gives is written, and gets as far as GitHub, whose fake gh fails.
+	// gives is written, and gets as far as GitHub, which refuses.
 	t.Run("logs with --job before --lines", func(t *testing.T) {
 		t.Parallel()
 		ctx, _, calls := posting(t)
 		var stdout, stderr bytes.Buffer
 		code := Run(ctx, "logs", []string{"--job", "11", "--lines", "10", "1", "Size"}, strings.NewReader(""), &stdout, &stderr)
 		if _, err := os.Stat(calls); code != 1 || err != nil || strings.Contains(stderr.String(), "invalid value") {
-			t.Errorf("exit %d, gh called: %v\n%s", code, err == nil, stderr.String())
+			t.Errorf("exit %d, GitHub asked: %v\n%s", code, err == nil, stderr.String())
 		}
 	})
 
@@ -161,16 +161,18 @@ func TestRun(t *testing.T) {
 				t.Errorf("exit %d\n%s", code, stderr.String())
 			}
 			if _, err := os.Stat(calls); err == nil {
-				t.Errorf("merge ran gh")
+				t.Errorf("merge asked GitHub")
 			}
 		})
 	}
 }
 
-// posting makes a checkout of a GitHub repository, and a gh that records
-// each call in a file and fails. It returns a context to run in, in the
-// checkout in a review loop with that gh on its PATH, the checkout, and
-// the file.
+// posting makes a checkout of a GitHub repository, and a GitHub and a gh
+// that write what they were asked to a file and fail. It returns a
+// context to run in, in the checkout in a review loop with that GitHub and
+// that gh on its PATH, the checkout, and the file. The context holds a
+// login, since gh.Token asks gh for one only once in a process, and so
+// would reach the gh of one test alone.
 func posting(t *testing.T) (context.Context, string, string) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -179,9 +181,16 @@ func posting(t *testing.T) (context.Context, string, string) {
 	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
 	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_CALLS\"\nexit 1\n"), 0o755)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := os.WriteFile(calls, []byte(r.Method+" "+r.URL.Path+"\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+		http.Error(w, "test GitHub refuses", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
 	e := env.Process()
-	e = e.Set("FAKE_GH_CALLS="+calls, "PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "PR_LOOP_SESSION=1").In(dir)
-	return env.With(git.Fake(t.Context(), checkout(t, dir)), e), dir, calls
+	e = e.Set("FAKE_GH_CALLS="+calls, "PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "PR_LOOP_SESSION=1", "GH_TOKEN=test-token").In(dir)
+	return gh.WithAPI(env.With(git.Fake(t.Context(), checkout(t, dir)), e), server.URL), dir, calls
 }
 
 // checkout answers git as git 2.56.0 answered in a new checkout at dir
@@ -227,13 +236,13 @@ func TestOutgoingText(t *testing.T) {
 		code := Run(ctx, args[0], args[1:], strings.NewReader(""), &stdout, &stderr)
 		return code, stderr.String()
 	}
-	// The fake gh fails, so the reply gets as far as GitHub and no further.
+	// GitHub refuses, so the reply gets that far and no further.
 	t.Run("a reply of placeholders is posted", func(t *testing.T) {
 		t.Parallel()
-		ctx, dir, _ := posting(t)
+		ctx, dir, calls := posting(t)
 		file := filepath.Join(dir, "reply.md")
 		os.WriteFile(file, []byte("Set NGROK_AUTHTOKEN=$NGROK_AUTHTOKEN and send `Authorization: Bearer <token>`.\n"), 0o644)
-		if code, stderr := pr(ctx, "reply", "T", "--body-file", file); code != 1 || strings.Contains(stderr, "refused") {
+		if code, stderr := pr(ctx, "reply", "T", "--body-file", file); code != 1 || strings.Contains(stderr, "refused") || !ghCalled(calls) {
 			t.Errorf("exit %d, %s", code, stderr)
 		}
 	})
@@ -254,7 +263,7 @@ func TestOutgoingText(t *testing.T) {
 				t.Errorf("exit %d, %s", code, stderr)
 			}
 			if ghCalled(calls) {
-				t.Error("gh was called")
+				t.Error("GitHub was asked")
 			}
 		})
 	}
@@ -268,7 +277,7 @@ func TestOutgoingText(t *testing.T) {
 		if code, stderr := pr(ctx, "reply", "--from", file); code != 2 || !strings.Contains(stderr, "--round N") || ghCalled(calls) {
 			t.Errorf("without --round: exit %d, %s", code, stderr)
 		}
-		if code, stderr := pr(ctx, "reply", "--from", file, "--round", "2"); code != 1 || strings.Contains(stderr, "refused") || strings.Contains(stderr, "--round") {
+		if code, stderr := pr(ctx, "reply", "--from", file, "--round", "2"); code != 1 || strings.Contains(stderr, "refused") || strings.Contains(stderr, "--round") || !ghCalled(calls) {
 			t.Errorf("with --round: exit %d, %s", code, stderr)
 		}
 	})
