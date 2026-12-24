@@ -171,9 +171,20 @@ func newWorld(t *testing.T) *world {
 		"scratch/project/this-session/temporary":      "temporary",
 		"scratch/project/this-session/tasks/output":   "task",
 		"scratch/project/this-session/broken-scratch": "broken",
-		"config/agent-tools/config.json":              fmt.Sprintf(`{"plans":{"dir":%q,"host":"testhost"}}`, p("plans")),
-		"broken-config/agent-tools/config.json":       "{",
-		"broken.json":                                 "{",
+		// Scratchpads, under the temp root in TMPDIR and under the scratch
+		// base, as Claude Code lays them out: s/ and a number from the
+		// session's ID, and the temp root's loose files, which no session
+		// owns.
+		"tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes":     "notes",
+		"tmp/claude-1000/s/" + observedNumber + "/scratchpad/tasks/out": "scratch",
+		"tmp/claude-1000/s/" + otherObservedNumber + "/scratchpad/file": "other",
+		"tmp/claude-1000/s/" + paddedNumber + "/scratchpad/notes":       "padded",
+		"tmp/claude-1000/gocache/file":                                  "shared",
+		"scratch/s/" + observedNumber + "/scratchpad/notes":             "notes",
+		"elsewhere/scratchpad/file":                                     "elsewhere",
+		"config/agent-tools/config.json":                                fmt.Sprintf(`{"plans":{"dir":%q,"host":"testhost"}}`, p("plans")),
+		"broken-config/agent-tools/config.json":                         "{",
+		"broken.json":                                                   "{",
 	} {
 		write(t, p(path), text)
 	}
@@ -186,6 +197,15 @@ func newWorld(t *testing.T) *world {
 		{p("repo/dot-dot-parent/subdir"), p("repo/parent-link")},
 		{p("outside/dot-dot-missing"), p("repo/dot-dot-parent/dot-dot-holder/protected")},
 		{p("repo/relative-parent/subdir"), p("repo/relative-link")},
+		// Scratch directories reached through a link, which the sandbox can
+		// make in a temp root it writes: a scratchpad, the number holding
+		// one, and an old-layout session directory.
+		{p("elsewhere/scratchpad"), p("linked-pad/claude-1000/s/" + observedNumber + "/scratchpad")},
+		{p("elsewhere"), p("linked-number/claude-1000/s/" + observedNumber)},
+		{p("elsewhere"), p("scratch/project/linked-session")},
+		// The temp root by an absolute link, which a relative path through
+		// it resolves to.
+		{p("tmp"), p("tmp-link")},
 	} {
 		symlink(t, link[0], link[1])
 	}
@@ -254,9 +274,21 @@ func newWorld(t *testing.T) *world {
 		"TRASH_TEST_DEST="+p("trashed"),
 		"REALPATH_TEST_TABLE="+p("realpath.json"),
 		"CLAUDE_CODE_SESSION_ID=this-session",
+		"TMPDIR="+p("tmp"),
 	)...))
 	return w
 }
+
+// A session ID and the number of the s/ directory holding its scratchpad,
+// as Claude Code 2.1.358 made them on Linux, another session's, and one
+// whose number Claude Code padded with a zero to 12 digits.
+const (
+	observedSession     = "3b725200-9057-40ec-a503-6fdafd969c44"
+	observedNumber      = "372474374234"
+	otherObservedNumber = "278082147846" // 06d1c5fc-2731-4cd3-a38e-de2f96b64a07
+	paddedSession       = "4dbd1476-8296-4b8c-915f-74eebe2a30bf"
+	paddedNumber        = "078230122383"
+)
 
 func (w *world) p(name string) string { return filepath.Join(w.root, name) }
 
@@ -293,6 +325,7 @@ func (w *world) settings(t *testing.T) settings {
 			"relative-link/../relative-protected",
 		},
 		ScratchBase:     w.p("scratch"),
+		TempName:        "claude-1000",
 		CaseInsensitive: runtime.GOOS == "darwin",
 	}
 }
@@ -493,6 +526,25 @@ func TestTrashScratch(t *testing.T) {
 	w := newWorld(t)
 	ctx, p, repo := w.ctx, w.p, w.p("repo")
 	brokenConfig := with(ctx, hostpaths.TestBaked(p("broken-config"), p("state"))...)
+	// The session whose scratchpad the world holds, as Claude Code named it.
+	observed := with(ctx, "CLAUDE_CODE_SESSION_ID="+observedSession)
+	// The world's temp root as a relative TMPDIR: from the test binary's
+	// working directory, where a relative path resolves, through an absolute
+	// link, which makes the path resolved absolute, so that only its being
+	// relative refuses it. The working directory is resolved, as a relative
+	// path is: os.Getwd gives PWD, which may run through a link, and a path
+	// relative to that names another directory, refused for not existing.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cwd, err = filepath.EvalSymlinks(cwd); err != nil {
+		t.Fatal(err)
+	}
+	relativeTmp, err := filepath.Rel(cwd, p("tmp-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	outside := "is outside the working directory worktree"
 	for _, test := range []struct {
@@ -558,6 +610,21 @@ func TestTrashScratch(t *testing.T) {
 		// A project directory whose name starts with a dot holds no session's
 		// scratch.
 		{"hidden project", outside, with(ctx, "CLAUDE_CODE_SESSION_ID=hidden-session"), []string{p("scratch/.hidden/hidden-session/file")}},
+		// Beside this session's scratchpad: another session's, the directory
+		// holding it, the temp root and its loose files, which every session
+		// shares.
+		{"other session's scratchpad", outside, observed, []string{p("tmp/claude-1000/s/" + otherObservedNumber + "/scratchpad/file")}},
+		{"scratchpad", "the session's scratch directory itself is not scratch", observed, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad")}},
+		{"scratchpad's number", outside, observed, []string{p("tmp/claude-1000/s/" + observedNumber)}},
+		{"temp root", outside, observed, []string{p("tmp/claude-1000")}},
+		{"temp root's loose file", outside, observed, []string{p("tmp/claude-1000/gocache/file")}},
+		// TMPDIR names the temp root only as an absolute path.
+		{"relative TMPDIR", outside, with(observed, "TMPDIR="+relativeTmp), []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}},
+		// A scratch directory reached through a link is not the session's,
+		// wherever the link points.
+		{"linked scratchpad", outside, with(observed, "TMPDIR="+p("linked-pad")), []string{p("elsewhere/scratchpad/file")}},
+		{"linked scratchpad's number", outside, with(observed, "TMPDIR="+p("linked-number")), []string{p("elsewhere/scratchpad/file")}},
+		{"linked session", outside, with(ctx, "CLAUDE_CODE_SESSION_ID=linked-session"), []string{p("elsewhere/scratchpad/file")}},
 		// Outside every worktree, only the session's scratch is.
 		{"working directory outside a worktree", outside, in(ctx, p("outside")), []string{filepath.Join(repo, "untracked")}},
 		// A worktree this session's plan names, with the working directory
@@ -630,6 +697,22 @@ func TestTrashScratch(t *testing.T) {
 		// session's scratch directory still hold scratch.
 		{"plans unread", brokenConfig, []string{"broken-config"}, []string{filepath.Join(repo, "broken-config")}},
 		{"plans unread scratch", brokenConfig, []string{filepath.Join(w.session, "broken-scratch")}, []string{filepath.Join(w.session, "broken-scratch")}},
+		// The session's scratchpad under the temp root in TMPDIR, where
+		// Claude Code started with one, and under the scratch base, where it
+		// did not. A sub-agent has its session's ID, and so its scratchpad,
+		// from whichever worktree it works in.
+		{"scratchpad in TMPDIR", observed, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}},
+		{"scratchpad in the scratch base", with(observed, "TMPDIR="), []string{p("scratch/s/" + observedNumber + "/scratchpad/notes")}, []string{p("scratch/s/" + observedNumber + "/scratchpad/notes")}},
+		// A TMPDIR reached through a link, as macOS's is, names the
+		// scratchpad under the temp root it resolves to.
+		{"scratchpad in a linked TMPDIR", with(observed, "TMPDIR="+p("tmp-link")), []string{p("tmp-link/claude-1000/s/" + observedNumber + "/scratchpad/notes")}, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}},
+		{"both scratchpads", observed, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes"), p("scratch/s/" + observedNumber + "/scratchpad/notes")}, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes"), p("scratch/s/" + observedNumber + "/scratchpad/notes")}},
+		// Claude Code writes task output to a session's directory,
+		// PROJECT/ID/tasks, never to its scratchpad, where tasks is a name
+		// like any other.
+		{"scratchpad's tasks", observed, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/tasks/out")}, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/tasks/out")}},
+		{"padded scratchpad number", with(ctx, "CLAUDE_CODE_SESSION_ID="+paddedSession), []string{p("tmp/claude-1000/s/" + paddedNumber + "/scratchpad/notes")}, []string{p("tmp/claude-1000/s/" + paddedNumber + "/scratchpad/notes")}},
+		{"sub-agent's scratchpad", in(observed, p("task")), []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}, []string{p("tmp/claude-1000/s/" + observedNumber + "/scratchpad/notes")}},
 	} {
 		t.Run("accepts "+test.name, func(t *testing.T) {
 			got, err := w.check(t, test.ctx, w.settings(t), test.args...)
