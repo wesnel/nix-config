@@ -115,14 +115,21 @@ func keyLines(text string) []Span {
 // of, with what borders it; secretShaped tells it from a commit hash.
 var awsSecret = regexp.MustCompile(`(^|[^A-Za-z0-9/+=])([A-Za-z0-9/+]{40})($|[^A-Za-z0-9/+=])`)
 
+// awsSecrets is each AWS secret access key in text. The search goes on from
+// a run's end, not its border's, since the next run may share that border.
 func awsSecrets(text string) []Span {
 	var found []Span
-	for _, m := range awsSecret.FindAllStringSubmatchIndex(text, -1) {
-		if secretShaped(text[m[4]:m[5]]) {
-			found = append(found, Span{m[4], m[5], "[REDACTED AWS secret key]"})
+	for from := 0; ; {
+		m := awsSecret.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			return found
 		}
+		start, end := from+m[4], from+m[5]
+		if secretShaped(text[start:end]) {
+			found = append(found, Span{start, end, "[REDACTED AWS secret key]"})
+		}
+		from = end
 	}
-	return found
 }
 
 // secretShaped reports whether s mixes upper and lower case letters and
@@ -153,12 +160,18 @@ func replace(text string, keep func(value string) bool) string {
 
 // Find is where each known secret shape stands in text. Every rule reads
 // text as given, not what the rules before it left, so spans may overlap.
+// The AWS secret key's rule also reads it with the other secrets blank, since
+// one of them may be the border of a key.
 func Find(text string) []Span {
 	found := keyLines(text)
 	for _, s := range shapes {
 		found = append(found, s.find(text)...)
 	}
-	return append(found, awsSecrets(text)...)
+	blanked := []byte(text)
+	for _, f := range found {
+		copy(blanked[f.Start:f.End], strings.Repeat(" ", f.End-f.Start))
+	}
+	return slices.Concat(found, awsSecrets(text), awsSecrets(string(blanked)))
 }
 
 // Cut is text with each of spans replaced by its marker. Spans that overlap

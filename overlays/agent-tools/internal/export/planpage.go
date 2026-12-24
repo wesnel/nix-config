@@ -244,30 +244,36 @@ func form(b any) (string, error) {
 	return "", fmt.Errorf("no HTML for a %T", b)
 }
 
-var (
-	webAddress = regexp.MustCompile("^https?://[^\\s<>\"\\[\\]`]+")
-	// orgCode is Org's =code= or ~verbatim~, which may span one line break.
-	orgCode = regexp.MustCompile(`^(?:=([^\s=](?:[^=\n]*\n?[^=\n]*[^\s=])?)=|~([^\s~](?:[^~\n]*\n?[^~\n]*[^\s~])?)~)`)
-)
+var webAddress = regexp.MustCompile("^https?://[^\\s<>\"\\[\\]`]+")
 
 // beforeOrg and afterOrg report whether Org takes c beside code.
 func beforeOrg(c byte) bool { return strings.IndexByte(" \t\n-('\"{", c) >= 0 }
 func afterOrg(c byte) bool  { return strings.IndexByte(" \t\n-.,:;!?'\")}[\\", c) >= 0 }
 
 // codeAt is what the =code= or ~verbatim~ starting at text[i] holds, or ""
-// where none does or before or after refuses the character beside it.
+// where none does or before refuses the character ahead of it. The code ends
+// at the first mark that follows no space and that after takes the character
+// behind, so it may hold its own mark, and it may span one line break.
 func codeAt(text string, i int, before, after func(byte) bool) string {
-	if text[i] != '=' && text[i] != '~' || i > 0 && !before(text[i-1]) {
+	mark := text[i]
+	if mark != '=' && mark != '~' || i > 0 && (text[i-1] == mark || !before(text[i-1])) {
 		return ""
 	}
-	m := orgCode.FindStringSubmatch(text[i:])
-	if m == nil {
+	space := func(c byte) bool { return strings.IndexByte(" \t\n\r\f", c) >= 0 }
+	if i+1 == len(text) || text[i+1] == mark || space(text[i+1]) {
 		return ""
 	}
-	if end := i + len(m[0]); end < len(text) && !after(text[end]) {
-		return ""
+	breaks := 0
+	for end := i + 2; end < len(text) && breaks < 2; end++ {
+		switch {
+		case text[end] == '\n':
+			breaks++
+		case text[end] != mark || space(text[end-1]):
+		case end+1 == len(text) || text[end+1] != mark && after(text[end+1]):
+			return text[i+1 : end]
+		}
 	}
-	return m[1] + m[2]
+	return ""
 }
 
 // hideSecrets is Org text s with known secret shapes redacted. Code markup
@@ -275,9 +281,13 @@ func codeAt(text string, i int, before, after func(byte) bool) string {
 // it finds in any of them is redacted: as written, so that no less is
 // redacted than from plain text; with the markup left out, as the page shows
 // it; with quotes in its place and any bracket, quote or emphasis mark before
-// it blank, which holds a name or value with spaces; and with line breaks in
-// its place, which part the code from what stands beside it.
+// it blank, as a quoted name or value; and with line breaks in its place,
+// which part the code from what stands beside it. A secret that starts at or
+// before a piece of code and reaches into it is redacted to the code's end,
+// since the rules for plain text may stop at a space inside it.
 func hideSecrets(s string) string {
+	type markup struct{ open, end int } // the offsets of both marks
+	var codes []markup
 	quoted, parted := []byte(s), []byte(s)
 	shown, at := make([]byte, 0, len(s)), make([]int, 0, len(s)) // shown[i] is s[at[i]]
 	show := func(from, to int) {
@@ -299,12 +309,25 @@ func hideSecrets(s string) string {
 		}
 		copy(quoted[i:], `"`+strings.NewReplacer(`"`, "'", "\n", " ").Replace(code)+`"`)
 		parted[i], parted[end] = '\n', '\n'
+		codes = append(codes, markup{i, end})
 		i = end + 1
 	}
 	found := slices.Concat(redact.Find(s), redact.Find(string(quoted)), redact.Find(string(parted)))
 	for _, f := range redact.Find(string(shown)) {
 		f.Start, f.End = at[f.Start], at[f.End-1]+1
 		found = append(found, f)
+	}
+	for i := range found {
+		f := &found[i]
+		for _, c := range codes {
+			switch {
+			case f.End <= c.open || f.Start > c.open+1:
+			case f.Start == c.open+1:
+				f.End = max(f.End, c.end)
+			default:
+				f.End = max(f.End, c.end+1)
+			}
+		}
 	}
 	return redact.Cut(s, found)
 }
@@ -313,7 +336,7 @@ func hideSecrets(s string) string {
 // secrets. It takes more than Org does, since reading text as code that is
 // not can only redact more.
 func besideSecret(c byte) bool {
-	return c == '_' || c >= 0x80 || !wordByte(c) && c != '=' && c != '~'
+	return c == '_' || c >= 0x80 || !wordByte(c)
 }
 
 // piece is a run of a text. Its Form is "" for plain text, "code", "web" for

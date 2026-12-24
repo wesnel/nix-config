@@ -103,6 +103,7 @@ func TestPlanPage(t *testing.T) {
 				`<div class="scroll" role="region" aria-label="Table" tabindex="0"><table><tr><th>a<th>b<tr><td>c<td>d</table></div>`},
 			{"block is as written", "#+begin_src sh\n  a =b= https://x.example\n#+end_src\n", "<pre>  a =b= https://x.example</pre>"},
 			{"code", "(=a b=) ~c~, x=y= =z", "(<code>a b</code>) <code>c</code>, x=y= =z"},
+			{"code holding its own mark", "=a=b= ~c~d~ =e==", "<code>a=b</code> <code>c~d</code> <code>e=</code>"},
 			{"web link", "[[https://x.example/a?b=1&c=2][the page]]", `<a href="https://x.example/a?b=1&amp;c=2">the page</a>`},
 			{"web address", "See https://x.example/a_(b), (http://y.example).", `See <a href="https://x.example/a_%28b%29">https://x.example/a_(b)</a>, (<a href="http://y.example">http://y.example</a>).`},
 			{"other link", "[[id:123][Other plan]] [[file:/a/b.org]]", `<span title="id:123">Other plan</span> <span title="file:/a/b.org">file:/a/b.org</span>`},
@@ -199,7 +200,8 @@ func TestPlanPage(t *testing.T) {
 			{"name", "=password=: hunter2 rest", "=password=: [REDACTED] rest"},
 			{"name in tildes", "~password~: hunter2 rest", "~password~: [REDACTED] rest"},
 			{"name and value", "~password~: =hunter 2= rest", "~password~: [REDACTED] rest"},
-			{"variable", "Set the key: =DB_PASSWORD=hunter2= now", "Set the key: =DB_PASSWORD=[REDACTED] now"},
+			{"variable", "Set the variable: =DB_PASSWORD=hunter2= now", "Set the variable: =DB_PASSWORD=[REDACTED] now"},
+			{"variable as a name's value", "Set the key: =DB_PASSWORD=hunter2= now", "Set the key: [REDACTED] now"},
 			{"curl user", "Use =-u bob:FAKEPW= here", "Use =-u bob:[REDACTED]= here"},
 			{"netrc password", "Use =password FAKEPW= here", "Use =password [REDACTED]= here"},
 			{"bearer token", "Bearer =abcdef123456= rest", "Bearer [REDACTED] rest"},
@@ -215,7 +217,9 @@ func TestPlanPage(t *testing.T) {
 			{"AWS secret key in italics", "/=" + aws + "=/", "/=[REDACTED AWS secret key]=/"},
 			{"AWS secret key underlined", "_=" + aws + "=_", "_=[REDACTED AWS secret key]=_"},
 			{"name whose equals sign reads as markup", "x =y\nAPI_KEY= hunter2 rest", "x =y\nAPI_KEY= [REDACTED] rest"},
-			{"value after a marked name", "Use =password= hunter2 here", "Use =password= [REDACTED] here"},
+			{"name whose closing mark reads as an equals sign", "Use =password= hunter2 here", "Use =password= [REDACTED] here"},
+			{"name in tildes before an equals sign", "~API_KEY~=hunter2 rest", "~API_KEY~=[REDACTED] rest"},
+			{"two bare AWS secret keys", "password: " + aws + " " + aws, "password: [REDACTED] [REDACTED AWS secret key]"},
 			{"value whose equals sign reads as markup", "API_KEY =QUJD= rest", "API_KEY =[REDACTED] rest"},
 			{"AWS secret key in curly quotes", "“=" + aws + "=”", "“=[REDACTED AWS secret key]=”"},
 			{"colon in the name's markup", "=password:= hunter2 rest", "=password:= [REDACTED] rest"},
@@ -237,6 +241,28 @@ func TestPlanPage(t *testing.T) {
 					t.Errorf("mirrorText(%q) = %q, want %q", tc.in, got, tc.want)
 				}
 			})
+		}
+	})
+	t.Run("a secret in code markup is redacted to the end of its code", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{
+			"password: ", "password:", "=password=: ", "~password~: ", "=password:= ", "~API_KEY=~ ", "API_KEY=",
+			"--password ", "=--password= ", "~--password~ ", "login bob password ", "=login= bob =password= ",
+			"curl -u bob:", "Cookie: ",
+		} {
+			for _, value := range []string{
+				"~FAKE1 FAKE2~", "~FAKE1\nFAKE2~", "~FAKE1~FAKE2~", "~FAKE1 FAKE2~~",
+				"=FAKE1 FAKE2=", "=FAKE1\nFAKE2=", "=FAKE1=FAKE2=", "=FAKE1 FAKE2===",
+			} {
+				if strings.HasSuffix(name, "=") && value[0] == '=' {
+					continue // The two marks side by side are no code.
+				}
+				in := name + value + " rest\nnext"
+				got := mirrorText(in)
+				if strings.Contains(got, "FAKE") || !strings.Contains(got, "[REDACTED]") || !strings.HasSuffix(got, "\nnext") {
+					t.Errorf("mirrorText(%q) = %q, want the value redacted and the next line kept", in, got)
+				}
+			}
 		}
 	})
 	t.Run("oversize fails without a partial result", func(t *testing.T) {

@@ -20,6 +20,8 @@ func TestSecrets(t *testing.T) {
 		{"GitHub fine-grained token", "github_pat_" + strings.Repeat("A1_", 20), "[REDACTED GitHub token]"},
 		{"AWS key", "key AKIA" + strings.Repeat("Z", 16), "key [REDACTED AWS key]"},
 		{"AWS secret key", "secret " + aws + " end", "secret [REDACTED AWS secret key] end"},
+		{"AWS secret keys side by side", aws + " " + aws + "\n" + aws, "[REDACTED AWS secret key] [REDACTED AWS secret key]\n[REDACTED AWS secret key]"},
+		{"AWS secret key against a token", "key " + strings.Repeat("aB3+", 10) + "AKIA" + strings.Repeat("Z", 16), "key [REDACTED AWS secret key][REDACTED AWS key]"},
 		{"Slack token", "xoxb-1234567890-abcdefghij", "[REDACTED Slack token]"},
 		{"ngrok authtoken", "2" + strings.Repeat("a", 26) + "_" + strings.Repeat("B", 21), "[REDACTED ngrok token]"},
 		{"JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlXzEyMw", "[REDACTED JWT]"},
