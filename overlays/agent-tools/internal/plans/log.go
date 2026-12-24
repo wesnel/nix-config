@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
 	"github.com/wesnel/agent-tools/internal/uuid"
 )
@@ -75,10 +76,9 @@ var (
 		"reviewed", "finding-settled", "asked", "decided", "handed-back", "postponed", "discovered", "observed"}
 	// Roles are who logs an event.
 	Roles = []string{"single", "parent", "subagent", "reviewer", "design-reviewer"}
-	// Outcomes are the review-change skill's triage outcomes; needs-operator
-	// is a finding left for the operator to decide. They are stored in plan
-	// logs, so renaming one means rewriting every log that holds it.
-	Outcomes = []string{"fix", "rebut", "duplicate-of", "belongs-in", "defer", "needs-operator"}
+	// Outcomes are the words a settled finding's outcome is logged with,
+	// the ones `agent-review settle` takes (record.FindingOutcomes).
+	Outcomes = record.FindingOutcomeWords()
 
 	reviewPattern = regexp.MustCompile(`^[0-9]+\.[A-Za-z0-9_-]+$`)
 
@@ -161,7 +161,9 @@ func (p Plan) check(e Event) error {
 	case e.Role != "" && !oneOf(e.Role, Roles):
 		return refusal.New("%q is not a role. Use one of `%s`", e.Role, strings.Join(Roles, "`, `"))
 	case e.Outcome != "" && !oneOf(e.Outcome, Outcomes):
-		return refusal.New("%q is not a triage outcome. Use one of `%s`, as the `review-change` skill defines them", e.Outcome, strings.Join(Outcomes, "`, `"))
+		triage := slices.DeleteFunc(slices.Clone(Outcomes), func(w string) bool { return w == "open" })
+		return refusal.New("%q is not a finding's outcome. Use one of `%s`, the triage outcomes the `review-change` skill defines, "+
+			"or `open`, which takes a settled finding back to open", e.Outcome, strings.Join(triage, "`, `"))
 	case e.Review != "" && !reviewPattern.MatchString(e.Review):
 		return refusal.New("review %q is not <round>.<finding id>. Pass it as `--review 1.F3`", e.Review)
 	case e.Kind == "finding-settled" && (e.Review == "" || e.Outcome == ""):

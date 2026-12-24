@@ -257,6 +257,36 @@ func TestSettle(t *testing.T) {
 	}
 }
 
+// Each outcome settle takes keeps its own keyword in the record, the one
+// show, counts and review-guide read the finding's outcome from.
+func TestSettleOutcomeKeywords(t *testing.T) {
+	t.Parallel()
+	f, old, _ := writeGoldens(t)
+	rangeFile := filepath.Join(record.Dir(f.env), "ranges", filepath.Base(old))
+	for _, c := range []struct {
+		args    []string
+		keyword string
+	}{
+		{[]string{"fix"}, "FIX"},
+		{[]string{"propose"}, "PROPOSE"},
+		{[]string{"rebut"}, "REBUT"},
+		{[]string{"defer"}, "DEFER"},
+		{[]string{"duplicate-of", "--target", "F1"}, "DUPLICATE"},
+		{[]string{"belongs-in", "--target", "other-branch"}, "BELONGS"},
+		{[]string{"needs-operator"}, "OPERATOR"},
+		{[]string{"open"}, "OPEN"},
+	} {
+		t.Run(c.args[0], func(t *testing.T) {
+			if code, _, stderr := f.delegateCmd(t, append([]string{"settle", "owner/repo#12", "F2"}, c.args...)...); code != 0 {
+				t.Fatalf("exit %d\n%s", code, stderr)
+			}
+			if got := string(must(record.ReadRange(rangeFile)).Findings[1].State); got != c.keyword {
+				t.Errorf("the record keeps %s, want %s", got, c.keyword)
+			}
+		})
+	}
+}
+
 // Settling a range with no record, as after a fixup moved its tip, is
 // refused naming each record under the same base, BASE..TIP with its open
 // findings, and one that fails its structure check as unreadable.

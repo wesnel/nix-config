@@ -50,6 +50,30 @@ const (
 var states = map[State]bool{Open: true, Defer: true, Operator: true, Fix: true, Propose: true, Rebut: true,
 	Duplicate: true, Belongs: true}
 
+// FindingOutcome is how a finding is settled, one of review-change's
+// Triage outcomes or open, which the skill does not define: the Word
+// `agent-review settle` and `agent-plan log --outcome` take, and the State
+// a range's record keeps for it.
+type FindingOutcome struct {
+	Word  string
+	State State
+}
+
+// FindingOutcomes are every outcome a finding can be settled with, open
+// taking a settled one back. Plan logs store the words and records the
+// states, so renaming one means rewriting every log or record holding it.
+var FindingOutcomes = []FindingOutcome{{"fix", Fix}, {"propose", Propose}, {"rebut", Rebut}, {"defer", Defer},
+	{"duplicate-of", Duplicate}, {"belongs-in", Belongs}, {"needs-operator", Operator}, {"open", Open}}
+
+// FindingOutcomeWords are FindingOutcomes' words, in their order.
+func FindingOutcomeWords() []string {
+	words := make([]string, len(FindingOutcomes))
+	for i, o := range FindingOutcomes {
+		words[i] = o.Word
+	}
+	return words
+}
+
 // Outcomes a pull request thread's draft answers it with: review-change's
 // Triage outcomes for a thread.
 var Outcomes = []string{"fix", "rebut", "defer", "duplicate-of", "belongs-in", "needs-operator"}

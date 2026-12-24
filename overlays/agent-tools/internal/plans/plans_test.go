@@ -671,6 +671,42 @@ func TestLog(t *testing.T) {
 		}
 	})
 
+	// A finding settled with agent-review settle can be logged with the
+	// same outcome: every one it takes, propose and open among them.
+	t.Run("accepts each outcome agent-review settle takes", func(t *testing.T) {
+		p := withSteps(t)
+		for _, outcome := range []string{"fix", "propose", "rebut", "defer", "duplicate-of", "belongs-in", "needs-operator", "open"} {
+			if _, err := p.Log(Event{Kind: "finding-settled", Item: "S1", Review: "1.F1", Outcome: outcome}, day); err != nil {
+				t.Errorf("outcome %s: %v", outcome, err)
+			}
+		}
+	})
+
+	// The refusal of an unknown outcome sends the reader to the skill for
+	// the triage outcomes alone, and says itself what open does, since
+	// the skill has no open.
+	t.Run("an unknown outcome's refusal says what open does", func(t *testing.T) {
+		p := withSteps(t)
+		_, err := p.Log(Event{Kind: "finding-settled", Item: "S1", Review: "1.F1", Outcome: "ignore"}, day)
+		isRefusal(t, "an unknown outcome", err)
+		if err == nil {
+			return
+		}
+		msg := err.Error()
+		skill := strings.Index(msg, "review-change")
+		if skill < 0 || strings.Contains(msg[:skill], "`open`") {
+			t.Fatalf("the refusal does not send the skill's outcomes alone to review-change: %s", msg)
+		}
+		for _, outcome := range []string{"fix", "propose", "rebut", "defer", "duplicate-of", "belongs-in", "needs-operator"} {
+			if !strings.Contains(msg[:skill], "`"+outcome+"`") {
+				t.Errorf("the refusal does not name %s among the skill's outcomes: %s", outcome, msg)
+			}
+		}
+		if !strings.Contains(msg, "`open`, which takes a settled finding back") {
+			t.Errorf("the refusal does not say what open does: %s", msg)
+		}
+	})
+
 	for what, bad := range map[string]Event{
 		"an unknown item":        {Kind: "done", Item: "S9"},
 		"an unknown kind":        {Kind: "finished", Item: "S1"},
