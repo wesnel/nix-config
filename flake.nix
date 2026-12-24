@@ -1989,6 +1989,11 @@
           check '. as $s | "codex queue *"
             | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
               ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # gh-read runs gh's reads of github.com outside the sandbox without
+          # a prompt; its own tests hold it to that host.
+          check '. as $s | "gh-read *"
+            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
+              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("^(Bash\\()?codex( |\\))") and (test("^(Bash\\()?codex queue \\*\\)?$") | not))
             | "codex escapes the sandbox beyond queue: \(.)"'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("emacsclient"))
