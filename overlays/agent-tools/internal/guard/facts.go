@@ -222,7 +222,8 @@ func newWorktree(ctx context.Context, g gitCall) string {
 // recordFacts records in the matching plan what the shell call command,
 // run in cwd by session, did, by its output texts, and returns a line of
 // context for each commit recorded, asking which step it completes, which
-// is the agent's judgement. A commit no plan takes makes a plan for it
+// is the agent's judgement, and for each commit it failed to record,
+// saying why. A commit no plan takes makes a plan for it
 // (plans.Config.RecordCommit). A commit, branch or pull request recorded
 // links the plan to the plans that hard evidence relates it to
 // (plans.Config.LinkEvidence). A worktree or branch made in a repository
@@ -288,7 +289,8 @@ func recordPrintedCommits(ctx context.Context, c plans.Config, session string, g
 
 // recordCommitFact files the commit r in the plan RecordCommit picks,
 // unless its repository is scratch, made to try something, which is no
-// plan's work.
+// plan's work, and returns the context that asks which step it completes,
+// or, where it could not be filed, the line naming it and why.
 func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, r reflogCommit, logged map[string]bool, now time.Time) (context []string) {
 	if inScratchRepo(ctx, dir) {
 		return nil
@@ -305,7 +307,9 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 	}
 	p, part, created, err := c.RecordCommit(ctx, who, top, e, now)
 	if err != nil {
-		return nil
+		// The hook never blocks the call, so the agent, which can fix the
+		// cause or log the commit itself, hears of it here.
+		return []string{fmt.Sprintf("The commit %q was not logged in any plan: %v", r.subject, err)}
 	}
 	c.LinkEvidence(ctx, p.File(), now)
 	if created {
