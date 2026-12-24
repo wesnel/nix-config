@@ -163,6 +163,50 @@ func testPostNamesUnstartedSteps(t *testing.T) {
 	}
 }
 
+// A commit the hook cannot log, here because its plan's log was changed by
+// hand and refuses appends, is reported to the agent with the commit and
+// the refusal, rather than lost; once the log is as agent-plan left it, the
+// same commit call is logged and reported as logged.
+func testPostReportsUnloggedCommit(t *testing.T) {
+	t.Parallel()
+	ctx, main, _, p := planned(t)
+	logFile := strings.TrimSuffix(p.File(), ".org") + ".log.org"
+	text, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logFile, append(text, "a line written by hand\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commit := "git -c commit.gpgsign=false commit -m 'Add the loop'"
+	out := postHook(t, ctx, claudeEvent("s1", main.top, commit, main.commit("Add the loop")))
+	var got struct {
+		Specific struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("the hook printed no context for a commit it could not log: %q", out)
+	}
+	for _, want := range []string{`"Add the loop"`, "was not logged", "has changed since agent-plan last appended to it"} {
+		if !strings.Contains(got.Specific.Context, want) {
+			t.Errorf("the context lacks %q:\n%s", want, got.Specific.Context)
+		}
+	}
+	if got.Specific.Event != "PostToolUse" || got.Decision != "" {
+		t.Errorf("event %q, decision %q; want PostToolUse context and no decision", got.Specific.Event, got.Decision)
+	}
+	if err := os.WriteFile(logFile, text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out = postHook(t, ctx, claudeEvent("s1", main.top, commit, main.commit("Add the loop again")))
+	if !strings.Contains(out, "is logged in") || strings.Contains(out, "was not logged") {
+		t.Errorf("with the log as agent-plan left it, the commit was not reported logged: %s", out)
+	}
+}
+
 // A commit git made reaches the plan of the worktree it landed in, though
 // git printed nothing for it (-q) and the shell ran in another checkout,
 // reaching the worktree through git -C or cd, as an agent whose guard
