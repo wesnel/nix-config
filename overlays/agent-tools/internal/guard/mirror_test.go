@@ -62,12 +62,12 @@ func TestMirrorBoundary(t *testing.T) {
 	t.Run("subagent cannot prepare or claim", func(t *testing.T) {
 		for _, cmd := range []string{"plan-dash snapshot", "plan-dash claim", "plan-dash release", "sh -c 'plan-dash snapshot --open'"} {
 			args, _ := json.Marshal(map[string]string{"command": cmd})
-			if reason, _ := judgeInput(ctx, input{ToolName: "Bash", ToolInput: args, AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
+			if reason := judgeInput(ctx, input{ToolName: "Bash", ToolInput: args, AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
 				t.Errorf("subagent mutation allowed: %s", cmd)
 			}
 		}
 		for tool, args := range map[string]string{"local_shell": `{"command":["plan-dash","snapshot"]}`, "Monitor": `{"command":"plan-dash snapshot"}`, "write_stdin": `{"chars":"plan-dash snapshot\n"}`} {
-			if reason, _ := judgeInput(ctx, input{ToolName: tool, ToolInput: json.RawMessage(args), AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
+			if reason := judgeInput(ctx, input{ToolName: tool, ToolInput: json.RawMessage(args), AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
 				t.Errorf("subagent mutation allowed through %s", tool)
 			}
 		}
@@ -88,7 +88,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "owner")
 	judgeArtifact := func(raw string, session string) string {
 		t.Helper()
-		reason, _ := judgeInput(ctx, input{ToolName: "Artifact", ToolInput: json.RawMessage(raw), SessionID: session, ToolUseID: "call", Cwd: root}, baseline)
+		reason := judgeInput(ctx, input{ToolName: "Artifact", ToolInput: json.RawMessage(raw), SessionID: session, ToolUseID: "call", Cwd: root}, baseline)
 		return reason
 	}
 	ordinary := `{"action":"publish","url":"https://claude.ai/artifact/unrelated","file_path":"/tmp/ordinary.html"}`
