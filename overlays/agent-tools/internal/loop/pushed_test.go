@@ -73,6 +73,14 @@ func rawCommit(parent, author, signature, message string) string {
 // signedFeatRaw is signedFeatID's object.
 var signedFeatRaw = rawCommit(startID, "T <t@e>", " U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgiXjiHwMEL2aFF93kCFRMDTyUCN\n 0Ji3wN1PTe8qoce/UAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5\n AAAAQLG7YEgJNOSQ1uFhT248uMhsMRNezeNlcXZo0oGcwRow9LpxYeCRh7rBjAq/fU7YQ4\n XFK1KWOAmRi0ptfPYdZw0=\n", "Add feat")
 
+// workflowChanges is the command that lists a commit past main, among
+// those of a branch at tip that GitHub lacks, that changes a workflow. Its
+// pathspec is anchored at the top of the tree, so a command run from a
+// subdirectory still looks there, and it walks every merge's parents.
+func workflowChanges(tip string) []string {
+	return []string{"rev-list", "-1", "--full-history", tip, "--not", startID, "--remotes=origin/*", "--", ":(top).github/workflows/"}
+}
+
 // pushedHistory is what git said of pushedBranch's commits to the commands
 // that ask of history, recorded from the real checkouts the tests ran in
 // before they ran none. The argument `--format=%B%x00%an <%ae>%x01` lists
@@ -128,6 +136,7 @@ var pushedHistory = []gittest.Reply{
 	{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + freshID}, Stdout: freshID + "\x00Add fresh\n"},
 	{Args: []string{"log", "--reverse", "--format=%H%x00%s", startID + ".." + quotedID}, Stdout: quotedID + "\x00Add quoted branch\n"},
 	{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", featID + "^.." + featID}, Stdout: "Add feat\n\x00T <t@e>\x01\n"},
+	{Args: []string{"log", "--reverse", "--format=%B%x00%an <%ae>%x01", freshID + "^.." + freshID}, Stdout: "Add fresh\n\x00T <t@e>\x01\n"},
 	{Args: []string{"rev-list", startID + ".." + featID}, Stdout: featID + "\n"},
 	{Args: []string{"rev-list", startID + ".." + signedFeatID}, Stdout: signedFeatID + "\n"},
 
@@ -155,6 +164,9 @@ var pushedHistory = []gittest.Reply{
 	{Args: []string{"rev-list", "--objects", quotedID, "--not", startID, "--remotes=origin/*"}, Stdout: quotedID + "\n"},
 	{Args: []string{"rev-list", "--topo-order", "--reverse", freshID, "--not", startID, "--remotes=origin/*"}, Stdout: freshID + "\n"},
 	{Args: []string{"rev-list", "--topo-order", "--reverse", quotedID, "--not", startID, "--remotes=origin/*"}, Stdout: quotedID + "\n"},
+	// Neither changes a workflow.
+	{Args: workflowChanges(freshID)},
+	{Args: workflowChanges(quotedID)},
 
 	// The commits operatorkey.Verify checks, in its view of the objects.
 	{Args: []string{"rev-list", featID, "--not", startID}, Stdout: featID + "\n"},

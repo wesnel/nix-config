@@ -115,8 +115,10 @@ It only reads, and prints one step per branch:
 
 - `open`: the branch's draft pull request, yours to open as the
   `pull-requests` skill's Opening says; run `agent-pr publication-status` again afterwards.
-  A branch GitHub lacks can open unsigned; one already on GitHub needs
-  verified signatures by the protected operator key.
+  A branch GitHub lacks can open unsigned, unless its new commits change
+  `.github/workflows/` and agent-pr's GitHub login is not shown to have
+  the `workflow` scope, which gives `sign` or `push` instead; one already
+  on GitHub needs verified signatures by the protected operator key.
 - `sign` or `push`: the operator's command, a `git sign-pass -C WORKTREE`
   with the right push flag, and the `agent-plan sign-id` line
   that mints its `--notify` ID, as "Hearing how it ended" says.

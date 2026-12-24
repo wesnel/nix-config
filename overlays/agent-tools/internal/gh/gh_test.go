@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,6 +88,55 @@ func TestWithAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Scopes are what the X-OAuth-Scopes header of a reply to the token says
+// it may do, and unknown where the reply has no such header, as for a
+// fine-grained token.
+func TestScopes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, header string // header is X-OAuth-Scopes, "-" for none
+		want         []string
+		known        bool
+	}{
+		{"with workflow", "repo, workflow, read:org", []string{"repo", "workflow", "read:org"}, true},
+		{"without workflow", "gist, read:org, repo", []string{"gist", "read:org", "repo"}, true},
+		{"none granted", "", nil, true},
+		{"no header", "-", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer test-token" || r.Method != "GET" || r.URL.Path != "/user" {
+					http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusBadRequest)
+					return
+				}
+				if c.header != "-" {
+					w.Header().Set("X-OAuth-Scopes", c.header)
+				}
+				fmt.Fprint(w, `{"login": "me"}`)
+			}))
+			t.Cleanup(srv.Close)
+			ctx := WithAPI(env.With(t.Context(), env.New(t.TempDir(), "GH_TOKEN=test-token")), srv.URL)
+			got, known, err := Scopes(ctx)
+			if err != nil || known != c.known || !slices.Equal(got, c.want) {
+				t.Errorf("Scopes: %q, known %v, %v; want %q, known %v", got, known, err, c.want, c.known)
+			}
+		})
+	}
+	t.Run("a refusal is an error", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "bad credentials", http.StatusUnauthorized)
+		}))
+		t.Cleanup(srv.Close)
+		ctx := WithAPI(env.With(t.Context(), env.New(t.TempDir(), "GH_TOKEN=test-token")), srv.URL)
+		var status *StatusError
+		if _, _, err := Scopes(ctx); !errors.As(err, &status) || status.Code != 401 {
+			t.Errorf("Scopes of a refused token: %v; want a 401", err)
+		}
+	})
 }
 
 // fakeGh is a gh that prints its argument list and one variable of its

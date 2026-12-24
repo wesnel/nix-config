@@ -379,6 +379,8 @@ func (c *checkout) usual(where string, args []string) []gittest.Reply {
 		return append(replies, gittest.Reply{Args: args, Stdout: stdout, Stderr: stderr, Code: code})
 	}
 	switch {
+	case slices.Equal(args, []string{"remote"}):
+		return answer(strings.Join(slices.Sorted(maps.Keys(c.remotes)), "\n")+"\n", "", 0)
 	case len(args) == 4 && slices.Equal(args[:3], []string{"rev-parse", "--verify", "-q"}):
 		if id := c.resolve(strings.TrimSuffix(args[3], "^{commit}")); id != "" {
 			return answer(id+"\n", "", 0)

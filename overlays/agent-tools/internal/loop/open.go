@@ -256,11 +256,13 @@ func setUpstream(ctx context.Context, repo *Repo, branch string) error {
 
 // opening is what Open would do, found before it writes anything: open
 // branch against base, at local, uploading objects unless GitHub has the
-// branch (onGitHub).
+// branch (onGitHub). known are the rev-list arguments, after --not, of the
+// commits GitHub has.
 type opening struct {
 	branch, base, local string
 	onGitHub            bool
 	objects             *objectSet
+	known               []string
 }
 
 // planOpen makes every check Open makes before it writes, against view,
@@ -288,7 +290,7 @@ func planOpen(ctx context.Context, repo *Repo, view *remoteView, branch, base st
 			return nil, err
 		}
 	}
-	o.local = local
+	o.local, o.known = local, known
 	if !o.onGitHub {
 		// The API bypasses git's pre-push hooks, so the check git-push-guard
 		// makes is made here.
