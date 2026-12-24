@@ -428,6 +428,11 @@ func TestToolKindsNotLoggable(t *testing.T) {
 			p := newPlan(t, testConfig(t), "x")
 			_, err := p.Log(Event{Kind: kind, Item: p.Name}, day)
 			isRefusal(t, kind, err)
+			// Its advice must be one log accepts on a VERIFIED step too.
+			if want := "or `verified` with it where the step is already VERIFIED"; kind == "committed" &&
+				(err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("the committed refusal lacks %q: %v", want, err)
+			}
 		})
 	}
 }

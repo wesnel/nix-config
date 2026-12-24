@@ -28,7 +28,9 @@ func TestObserved(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			back, err := p.Log(Event{Kind: "handed-back", Item: "S1", Command: "echo done"}, day)
+			// record, the tool path: log refuses the hand-back of a TODO
+			// step, which logs written before that refusal still hold.
+			back, err := p.record(Event{Kind: "handed-back", Item: "S1", Command: "echo done"}, day)
 			if err != nil {
 				t.Fatal(err)
 			}

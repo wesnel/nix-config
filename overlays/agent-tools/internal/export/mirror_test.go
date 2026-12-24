@@ -352,6 +352,9 @@ func TestMirror(t *testing.T) {
 		if _, err := p.Followup(plans.FollowupOptions{Title: "Open followup", FoundIn: "S2"}, day); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := p.Log(plans.Event{Kind: "started", Item: "S2"}, day); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := p.Log(plans.Event{Kind: "handed-back", Item: "S2", Summary: "SENTINEL-summary", Command: "SENTINEL-command", Dir: "/SENTINEL-dir"}, day); err != nil {
 			t.Fatal(err)
 		}

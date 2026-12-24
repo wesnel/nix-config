@@ -90,7 +90,8 @@ var (
 			"acknowledged":     "agent-plan acknowledge records evidence against a pending command. Use `agent-plan acknowledge PLAN EVENT --evidence TEXT`",
 			"commit-rewritten": "git sign-pass records exact rewrite aliases; log an association with --revision REF",
 			"committed": "a hook after each shell call logs `committed` for every commit, from what git printed. " +
-				"Log `done` with `--revision REF` in its worktree for the step a commit completes",
+				"Log `done` with `--revision REF` in its worktree for the step a commit completes, " +
+				"or `verified` with it where the step is already VERIFIED",
 			propertyKind: "agent-plan logs each change of a plan's WORKTREES, BRANCHES, PULL_REQUESTS, WORKSTREAM and OWNERS that it makes. " +
 				"Change one with `agent-plan set PLAN NAME VALUE...`, or OWNERS with `agent-plan own`",
 			branchChanged: "the guard logs `branch-changed` when a session's file edit lands on another branch or worktree than its last. " +
@@ -240,6 +241,29 @@ func (p Plan) checkSettled(item string, now time.Time) error {
 	return refusal.New("%s", why)
 }
 
+// readsHistory reports whether checkSequence needs the log to judge e.
+func readsHistory(e Event) bool {
+	return e.Kind == "done" || e.Kind == handedBack
+}
+
+// checkSequence refuses an event an agent logs that undoes or skips what
+// events, the log so far, says of its item: done on a verified item,
+// which would put it back to DONE and lose the verification, and the
+// hand-back of a step not yet started. Tools' events go through record,
+// which skips it; audit names logs that hold either (auditSequence).
+func (p Plan) checkSequence(events []Event, e Event) error {
+	state := stepState(events, e.Item)
+	switch {
+	case e.Kind == "done" && state == kwVerified:
+		return refusal.New("%s is VERIFIED, and done would put it back to DONE. Verify the new commit instead, as `agent-plan log %s --item %s --kind verified --evidence TEXT --revision REF`",
+			e.Item, shellWord(p.file("")), e.Item)
+	case e.Kind == handedBack && stepPattern.MatchString(e.Item) && state == kwTodo:
+		return refusal.New("%s is TODO, so it is not handed back yet. Log its work first, as `agent-plan log %s --item %s --kind done --summary TEXT`, then the hand-back",
+			e.Item, shellWord(p.file("")), e.Item)
+	}
+	return nil
+}
+
 // carriedKind is the kind of event carry logs for each step and follow-up
 // it moves to the next plan, which settles it as CARRIED.
 const carriedKind = "carried"
@@ -284,6 +308,15 @@ func (p Plan) Log(e Event, now time.Time) (Event, error) {
 			return Event{}, err
 		}
 	}
+	if readsHistory(e) {
+		events, err := p.Events()
+		if err != nil {
+			return Event{}, err
+		}
+		if err := p.checkSequence(events, e); err != nil {
+			return Event{}, err
+		}
+	}
 	e, err := p.record(e, now)
 	if err != nil || e.Kind != handedBack {
 		return e, err
@@ -321,19 +354,18 @@ func (p Plan) LogBatch(events []Event, now time.Time) ([]Event, error) {
 	}
 	out := make([]Event, len(events))
 	err := p.withLock(func(l *lockedPlan) error {
+		// history is the log before the batch, read only when an event
+		// needs it.
+		var history []Event
+		if slices.ContainsFunc(events, readsHistory) {
+			var err error
+			if history, err = l.p.Events(); err != nil {
+				return err
+			}
+		}
 		var text strings.Builder
 		for i, e := range events {
-			var err error
-			switch {
-			case toolKinds[e.Kind] != "":
-				err = refusal.New("%s", toolKinds[e.Kind])
-			case e.Kind == handedBack:
-				err = refusal.New("a hand-back is logged alone, so the hook that asks for the retro sees it. Log it with `agent-plan log %s --item %s --kind %s`",
-					p.file(""), e.Item, handedBack)
-			default:
-				err = l.p.check(e)
-			}
-			if err != nil {
+			if err := l.p.checkBatched(history, out[:i], e); err != nil {
 				return &BatchError{Index: i, Err: err}
 			}
 			out[i] = stamp(e, now)
@@ -349,6 +381,22 @@ func (p Plan) LogBatch(events []Event, now time.Time) ([]Event, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// checkBatched checks e as LogBatch logs it, after history, the log, and
+// earlier, the batch's events before it.
+func (p Plan) checkBatched(history, earlier []Event, e Event) error {
+	switch {
+	case toolKinds[e.Kind] != "":
+		return refusal.New("%s", toolKinds[e.Kind])
+	case e.Kind == handedBack:
+		return refusal.New("a hand-back is logged alone, so the hook that asks for the retro sees it. Log it with `agent-plan log %s --item %s --kind %s`",
+			p.file(""), e.Item, handedBack)
+	}
+	if err := p.check(e); err != nil || !readsHistory(e) {
+		return err
+	}
+	return p.checkSequence(slices.Concat(history, earlier), e)
 }
 
 // record is Log for any kind, the tools' too.

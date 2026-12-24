@@ -738,6 +738,61 @@ func TestLog(t *testing.T) {
 		}
 	})
 
+	// done after verified would put a verified step back to DONE, so a new
+	// commit is verified again instead.
+	t.Run("done on a verified step", func(t *testing.T) {
+		p := withSteps(t)
+		for _, kind := range []string{"started", "done", "verified"} {
+			if _, err := p.Log(Event{Kind: kind, Item: "S1"}, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, _ := os.ReadFile(p.log())
+		_, err := p.Log(Event{Kind: "done", Item: "S1", Commit: "Fix the loop"}, day)
+		isRefusal(t, "done on a verified step", err)
+		if err == nil || !strings.Contains(err.Error(), "--kind verified") {
+			t.Errorf("the refusal does not say to log verified again: %v", err)
+		}
+		_, err = p.LogBatch([]Event{{Kind: "started", Item: "S2"}, {Kind: "done", Item: "S2"}, {Kind: "verified", Item: "S2"},
+			{Kind: "done", Item: "S2"}}, day)
+		var batch *BatchError
+		if !errors.As(err, &batch) || batch.Index != 3 {
+			t.Errorf("a batch that verifies S2 and then logs it done: %v, want the fourth event refused", err)
+		}
+		_, err = p.LogBatch([]Event{{Kind: "observed", Item: "S2", Summary: "x"}, {Kind: "done", Item: "S1"}}, day)
+		if !errors.As(err, &batch) || batch.Index != 1 {
+			t.Errorf("a batch that logs done on S1, verified before it: %v, want the second event refused", err)
+		}
+		if after, _ := os.ReadFile(p.log()); string(after) != string(before) {
+			t.Errorf("a refused event was written:\n%s", after[len(before):])
+		}
+		if _, err := p.Log(Event{Kind: "verified", Item: "S1", Commit: "Fix the loop"}, day); err != nil {
+			t.Errorf("verified again for the new commit: %v", err)
+		}
+		if _, err := p.Log(Event{Kind: "done", Item: "S2"}, day); err != nil {
+			t.Errorf("done on a step only done: %v", err)
+		}
+	})
+
+	// A step is not handed back before its work has started.
+	t.Run("hand-back of a step not started", func(t *testing.T) {
+		p := withSteps(t)
+		_, err := p.Log(Event{Kind: "handed-back", Item: "S2", Command: "git sign-pass --push", Dir: "/tmp"}, day)
+		isRefusal(t, "a hand-back of a TODO step", err)
+		if err == nil || !strings.Contains(err.Error(), "S2") || !strings.Contains(err.Error(), "TODO") {
+			t.Errorf("the refusal names neither the step nor its state: %v", err)
+		}
+		if events := eventsBut(t, p, "property"); len(events) != 0 {
+			t.Errorf("the refused hand-back was logged: %+v", events)
+		}
+		if _, err := p.Log(Event{Kind: "started", Item: "S2"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Log(Event{Kind: "handed-back", Item: "S2", Command: "git sign-pass --push", Dir: "/tmp"}, day); err != nil {
+			t.Errorf("a hand-back of a started step: %v", err)
+		}
+	})
+
 	// A log changed other than by appending through Log is no longer trusted.
 	t.Run("after a rewrite in place", func(t *testing.T) {
 		p := withSteps(t)

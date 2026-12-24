@@ -72,13 +72,17 @@ have (see status) is refused and writes nothing.
                      observed requires summary or evidence and preserves
                      keywords, pending commands, checkpoints and stale state.
                      A handed-back event's --command is what the operator
-                     runs next, in the absolute --dir if given. --revision
+                     runs next, in the absolute --dir if given. done is
+                     refused on a VERIFIED item: log verified again for a
+                     new commit. handed-back is refused on a step still
+                     TODO. --revision
                      records an exact commit, by its full object ID in the
                      current worktree, deriving the subject. Its repository
                      label is origin's GitHub owner/name, else local/ and
                      the name of the repository's main checkout. Matching
                      by revision ignores it; status compares it for a
-                     linked plan's done event naming a fixup's target:
+                     linked plan's done or verified event naming a
+                     fixup's target:
                      different labels do not match, an empty one matches.
                      Applies to done and verified. --commit alone records
                      only a subject
@@ -117,6 +121,12 @@ have (see status) is refused and writes nothing.
   audit [--json]     read all hosts' local plans without syncing or writing.
                      Typed diagnostics distinguish informational legacy form,
                      invalid historical references, drift and unreadable plans.
+                     It names a log's done after verified on the same item
+                     (done-after-verified) and handed-back on a step still
+                     TODO (early-hand-back): a warning while the item is
+                     still in the state that event left, with the log
+                     command that settles it in this host's plans, and
+                     info once a later event moved it on.
                      Of this host's plans it also warns on a working or
                      planning plan each of whose branches has a pull
                      request or hand-back of its own and is in origin/HEAD

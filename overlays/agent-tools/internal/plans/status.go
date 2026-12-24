@@ -62,10 +62,10 @@ type Status struct {
 	// Stale are the steps started whose newest event is older than
 	// staleAfter.
 	Stale []string `json:"stale"`
-	// Unrecorded are the subjects of the commits logged that no done event
-	// names, a fixup, amend or squash commit counting as itself or as the
-	// commit it names, which a done event in a plan this one links under
-	// Related or was carried from may name instead.
+	// Unrecorded are the subjects of the commits logged that no done or
+	// verified event names, a fixup, amend or squash commit counting as
+	// itself or as the commit it names, which such an event in a plan this
+	// one links under Related or was carried from may name instead.
 	Unrecorded []string `json:"unrecorded"`
 	// KeywordDrift are the steps and parts whose heading keyword is not the
 	// one their log gives them: changed in Emacs, or not written while
@@ -232,24 +232,33 @@ func rewriteTarget(subject string) string {
 	return subject
 }
 
-// doneRevisions are the revisions of the done events of events, by the
-// commit subject each names; "" for an event that names none.
+// recordsCommit reports whether e accounts for the commit it names: a done
+// event, or a verified one, which is how a commit that completes a step
+// already verified is recorded, since log refuses done there.
+func recordsCommit(e Event) bool {
+	return (e.Kind == "done" || e.Kind == "verified") && e.Commit != ""
+}
+
+// doneRevisions are the revisions of the events of events that record a
+// commit, by the commit subject each names; "" for an event that names
+// none.
 func doneRevisions(events []Event) map[string][]string {
 	out := map[string][]string{}
 	for _, e := range events {
-		if e.Kind == "done" && e.Commit != "" {
+		if recordsCommit(e) {
 			out[e.Commit] = append(out[e.Commit], e.Revision)
 		}
 	}
 	return out
 }
 
-// doneRepositories are the repositories of the done events of events, by
-// the commit subject each names; "" for an event that names none.
+// doneRepositories are the repositories of the events of events that
+// record a commit, by the commit subject each names; "" for an event that
+// names none.
 func doneRepositories(events []Event) map[string][]string {
 	out := map[string][]string{}
 	for _, e := range events {
-		if e.Kind == "done" && e.Commit != "" {
+		if recordsCommit(e) {
 			out[e.Commit] = append(out[e.Commit], e.Repository)
 		}
 	}
@@ -263,13 +272,13 @@ func matches(v string) func(string) bool {
 	return func(w string) bool { return w == "" || v == "" || w == v }
 }
 
-// unrecorded are the subjects of the committed events no done event names:
-// a done event of events names a commit by its subject. A fixup!, amend!
+// unrecorded are the subjects of the committed events no event that
+// records a commit (recordsCommit) names by its subject. A fixup!, amend!
 // or squash! commit counts as the commit it names, or as itself, by its
 // revision as well where both events carry one, so fixups with one
 // subject are told apart. Such a commit's target may instead
 // be named in an earlier plan of the same work, whose events linked
-// returns, by a done event of the same repository or of one either event
+// returns, by such an event of the same repository or of one either event
 // leaves unnamed, as events logged before repositories were recorded do;
 // linked is called at most once, and only when a fixup's target is named
 // nowhere in events, since it reads other plans.
@@ -343,12 +352,14 @@ func (p Plan) StatusAt(now time.Time) (Status, error) {
 			continue
 		}
 		step := &s.Steps[i]
+		// A step logged done and then verified with the same commit names
+		// it once.
+		if recordsCommit(e) && !slices.Contains(step.Commits, e.Commit) {
+			step.Commits = append(step.Commits, e.Commit)
+		}
 		switch e.Kind {
 		case "done":
 			step.Done, step.Abandoned = true, false
-			if e.Commit != "" {
-				step.Commits = append(step.Commits, e.Commit)
-			}
 		case "verified":
 			step.Verified = true
 		case "abandoned":
@@ -442,8 +453,8 @@ func list(ids []string) string {
 }
 
 // Gaps are the lines naming what the log lacks that s shows: steps started
-// with nothing logged since (Stale) and commits no done event names
-// (Unrecorded). The remind hook and a handed-back event give them to the
+// with nothing logged since (Stale) and commits no done or verified event
+// names (Unrecorded). The remind hook and a handed-back event give them to the
 // agent, so it logs them without running status.
 func (s Status) Gaps() []string {
 	var out []string
@@ -464,7 +475,8 @@ func (s Status) GapsText() string {
 		return ""
 	}
 	return fmt.Sprintf("agent-plan status %s shows what its log lacks:\n- %s\n"+
-		"Log `done` with `--revision REF` in its worktree for each commit that completes a step, or say why none does, "+
+		"Log `done` with `--revision REF` in its worktree for each commit that completes a step, "+
+		"or `verified` with it where the step is already VERIFIED, or say why none does, "+
 		"and log where each stale step stands.", s.Plan, strings.Join(gaps, "\n- "))
 }
 
