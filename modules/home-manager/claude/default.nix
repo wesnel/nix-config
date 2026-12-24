@@ -272,8 +272,12 @@ with lib; let
   # workflow runs and repositories, and the pull-requests skill's GraphQL
   # query for one person's name and pronouns, and never `--web`, which
   # opens a browser. A short flag cluster holding `w` is `--web` too, but in `run
-  # list`, whose -w is --workflow. Its arguments may name any host gh takes
-  # (`-R HOST/OWNER/REPO`, a pull request's URL).
+  # list`, whose -w is --workflow. It reads github.com alone, since it runs
+  # outside the sandbox's network allow list: a repository, pull request
+  # or run it is given, or a remote it reads, that names another host
+  # (`-R HOST/OWNER/REPO`, a URL, an SSH remote) is refused, and so is
+  # any of them holding a colon but a repository's or pull request's
+  # https://github.com/ URL: gh takes a run by its ID alone.
   #
   # The session can write the working directory's git config, and gh runs
   # git, so gh never runs where git would find that repository: it runs in
@@ -301,6 +305,26 @@ with lib; let
         refuse() {
           echo "gh-read: refused: $1" >&2
           exit 2
+        }
+
+        # A repository, as -R and `repo view` take it, on github.com: gh
+        # reads HOST/OWNER/REPO and URLs, SSH's included, as naming a host.
+        github_repo() {
+          case "$1" in
+            https://github.com/*) ;;
+            *:*) refuse "$1 names no repository on github.com, the one host gh-read reads; name it as OWNER/REPO" ;;
+            github.com/*) ;;
+            */*/*) refuse "$1 names a host other than github.com, the one host gh-read reads; name the repository as OWNER/REPO" ;;
+          esac
+        }
+
+        # A pull request, as a number, a branch or a URL: a branch holds no
+        # colon, and gh reads a URL as naming its host.
+        github_item() {
+          case "$1" in
+            https://github.com/*) ;;
+            *:*) refuse "$1 names no pull request on github.com, the one host gh-read reads; name it as a number, a branch or an https://github.com/ URL" ;;
+          esac
         }
 
         # The guard sends gh's reads here by ghReadRuns in
@@ -344,26 +368,57 @@ with lib; let
         # after = or as the next argument.
         long=" --repo --jq --json --template --interval --color --exclude --app --assignee --author --base --head --label --limit --search --state --attempt --job --branch --commit --created --event --status --user --workflow "
 
+        # An argument that is no flag's: a pull request's number, branch or
+        # URL, a run's ID, or `repo view`'s repository. The pronoun query's
+        # were checked whole above.
+        operand() {
+          positional=1
+          case "$1" in
+            repo)
+              named=1
+              github_repo "$2"
+              ;;
+            api) ;;
+            run)
+              # gh takes a run by its ID alone, so a URL would name no
+              # repository and leave gh to look for one where it runs.
+              if [[ "$2" == *:* ]]; then
+                refuse "$2 is no run ID; gh run takes a run by its ID alone, as gh-read run view ID -R OWNER/REPO"
+              fi
+              ;;
+            *)
+              if [[ "$2" == *://* ]]; then named=1; fi
+              github_item "$2"
+              ;;
+          esac
+        }
+
         # named: the arguments name a repository (-R, a URL, or `repo
         # view`'s argument). positional: they hold an argument that is no
-        # flag's (a pull request's number, branch or URL). value: the next
-        # argument is a flag's value.
+        # flag's. value: the next argument is a flag's value, -R's where it
+        # is R. operands: every argument left is an operand, after --.
         named=""
         positional=""
         value=""
+        operands=""
         for arg in "''${@:3}"; do
+          if [[ -n "$operands" ]]; then
+            operand "$1" "$arg"
+            continue
+          fi
           if [[ -n "$value" ]]; then
+            if [[ "$value" == R ]]; then github_repo "$arg"; fi
             value=""
             continue
           fi
           case "$arg" in
-            --)
-              positional=1
-              break
-              ;;
+            --) positional=1 operands=1 ;;
             --web | --web=*) refuse "--web opens a browser; leave it out and read what gh-read prints" ;;
-            --repo) named=1 value=1 ;;
-            --repo=*) named=1 ;;
+            --repo) named=1 value=R ;;
+            --repo=*)
+              named=1
+              github_repo "''${arg#--repo=}"
+              ;;
             --*=*) ;;
             --*)
               if [[ "$long" == *" $arg "* ]]; then
@@ -382,21 +437,19 @@ with lib; let
                   refuse "$arg holds -w, which opens a browser; leave it out and read what gh-read prints"
                 fi
                 if [[ "$short" == *"$f"* ]]; then
+                  if [[ -z "$flags" ]]; then
+                    value=$f
+                  elif [[ "$f" == R ]]; then
+                    github_repo "$flags"
+                  fi
                   if [[ "$f" == R ]]; then
                     named=1
-                  fi
-                  if [[ -z "$flags" ]]; then
-                    value=1
                   fi
                   break
                 fi
               done
               ;;
-            *://*) named=1 positional=1 ;;
-            *)
-              positional=1
-              if [[ "$1" == repo ]]; then named=1; fi
-              ;;
+            *) operand "$1" "$arg" ;;
           esac
         done
 
@@ -444,6 +497,9 @@ with lib; let
             repo=''${BASH_REMATCH[2]}/''${BASH_REMATCH[3]}/''${BASH_REMATCH[4]}
           else
             refuse "remote.$remote.url $origin names no HOST/OWNER/REPO; name the repository, as -R OWNER/REPO"
+          fi
+          if [[ "$repo" != github.com/* ]]; then
+            refuse "remote.$remote.url $origin is not on github.com, the one host gh-read reads"
           fi
           if [[ "$1" == repo ]]; then
             set -- "$@" "$repo"
@@ -854,7 +910,8 @@ in {
         # creation, and, where enabled, agent-spawn. A rule allows a call
         # only when every command in it matches.
         permissions.allow =
-          map (s: "Bash(${sub "agent-pr" s})") prLoopReads
+          ["Bash(gh-read *)"]
+          ++ map (s: "Bash(${sub "agent-pr" s})") prLoopReads
           # Every agent-review subcommand is one an agent may run; an
           # operator-only action must never become one, since this rule
           # allows it.
