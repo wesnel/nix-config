@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // fakeGh stands in for `gh api graphql`, logging each call on a line: it
@@ -76,7 +77,7 @@ func fakeGitHub(t *testing.T, text string) *fake {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "bin")
 	os.MkdirAll(bin, 0o755)
-	os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGh), 0o755)
+	exefile.Write(filepath.Join(bin, "gh"), fakeGh)
 	f := &fake{log: filepath.Join(t.TempDir(), "gh.log"), reply: filepath.Join(t.TempDir(), "reply.json")}
 	os.WriteFile(f.reply, []byte(text), 0o644)
 	f.env = env.Process().Set("PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
@@ -1032,7 +1033,7 @@ func TestKeyTouch(t *testing.T) {
 			"}\n" +
 			"got=$(path \"$@\")\n" +
 			"[ -n \"$got\" ] && { [ \"$got\" = \"$(path devbox)\" ] || [ \"$got\" = \"$(path devbox-agent)\" ]; }\n"
-		if err := os.WriteFile(filepath.Join(live, "ssh"), []byte(fake), 0o700); err != nil {
+		if err := exefile.Write(filepath.Join(live, "ssh"), fake); err != nil {
 			t.Fatal(err)
 		}
 		// The real ssh, reading a config whose ControlPath names no socket.
@@ -1495,7 +1496,7 @@ func TestKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	named := filepath.Join(t.TempDir(), "mcp-proxy")
-	os.WriteFile(named, data, 0o755)
+	exefile.Write(named, string(data))
 	protected := exec.Command(named, "-test.run=^TestKillTarget$")
 	protected.Env = append(os.Environ(), "GUARD_KILL_TARGET=1")
 	hold, err := protected.StdinPipe()

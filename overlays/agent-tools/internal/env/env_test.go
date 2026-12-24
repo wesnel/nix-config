@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 func TestEnv(t *testing.T) {
@@ -110,7 +112,7 @@ func TestEnv(t *testing.T) {
 		t.Parallel()
 		bin, work := t.TempDir(), t.TempDir()
 		script := "#!/bin/sh\necho \"$(pwd -P) $SAYS\"\n"
-		if err := os.WriteFile(filepath.Join(bin, "envtest-prog"), []byte(script), 0o755); err != nil {
+		if err := exefile.Write(filepath.Join(bin, "envtest-prog"), script); err != nil {
 			t.Fatal(err)
 		}
 		// A relative directory first, which holds no such program.
@@ -136,7 +138,7 @@ func TestEnv(t *testing.T) {
 		bin := t.TempDir()
 		for _, dir := range []string{bin, filepath.Join(bin, "later")} {
 			os.MkdirAll(dir, 0o755)
-			if err := os.WriteFile(filepath.Join(dir, "envtest-dot"), []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+			if err := exefile.Write(filepath.Join(dir, "envtest-dot"), "#!/bin/sh\necho ran\n"); err != nil {
 				t.Fatal(err)
 			}
 		}

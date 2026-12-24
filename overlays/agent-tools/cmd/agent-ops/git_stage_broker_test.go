@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 )
 
@@ -57,7 +58,7 @@ func TestGitStageBrokerPolicy(t *testing.T) {
 	// Native Codex needs a host sandbox unavailable in the Go suite. Capture
 	// the broker's policy arguments and force child failure before installation;
 	// the opt-in native test separately checks enforcement by Codex.
-	put(launcher, []byte(`#!/bin/sh
+	if err := exefile.Write(launcher, `#!/bin/sh
 for arg; do
   case "$arg" in
     git-stage-probe)
@@ -70,7 +71,9 @@ for arg; do
   esac
 done
 exit 8
-`), 0o700)
+`); err != nil {
+		t.Fatal(err)
+	}
 	ctx := env.With(t.Context(), env.New(worktree, append(hostpaths.TestBaked(filepath.Join(root, "config"), filepath.Join(root, "state")),
 		"HOME="+root, "STAGE_CAPTURE="+root, gitStageCodexEnv+"="+launcher, gitStageDenialsEnv+"="+policy)...))
 	var out, stderr bytes.Buffer

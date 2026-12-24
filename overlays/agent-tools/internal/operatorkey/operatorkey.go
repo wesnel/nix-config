@@ -26,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -468,7 +469,7 @@ func (p Profile) openPGPVerifier(ctx context.Context, dir string) (string, error
 		script += " " + quote(entry)
 	}
 	script += " " + quote(p.program) + " --no-options --no-autostart --disable-dirmngr --no-auto-key-retrieve --no-auto-key-import --homedir " + quote(keyring) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil { //nolint:gosec // Git executes this owner-only verifier wrapper.
+	if err := exefile.Write(wrapper, script); err != nil {
 		return "", err
 	}
 	return wrapper, nil
