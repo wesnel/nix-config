@@ -15,7 +15,6 @@ import (
 const (
 	claudePrompt   = `{"type":"user","isSidechain":false,"message":{"role":"user","content":"Hand me the cleanup"}}`
 	claudeReply    = `{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Run it."}]}}`
-	claudeToolCall = `{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`
 	claudeStopHook = `{"type":"system","subtype":"stop_hook_summary","hookCount":1}`
 	codexReply     = `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Run it."}]}}`
 	codexPrompt    = `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"ok"}]}}`
@@ -49,8 +48,7 @@ func transcript(t *testing.T, lines ...string) string {
 // TestHandoffs covers how remind meets a line the operator pasted with !
 // that may have failed: Codex's next UserPromptSubmit files a retro
 // question for each one with a non-zero exit code since the agent last
-// spoke; Claude Code, which records no exit code, has its Stop hook ask the
-// agent once, after its reply to a line that wrote to stderr.
+// spoke; Claude Code, which records no exit code, is left alone.
 func TestHandoffs(t *testing.T) {
 	t.Parallel()
 	codexEvent := func(file string) []byte {
@@ -167,9 +165,8 @@ func TestHandoffs(t *testing.T) {
 		p := newPlan(t, c, "x")
 		line := "git sign-pass --push --notify 20261116-x.box.ab12 wgn/loop"
 		prompt := string(c.Remind(testCtx(t), codexEvent(transcript(t, codexReply, codexBang(line, 1), codexPrompt)), "codex"))
-		stop := string(c.Remind(testCtx(t), stopEvent(transcript(t, claudeBang(line, "git-sign-pass: refused: x\n"), claudeReply), false), "claude"))
-		if qs := retros(t, p); len(qs) != 0 || strings.Contains(prompt, "sign-pass") || stop != "" {
-			t.Errorf("filed %+v, printed %q on a Codex prompt and %q on a Claude Code Stop", qs, prompt, stop)
+		if qs := retros(t, p); len(qs) != 0 || strings.Contains(prompt, "sign-pass") {
+			t.Errorf("filed %+v and printed %q on a Codex prompt", qs, prompt)
 		}
 	})
 	t.Run("codex without a plan asks the agent", func(t *testing.T) {
@@ -180,76 +177,30 @@ func TestHandoffs(t *testing.T) {
 		}
 	})
 
-	stop := func(t *testing.T, lines ...string) (out string, p Plan) {
-		t.Helper()
+	// Claude Code records no exit code, and stderr alone is no failure
+	// (git sign-pass reports its progress there), so its Stop never
+	// blocks on a line the operator ran.
+	t.Run("claude stop after a line with stderr does not block", func(t *testing.T) {
 		c := testConfig(t)
-		p = newPlan(t, c, "x")
-		return string(c.Remind(testCtx(t), stopEvent(transcript(t, lines...), false), "claude")), p
-	}
-	t.Run("claude stop after a line with stderr blocks once", func(t *testing.T) {
-		out, p := stop(t, claudePrompt, claudeReply, claudeBang("trash /w/a && git -C /w branch -D x", "error: branch not found\n"), claudeReply, claudeStopHook)
-		var got struct {
-			Decision string `json:"decision"`
-			Reason   string `json:"reason"`
-		}
-		if json.Unmarshal([]byte(out), &got) != nil || got.Decision != "block" {
-			t.Fatalf("printed %q, want a block decision", out)
-		}
-		for _, w := range []string{"trash /w/a && git -C /w branch -D x", "--kind retro", p.File(), "<REDACTED>"} {
-			if !strings.Contains(got.Reason, w) {
-				t.Errorf("reason %q lacks %q", got.Reason, w)
-			}
+		p := newPlan(t, c, "x")
+		file := transcript(t, claudePrompt, claudeReply, claudeBang("trash /w/a && git -C /w branch -D x", "error: branch not found\n"), claudeReply, claudeStopHook)
+		if out := string(c.Remind(testCtx(t), stopEvent(file, false), "claude")); out != "" {
+			t.Errorf("printed %q on Claude Code's Stop, want nothing", out)
 		}
 		if qs := retros(t, p); len(qs) != 0 {
-			t.Errorf("filed %+v itself; the agent judges in Claude Code", qs)
-		}
-	})
-	t.Run("claude stop without a plan", func(t *testing.T) {
-		c := testConfig(t)
-		out := string(c.Remind(testCtx(t), stopEvent(transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply), false), "claude"))
-		if !strings.Contains(out, "agent-plan ask PLAN --kind retro") {
-			t.Errorf("printed %q, want the command with PLAN in its place", out)
-		}
-	})
-	t.Run("claude stop after a line with empty stderr", func(t *testing.T) {
-		if out, _ := stop(t, claudeReply, claudeBang("trash /w/a", ""), claudeReply); out != "" {
-			t.Errorf("printed %q", out)
-		}
-	})
-	t.Run("claude stop after a prompt that followed the line", func(t *testing.T) {
-		if out, _ := stop(t, claudeBang("trash /w/a", "boom\n"), claudeReply, claudePrompt, claudeReply, claudeToolCall, claudeReply); out != "" {
-			t.Errorf("printed %q", out)
-		}
-	})
-	t.Run("claude stop already continued once", func(t *testing.T) {
-		c := testConfig(t)
-		newPlan(t, c, "x")
-		file := transcript(t, claudeBang("trash /w/a", "boom\n"), claudeReply)
-		if out := string(c.Remind(testCtx(t), stopEvent(file, true), "claude")); out != "" {
-			t.Errorf("printed %q", out)
-		}
-		if out := string(c.Remind(testCtx(t), stopEvent(file, false), "claude")); !strings.Contains(out, "block") {
-			t.Errorf("printed %q without stop_hook_active, want a block", out)
+			t.Errorf("filed %+v", qs)
 		}
 	})
 	// A line over the limit stops the scan partway: what it read is not
-	// the transcript's end, so neither harness acts on it.
+	// the rollout's end, so it is not acted on.
 	t.Run("a transcript read partway is not acted on", func(t *testing.T) {
-		// The agent's reply in Codex, which Claude Code's reader skips.
 		long := strings.Replace(codexReply, "Run it.", strings.Repeat("x", 2000), 1)
 		codex := transcript(t, codexReply, codexBang("trash /w/a", 1), long)
-		claude := transcript(t, claudeBang("trash /w/a", "boom\n"), long, claudePrompt, claudeReply)
 		if got := codexFailedLines(codex, 1000); len(got) != 0 {
 			t.Errorf("codex: %+v from a partial read", got)
 		}
-		if got, ok := claudeAnsweredLine(claude, 1000); ok {
-			t.Errorf("claude: %+v from a partial read", got)
-		}
 		if got := codexFailedLines(codex, 4000); len(got) != 0 {
 			t.Errorf("codex: %+v though the long line answered it", got)
-		}
-		if got, ok := claudeAnsweredLine(transcript(t, claudeBang("trash /w/a", "boom\n"), long), 4000); !ok {
-			t.Errorf("claude: %+v, want the line read whole", got)
 		}
 	})
 }

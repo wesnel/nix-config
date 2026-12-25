@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,12 +424,49 @@ func TestLocate(t *testing.T) {
 func TestToolKindsNotLoggable(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"committed", "pushed", "sign-requested", "signed", "sign-refused", "sign-failed", "sign-delivered",
-		"loop-began", "round", "replied", "resolved", "ci-waited", "branch-changed", "property"} {
+		"loop-began", "round", "replied", "resolved", "ci-waited", "property"} {
 		t.Run(kind, func(t *testing.T) {
 			p := newPlan(t, testConfig(t), "x")
 			_, err := p.Log(Event{Kind: kind, Item: p.Name}, day)
 			isRefusal(t, kind, err)
 		})
+	}
+}
+
+// The guard logged `branch-changed`, with the detached HEAD's commit as
+// TIP, until its branch hint was deleted. A log holding one still reads,
+// shows a status and takes new events.
+func TestBranchChangedStillReads(t *testing.T) {
+	t.Parallel()
+	p := newPlan(t, testConfig(t), "x")
+	addItems(t, p.file(""), "** Steps", "S1")
+	data, err := os.ReadFile(p.log())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "* branch-changed " + p.Name + " — detached at abc123 in /w\n:PROPERTIES:\n" +
+		":EVENT: 0b6f1e2a-5c1d-4e8a-9b3c-7d2e4f6a8b0c\n:ITEM: " + p.Name + "\n:KIND: branch-changed\n" +
+		":SESSION: claude:s1\n:WORKTREE: /w\n:TIP: abc123\n:END:\n[2026-10-14 Wed 13:00]\n"
+	if err := os.WriteFile(p.log(), append(data, old...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Reseal(day); err != nil {
+		t.Fatal(err)
+	}
+	events, err := p.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(events, func(e Event) bool {
+		return e.Kind == "branch-changed" && e.Session == "claude:s1" && e.Worktree == "/w"
+	}) {
+		t.Errorf("no branch-changed event read from the log: %+v", events)
+	}
+	if _, err := p.StatusAt(day); err != nil {
+		t.Errorf("status of a log holding branch-changed: %v", err)
+	}
+	if _, err := p.Log(Event{Kind: "started", Item: "S1"}, day); err != nil {
+		t.Errorf("logging after a branch-changed event: %v", err)
 	}
 }
 

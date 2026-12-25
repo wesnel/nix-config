@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/refusal"
 	"github.com/wesnel/agent-tools/internal/uuid"
 )
@@ -39,10 +40,8 @@ type Event struct {
 	// Session is the session whose tool call the event records, as its
 	// hook names it: Claude Code's or Codex's session_id.
 	Session string `json:"session,omitempty"`
-	// Worktree is the top level of the worktree the event happened in, and
-	// Tip, on a branch-changed event, the commit of a detached HEAD.
+	// Worktree is the top level of the worktree the event happened in.
 	Worktree string `json:"worktree,omitempty"`
-	Tip      string `json:"tip,omitempty"`
 	// Sign is a sign-pass's ID, Exit its exit status, and Delivers the
 	// event ID of the result a sign-delivered event delivered.
 	Sign     string `json:"sign,omitempty"`
@@ -75,10 +74,9 @@ var (
 		"reviewed", "finding-settled", "asked", "decided", "handed-back", "postponed", "discovered", "observed"}
 	// Roles are who logs an event.
 	Roles = []string{"single", "parent", "subagent", "reviewer", "design-reviewer"}
-	// Outcomes are the review-change skill's triage outcomes; needs-operator
-	// is a finding left for the operator to decide. They are stored in plan
-	// logs, so renaming one means rewriting every log that holds it.
-	Outcomes = []string{"fix", "rebut", "duplicate-of", "belongs-in", "defer", "needs-operator"}
+	// Outcomes are the words a settled finding's outcome is logged with,
+	// the ones `agent-review settle` takes (record.FindingOutcomes).
+	Outcomes = record.FindingOutcomeWords()
 
 	reviewPattern = regexp.MustCompile(`^[0-9]+\.[A-Za-z0-9_-]+$`)
 
@@ -93,8 +91,6 @@ var (
 				"Log `done` with `--revision REF` in its worktree for the step a commit completes",
 			propertyKind: "agent-plan logs each change of a plan's WORKTREES, BRANCHES, PULL_REQUESTS, WORKSTREAM and OWNERS that it makes. " +
 				"Change one with `agent-plan set PLAN NAME VALUE...`, or OWNERS with `agent-plan own`",
-			branchChanged: "the guard logs `branch-changed` when a session's file edit lands on another branch or worktree than its last. " +
-				"Confirm the branch with `git branch --show-current` before the edit",
 			"pushed": "agent-pr, and a hook after each shell call, log `pushed` for every push, from what they pushed. " +
 				"Watch the push's CI with `agent-pr wait ci` as the signing-pass skill says",
 			linkedKind: "agent-plan link logs `linked` for each link it writes under Related. " +
@@ -135,7 +131,7 @@ func oneOf(value string, allowed []string) bool {
 func (p Plan) check(e Event) error {
 	for what, v := range map[string]string{"summary": e.Summary, "agent": e.Agent, "branch": e.Branch,
 		"commit": e.Commit, "evidence": e.Evidence, "item": e.Item, "kind": e.Kind, "session": e.Session,
-		"worktree": e.Worktree, "tip": e.Tip, "property": e.Property, "value": e.Value, "acknowledges": e.Acknowledges} {
+		"worktree": e.Worktree, "property": e.Property, "value": e.Value, "acknowledges": e.Acknowledges} {
 		if err := checkLine(what, v); err != nil {
 			return err
 		}
@@ -161,7 +157,9 @@ func (p Plan) check(e Event) error {
 	case e.Role != "" && !oneOf(e.Role, Roles):
 		return refusal.New("%q is not a role. Use one of `%s`", e.Role, strings.Join(Roles, "`, `"))
 	case e.Outcome != "" && !oneOf(e.Outcome, Outcomes):
-		return refusal.New("%q is not a triage outcome. Use one of `%s`, as the `review-change` skill defines them", e.Outcome, strings.Join(Outcomes, "`, `"))
+		triage := slices.DeleteFunc(slices.Clone(Outcomes), func(w string) bool { return w == "open" })
+		return refusal.New("%q is not a finding's outcome. Use one of `%s`, the triage outcomes the `review-change` skill defines, "+
+			"or `open`, which takes a settled finding back to open", e.Outcome, strings.Join(triage, "`, `"))
 	case e.Review != "" && !reviewPattern.MatchString(e.Review):
 		return refusal.New("review %q is not <round>.<finding id>. Pass it as `--review 1.F3`", e.Review)
 	case e.Kind == "finding-settled" && (e.Review == "" || e.Outcome == ""):
@@ -525,7 +523,7 @@ func eventText(e Event) string {
 	b.WriteString("\n:PROPERTIES:\n")
 	for _, kv := range [][2]string{{"EVENT", e.ID}, {"AGENT", e.Agent}, {"ROLE", e.Role}, {"ITEM", e.Item},
 		{"KIND", e.Kind}, {"BRANCH", e.Branch}, {"COMMIT", e.Commit}, {"EVIDENCE", e.Evidence},
-		{"REVIEW", e.Review}, {"OUTCOME", e.Outcome}, {"SESSION", e.Session}, {"WORKTREE", e.Worktree}, {"TIP", e.Tip},
+		{"REVIEW", e.Review}, {"OUTCOME", e.Outcome}, {"SESSION", e.Session}, {"WORKTREE", e.Worktree},
 		{"SIGN", e.Sign}, {"EXIT", e.Exit}, {"DELIVERS", e.Delivers}, {"PROPERTY", e.Property}, {"VALUE", e.Value},
 		{"COMMAND", e.Command}, {"DIR", e.Dir}, {"BASE", e.Base}, {"ACKNOWLEDGES", e.Acknowledges}, {"WATERMARK", e.Watermark}} {
 		if kv[1] != "" {
@@ -835,7 +833,7 @@ func (p Plan) Events() ([]Event, error) {
 		e := Event{ID: h.Props["EVENT"], Kind: h.Props["KIND"], Item: h.Props["ITEM"], Agent: h.Props["AGENT"],
 			Role: h.Props["ROLE"], Branch: h.Props["BRANCH"], Commit: h.Props["COMMIT"],
 			Evidence: h.Props["EVIDENCE"], Review: h.Props["REVIEW"], Outcome: h.Props["OUTCOME"],
-			Session: h.Props["SESSION"], Worktree: h.Props["WORKTREE"], Tip: h.Props["TIP"], Sign: h.Props["SIGN"],
+			Session: h.Props["SESSION"], Worktree: h.Props["WORKTREE"], Sign: h.Props["SIGN"],
 			Repository: h.Props["REPOSITORY"], Revision: h.Props["REVISION"], OldRevision: h.Props["OLD_REVISION"],
 			Exit: h.Props["EXIT"], Delivers: h.Props["DELIVERS"], Property: h.Props["PROPERTY"], Value: h.Props["VALUE"]}
 		if _, summary, ok := strings.Cut(h.Title, " — "); ok {

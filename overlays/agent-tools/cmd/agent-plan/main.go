@@ -493,10 +493,7 @@ have (see status) is refused and writes nothing.
                      previous message in the session; files each line the
                      operator ran with ! that exited non-zero since the
                      agent last spoke as a retro question, once (Codex's
-                     UserPromptSubmit); and blocks Claude Code's Stop once
-                     after the reply to such a line that wrote to stderr,
-                     asking the agent to file it if it failed; blocks
-                     nothing else
+                     UserPromptSubmit); blocks nothing
   sign-id [--plan PLAN] [--session ID] [--branch B]... [--worktree DIR] [--base REF]
                      log a sign-pass about to be handed to the operator as
                      sign-requested in the plan of this session (--session,

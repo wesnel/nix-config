@@ -12,10 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
-	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -1156,52 +1154,16 @@ func TestGitDeadline(t *testing.T) {
 		})
 	}
 
-	// branchHint, which runs once every rule has passed, reads the branch
-	// of the edit's worktree for the session's plan; a git that does not
-	// answer there refuses the edit too, and the plan notes nothing: the
-	// branch of the last edit stays the one before it.
-	t.Run(caseName(true, "a session's edit whose branch lookup stalls"), func(t *testing.T) {
-		t.Parallel()
-		h := newHinting(t)
-		h.edit("s1", "Edit", filepath.Join(h.main, "a.go"))
-		ctx := stallingAt(h.ctx, reposAnswer(t, []*repo{h.feature.repo}), "--show-current")
-		edit := map[string]any{"tool_name": "Write", "cwd": h.main, "session_id": "s1",
-			"tool_input": map[string]string{"file_path": filepath.Join(h.linked, "notes.txt"), "content": "x"}}
-		if d, reason := baselineSays(ctx, edit); d != "deny" || reason != stalledGit {
-			t.Errorf("%s, %q; want the stalled git's refusal", d, reason)
-		}
-		c, err := plans.Load(env.New("", "HOME="+h.root, "AGENT_TOOLS_CONFIG="+filepath.Join(h.root, "config.json")))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, _, _ := c.Locate(h.ctx, "s1", "")
-		events, _ := p.Events()
-		var noted []string
-		for _, e := range events {
-			if e.Kind == "branch-changed" {
-				noted = append(noted, e.Branch+" "+e.Worktree)
-			}
-		}
-		if want := []string{"main " + h.main}; !slices.Equal(noted, want) {
-			t.Errorf("branches noted: %q, want only the first edit's, %q", noted, want)
-		}
-	})
-
 	// A Stalled git runs until its context is done, and nothing but the
 	// guard's deadline ends this one's before the test does.
-	t.Run(caseName(true, "a branch lookup that never answers, ended at the deadline"), func(t *testing.T) {
+	t.Run(caseName(true, "a git that never answers, ended at the deadline"), func(t *testing.T) {
 		t.Parallel()
-		h := newHinting(t)
-		h.edit("s1", "Edit", filepath.Join(h.main, "a.go"))
-		answer := reposAnswer(t, []*repo{h.feature.repo})
-		ctx := withGitDeadline(git.Fake(h.ctx, func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
-			if slices.Contains(args, "--show-current") {
-				return nil, "", git.Stalled
-			}
-			return answer(dir, env, stdin, args)
+		r := newRepo(t, filepath.Join(madeReal(t, t.TempDir()), "repo"), "main")
+		ctx := withGitDeadline(git.Fake(guardCtx(t), func(string, []string, []byte, []string) ([]byte, string, int) {
+			return nil, "", git.Stalled
 		}), time.Millisecond)
-		edit := map[string]any{"tool_name": "Write", "cwd": h.main, "session_id": "s1",
-			"tool_input": map[string]string{"file_path": filepath.Join(h.linked, "notes.txt"), "content": "x"}}
+		edit := map[string]any{"tool_name": "Write", "cwd": r.main().top, "agent_id": "a1",
+			"tool_input": map[string]string{"file_path": filepath.Join(r.main().top, "notes.txt"), "content": "x"}}
 		said := make(chan [2]string, 1)
 		go func() {
 			d, reason := baselineSays(ctx, edit)
