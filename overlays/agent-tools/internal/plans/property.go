@@ -25,8 +25,8 @@ var settableProperties = []string{"WORKTREES", "BRANCHES", "PULL_REQUESTS"}
 // are fixed when the file is made.
 var plainProperties = []string{"STATUS", "SKILLS", "REPOSITORIES", "SESSIONS", "HARNESS"}
 
-// statuses are the values of STATUS; the status page and the export read
-// them.
+// statuses are the values of STATUS; agent-plan status reports them and
+// the plan mirrors show them.
 var statuses = []string{"planning", "reviewing-plan", "working", "reviewing", "handed-back", "halted"}
 
 // checkValues refuses values that property name cannot hold: STATUS takes

@@ -7,7 +7,6 @@
   gnupg,
   lib,
   mandoc,
-  nodejs,
   openssh,
   rustc,
   # wgn.home.llm.guard.credentialPaths, a path under home as ~/…, which the
@@ -95,13 +94,12 @@
     '';
 
     # The guard's TestMain links the real ssh, which TestKeyTouch runs as
-    # ssh -G. The page tests run the Agent plans page's own grammar check
-    # with node; without it they skip that one. The lima-mcp tests' stand-in
+    # ssh -G. The lima-mcp tests' stand-in
     # guest runs its scripts with bash, which the Linux build sandbox does
     # not otherwise have. Red-check's inline test fixtures compile and run
     # with rustc. No test runs git or gpg: gitenv.Isolate bans git, and each
     # gpg a test names is a stub it writes.
-    nativeCheckInputs = [(lib.getBin bash) nodejs openssh rustc];
+    nativeCheckInputs = [(lib.getBin bash) openssh rustc];
 
     # The tests run in passthru.tested, which checks.agent-tools and CI
     # build: what machines deploy never waits on, or fails with, a test.
@@ -163,7 +161,7 @@
         lib.genAttrs (builtins.fromJSON (builtins.readFile ./internal/routes/known.json))
         (route: builtins.head parts + "\n" + builtins.readFile (./internal/review + "/${route}.md"));
 
-    meta.description = "agent-pr (pull requests), agent-ops (MCP, hooks and checkout setup), git-sign-pass (the signing pass), git-red-check (checks a commit's tests fail without its change), agent-review (reviews a range, a branch, uncommitted work or a pull request with reviewers that did not write it, and keeps their findings), git-push-guard (keeps private history out of public repositories), git-task-worktree (creates a task worktree from a sandboxed session), agent-plan (agents' plan files and event logs) and plan-dash (the Agent plans page's documents)";
+    meta.description = "agent-pr (pull requests), agent-ops (MCP, hooks and checkout setup), git-sign-pass (the signing pass), git-red-check (checks a commit's tests fail without its change), agent-review (reviews a range, a branch, uncommitted work or a pull request with reviewers that did not write it, and keeps their findings), git-push-guard (keeps private history out of public repositories), git-task-worktree (creates a task worktree from a sandboxed session), agent-plan (agents' plan files and event logs) and plan-dash (builds the read-only plan mirrors and publishes the Agent plans Space page)";
   };
 
   # Built from the same module and vendored dependencies, which do not
