@@ -645,9 +645,14 @@ in {
         default = "~/.claude/worktrees";
 
         description = ''
-          A directory every harness's sandbox lets its commands write, for
-          task worktrees made there as `<this>/<repo>/<branch>`; its `.env`
-          files are denied to reads.
+          A directory every harness's sandbox lets its commands write, with
+          its `.env` files denied to reads, for the task worktrees made here
+          before `git task-worktree` moved them to
+          `<main checkout>/.claude/worktrees/<branch>`; it stays while a
+          plan names a worktree under it. The new place is written through
+          the sandbox's grant of the session's working directory, not
+          through this option: no one value here can name a directory in
+          every repository, since Linux's sandbox skips globs in write lists.
         '';
       };
 
@@ -658,10 +663,17 @@ in {
         description = ''
           The caches of Go, golangci-lint, Nix and uv where they are by
           default, which every sandbox lets its commands write. Nothing on
-          PATH (~/go/bin among it) and nothing a program outside the
-          sandbox loads code or configuration from belongs here.
+          PATH (~/go/bin among it) belongs here, nor anything a program
+          outside the sandbox loads code or configuration from, but these
+          caches themselves: code a sandboxed command writes to Go's
+          module or build cache is compiled or linked by a later `go`
+          build outside the sandbox, unchecked, and only `go mod verify`
+          notices a changed module.
         '';
 
+        # Never mise's or buf's caches: mise runs the program a cached
+        # bin_paths entry names, and buf loads native code from its Wasm
+        # runtime cache, for commands outside the sandbox too.
         default =
           ["~/go/pkg"]
           ++ (

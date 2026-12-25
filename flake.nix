@@ -1891,6 +1891,16 @@
           nativeBuildInputs = [pkgs.jq];
           settings = assert contextChecks; builtins.toJSON home.wgn.home.claude.settings;
           codex = builtins.toJSON home.wgn.home.codex.sandbox;
+          # Each host's write grants, read as text alone, so the check
+          # builds nothing for Linux.
+          cacheWrites = builtins.toJSON (pkgs.lib.mapAttrs (_: h: {
+              home = h.home.homeDirectory;
+              claude = h.wgn.home.claude.settings.sandbox.filesystem.allowWrite;
+              codex = builtins.attrNames (pkgs.lib.filterAttrs (_: v: v == "write") h.wgn.home.codex.sandbox.permissions.wgn.filesystem);
+            }) {
+              ngrok = home;
+              devbox = self.homeConfigurations.devbox.config;
+            });
           notes = home.wgn.home.llm.plans.repository.path;
           homeDirectory = homeDir;
           roots = builtins.toJSON home.wgn.home.llm.sandbox.writableRoots;
@@ -1898,7 +1908,7 @@
           rootFailures = builtins.toJSON rootFailures;
           inherit outbox;
           mcp = builtins.readFile ./overlays/agent-tools/internal/guard/mcp.json;
-          passAsFile = ["settings" "mcp" "codex"];
+          passAsFile = ["settings" "mcp" "codex" "cacheWrites"];
           reviewerSettings = home.wgn.home.llm.delegate.settings;
           gatewayReviewerSettings = customGateway.wgn.home.llm.delegate.settings;
           subscriptionReviewerSettings = customSubscription.wgn.home.llm.delegate.settings;
@@ -1989,6 +1999,11 @@
           check '. as $s | "codex queue *"
             | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
               ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # gh-read runs gh's reads of github.com outside the sandbox without
+          # a prompt; its own tests hold it to that host.
+          check '. as $s | "gh-read *"
+            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
+              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("^(Bash\\()?codex( |\\))") and (test("^(Bash\\()?codex queue \\*\\)?$") | not))
             | "codex escapes the sandbox beyond queue: \(.)"'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("emacsclient"))
@@ -2032,6 +2047,27 @@
             else "a writable root is not writable in Claude: \($r)" end'
           if ! jq -e --argjson roots "$roots" '. as $c | $roots | length > 0 and all(.[]; $c.permissions.wgn.filesystem[.] == "write")' "$codexPath" > /dev/null; then
             echo "a writable root is not writable in Codex: $roots" >&2
+            failed=1
+          fi
+          # mise runs, and buf loads native code from, what their caches and
+          # data hold, for commands outside the sandbox too, so no write
+          # grant of either harness on either host is one of those
+          # directories, above it or inside it. A grant with a glob covers
+          # every path starting with its part before the glob. Paths are
+          # compared as directories, with repeated slashes made one.
+          found=$(jq -r 'def expand($home): if . == "~" then $home elif startswith("~/") then $home + .[1:] else . end;
+            def dir: gsub("/+"; "/") | if . == "/" then . else rtrimstr("/") + "/" end;
+            def overlaps($p): (capture("^(?<l>[^*?\\[]*)").l) as $l | ($p | dir) as $d
+              | (if $l != . then $l | gsub("/+"; "/") else dir end) as $e
+              | ($d | startswith($e)) or ($e | startswith($d));
+            to_entries[] | .key as $host | .value.home as $home
+            | (["~/Library/Caches/mise", "~/.cache/mise", "~/.local/share/mise", "~/.local/state/mise", "~/.config/mise", "~/.cache/buf"]
+                | map(expand($home))) as $loaded
+            | (.value.claude[] | ["Claude", .]), (.value.codex[] | ["Codex", .])
+            | .[1] as $w | $loaded[] as $p | select($w | expand($home) | overlaps($p))
+            | "\($host): writable in \(.[0]), which overlaps \($p), loaded outside the sandbox: \($w)"' "$cacheWritesPath")
+          if [ -n "$found" ]; then
+            printf '%s\n' "$found" >&2
             failed=1
           fi
           # Each refused root fails the assertion, and the outbox does not.
