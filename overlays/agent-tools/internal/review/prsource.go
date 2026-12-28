@@ -176,3 +176,18 @@ func Fetch(ctx context.Context, slug string, number int, home string) (*PR, erro
 	}
 	return pr, nil
 }
+
+// FetchDefault fetches the default branch of slug from GitHub into home, a
+// clone of it, as refs/review-watch/default, and returns its commit. The
+// remote-tracking branches stay as the operator last fetched them.
+func FetchDefault(ctx context.Context, slug, home string) (string, error) {
+	if _, _, err := checkSlug(slug); err != nil {
+		return "", err
+	}
+	const ref = "refs/review-watch/default"
+	if _, err := gitOut(ctx, home, credentialHelper, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+		"--no-write-fetch-head", seamsOf(ctx).remoteURL(slug), "+HEAD:"+ref); err != nil {
+		return "", err
+	}
+	return gitRun(ctx, home, "rev-parse", "--verify", ref+"^{commit}")
+}

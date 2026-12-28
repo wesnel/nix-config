@@ -86,6 +86,8 @@ func (w *prWorld) answer(dir string, env []string, _ []byte, args []string) ([]b
 		return nil, "", 0
 	case line == "rev-parse --verify refs/pr-review/head^{commit}":
 		return []byte(w.fetched + "\n"), "", 0
+	case line == "rev-parse --verify refs/review-watch/default^{commit}":
+		return []byte(w.fetched + "\n"), "", 0
 	case line == "merge-base refs/pr-review/base "+prHead:
 		return []byte(prBase + "\n"), "", 0
 	}
@@ -109,6 +111,39 @@ func (w *prWorld) commands() []string {
 		out = append(out, strings.Join(c.args[len(prefix):], " "))
 	}
 	return out
+}
+
+func TestFetchDefault(t *testing.T) {
+	t.Parallel()
+	t.Run("fetches the remote's default branch into the clone", func(t *testing.T) {
+		t.Parallel()
+		w := newPRWorld(t)
+		clone := t.TempDir()
+		got, err := FetchDefault(w.ctx(), "o/r", clone)
+		if err != nil || got != prHead {
+			t.Fatalf("got %q, %v, want %s", got, err, prHead)
+		}
+		want := []string{
+			"fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head https://github.com/o/r.git " +
+				"+HEAD:refs/review-watch/default",
+			"rev-parse --verify refs/review-watch/default^{commit}",
+		}
+		if got := w.commands(); !slices.Equal(got, want) {
+			t.Errorf("git ran\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		for _, c := range w.calls {
+			if c.dir != clone {
+				t.Errorf("git %q ran in %s, not the clone", c.args, c.dir)
+			}
+		}
+	})
+	t.Run("refuses a name that is no repository", func(t *testing.T) {
+		t.Parallel()
+		w := newPRWorld(t)
+		if _, err := FetchDefault(w.ctx(), "o/..", t.TempDir()); err == nil || len(w.calls) != 0 {
+			t.Errorf("got %v after %d git commands, want a refusal and none", err, len(w.calls))
+		}
+	})
 }
 
 func TestFetch(t *testing.T) {
