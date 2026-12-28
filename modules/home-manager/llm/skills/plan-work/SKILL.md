@@ -1,6 +1,6 @@
 ---
 name: plan-work
-description: Keep a plan file and its event log for a change with agent-plan - where plans live, their format and item IDs, what to log and when, finding a plan again after a compaction, a resume or a hand-off, carrying what a session leaves open to the next plan and picking that up in a fresh session, and planning without acting when the operator asks only for a plan. Use before starting any change, when picking one up again, before handing back, and whenever the operator asks for a plan.
+description: Keep a plan file and its event log for a change with agent-plan - where plans live, their format and item IDs, what to log and when, finding a plan again after a compaction, a resume or a hand-off, going on with one in a fresh session, and planning without acting when the operator asks only for a plan. Use before starting any change, when picking one up again, before handing back, and whenever the operator asks for a plan.
 ---
 
 # Plans
@@ -10,9 +10,9 @@ plans directory, `<time>-<slug>.<host>.org`, a
 `<time>-<slug>.<host>.<part>.org` per sub-agent's part, and
 `<time>-<slug>.<host>.log.org`, `<time>` being when it was made, as
 `YYYYMMDDHHMMSS`; plans named `YYYY-MM-DD-<slug>` are read alike. A plan
-covers one session's work: you work from it and keep it true, and what
-you leave open goes on in the next plan, as "Carrying and picking up"
-says.
+covers its change, through every session that works on it: you work from
+it and keep it true, and a later session goes on from it, as "Across
+sessions" says.
 
 At plan creation, meaningful progress, a settled decision, and hand-back,
 load the `plan-mirrors` skill to update the session’s hosted plan view.
@@ -86,8 +86,8 @@ your report for the operator.
   work runs under beyond this one, such as `coordinate-subagents` or
   `review-loop`), `WORKSTREAM` (an `id:` link to the plan's workstream,
   in the plan's file alone), once `agent-plan own` sets one,
-  `OWNERS` (`worktree=agent`), and on a plan `agent-plan carry` made or
-  carried from, `CARRIED_FROM` or `CARRIED_TO`, the other plan's name.
+  `OWNERS` (`worktree=agent`), and on a plan whose work came from another
+  plan or went on in one, `CARRIED_FROM` or `CARRIED_TO`, that plan's name.
   For `own --agent`, use the literal `main` for the session's main
   thread, or the ID returned by the harness when spawning a sub-agent; in
   Codex, where spawning returns only a task name, the ID the
@@ -219,14 +219,12 @@ A question or a part that cannot start before others are settled lists
 their IDs in `:AFTER:`, separated by spaces (through `agent-plan ask
 --after`, `step --after` or `part --after`, and `agent-plan after` once
 written): a question is settled once its keyword is a
-done one, a part or step once `done`, `verified`, `abandoned` or
-`carried` is logged for it. Until then the question is not put to the
+done one, a part or step once `done`, `verified` or `abandoned` is
+logged for it. Until then the question is not put to the
 operator and the part is not ready.
 
-An ID is never reused or renumbered, along every plan the work was carried
-through, except while another host's claim waits, as "Carrying and picking
-up" says: a carried item keeps its ID, and a new one continues past the
-highest of them. A step dropped from the work keeps its ID and gets an
+An ID is never reused or renumbered: a new item continues past the
+highest. A step dropped from the work keeps its ID and gets an
 `abandoned` event, whose `--summary` gives the reason. Change only your own plan file, in the
 same step as what it describes: a new step (through `agent-plan step`), a
 decision (`agent-plan ask` or `decide`), a moved base (`agent-plan set`).
@@ -255,7 +253,7 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   moving execution state, clearing a pending command or checkpoint, or
   refreshing a stale step. It leaves heading keywords unchanged.
 - `log` writes a step's or part's heading keyword from its log
-  (`STARTED`, `DONE`, `VERIFIED`, `ABANDONED`, `CARRIED`, with `CLOSED`
+  (`STARTED`, `DONE`, `VERIFIED`, `ABANDONED`, with `CLOSED`
   as Org writes it); never change those keywords by hand. When it cannot, the
   event is still logged, its output says why, and `agent-plan status`
   lists the item under keyword drift.
@@ -344,8 +342,8 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   worktree.
 
 `agent-plan status PLAN` lists the unsettled steps (neither done,
-verified, abandoned nor carried), those done but not `verified`, those
-carried, the parts ready to start, the steps ready now, what still
+verified nor abandoned), those done but not `verified`, the parts ready
+to start, the steps ready now, what still
 waits on an `:AFTER:` item, keyword, property and structure drift, steps
 started with nothing logged for a day, and commits no `done` or
 `verified` event names (a `fixup!`, `amend!` or `squash!` commit counts
@@ -364,10 +362,7 @@ After a compaction, a /clear, a resume or a hand-off, find the plan before
 anything else, then read it, load the skills its `SKILLS` names, and run
 `agent-plan status PLAN`:
 
-- Claude Code names it when the session resumes, compacts or is cleared;
-  after /clear, the plan the work was last carried to.
-- Given a line that runs `agent-plan pickup`, the plan it names, as
-  "Carrying and picking up" says.
+- Claude Code names it when the session resumes, compacts or is cleared.
 - Elsewhere, `agent-plan find` lists the plans that match this session,
   or the linked worktree it runs in or that worktree's branch, never a
   repository's main checkout; `--session`, `--worktree` or `--branch` matches the
@@ -392,66 +387,33 @@ operator when the context is large or its cache cold.
 
 Only this host's plans, the files named for it, are yours to change; another
 host's beside them are read-only here, and `agent-plan` refuses to write
-them. To go on with one here, pick it up, as "Carrying and picking up"
-says.
+them. Work that moves here from another host's plan gets a plan of this
+host, linked to that one under Related.
 
-## Carrying and picking up
+## Across sessions
 
-A plan covers one session's work. Before you hand back, settle every
-step: done, verified, abandoned with its reason, or carried. A
-`handed-back` event on the plan's ID is refused while a step is
-unsettled, and names it; a part's hand-back waits on the part's steps
-alone. Before carrying, run the review stages over this session's
-commits and log the hand-back step done, so only the work left moves.
-Then carry it to the next session:
+A `handed-back` event on the plan's ID says the plan is finished: it is
+refused while a step is unsettled, and names the step; a part's hand-back
+waits on the part's steps alone. Settle each step first: done, verified,
+or abandoned with its reason. When you stop with steps still open, log no
+hand-back and leave the plan `working`, so the next session finds it.
 
-```sh
-agent-plan carry PLAN --template NAME
-```
-
-It moves every unsettled step, open follow-up and open question, under
-the same IDs, to a new plan with this one's title, goal, branches,
-workstream, pull requests and skills, and settles each here as
-`CARRIED`, the questions `DROPPED`. A step done but not verified stays
-here, to be verified here, and the new plan's brief names it.
-`--template` is the template this plan started from: the new plan takes
-the steps it marks `:STAGE: review` under fresh IDs, waiting on the
-carried steps, its own review stages for the rest of the work. A part's
-sub-agent settles or hands back its steps first. Run again, carry
-finishes a run that stopped and otherwise changes nothing. The carried
-plan then takes no new work, only its hand-back and events about the
-items it kept. Give the operator the `prompt` carry prints, word for
-word: a line to paste into a fresh session in a new terminal tab, which
-takes the work from there.
-
-Given such a line, run it before anything else:
+Told to go on with a plan another session left, join it before anything
+else, then load the skills its `SKILLS` names, read it, and go on from
+its ready steps:
 
 ```sh
-agent-plan pickup PLAN
+agent-plan set PLAN SESSIONS CURRENT... HARNESS:ID
 ```
 
-It adds this session to the plan, sets it working, and prints the skills
-to load, the open follow-ups and the plan's brief, with the decisions
-made before the carry and the steps left to verify in the plan carried
-from. Load those skills, read the plan, and go on
-from its ready steps. A plan halted after planning is picked up as it
-stands, without a carry.
+CURRENT is every session its `SESSIONS` names now, since `set` replaces
+the whole list. A `halted` plan also takes `agent-plan set PLAN STATUS
+working`. Claude Code joins the new session itself after a /clear.
 
-Another host's plan X is picked up the same way, and claimed: pickup
-takes X's open work into a plan Z of this host carried from X, picks Z
-up, and last logs a `claimed` event on Z, writing nothing of X's; a Z
-without one is half-made, and the next pickup of X finishes it. It names
-X's branches origin lacks, which stay on X's host, or says it could not
-check. X's host settles X
-to Z at its next sync, pickup or carry of X, as a carry would, and that
-carry then refuses, naming Z; work logged in X
-since the claim first becomes a question in X. Until then, `status` and
-`brief` on either host show the claim. Meanwhile X and Z each give new
-items their own next IDs, so one ID can name different items in each:
-neither pickup nor settling copies X's over Z's, and X's stays open in X
-after settling, for you to move into Z by hand. `agent-plan withdraw Z` takes the
-claim back while X is unsettled; once X is settled to Z, picking Z up on
-X's host moves the work back.
+A plan whose `* Plan` holds `CARRIED_TO` takes no new work: its work
+went on in the plan that property names, its `CARRIED` steps are settled,
+and `agent-plan` refuses a new step, question or follow-up there, naming
+the plan to run the command on.
 
 ## Questions for the operator
 
@@ -516,8 +478,7 @@ agent-plan followup PLAN --title 'Guard accepts --draft=false' --found-in S1 \
 
 It becomes a `TODO` under Follow-ups with the next `F` ID (`--part P1`
 for a part's file), and its keyword then follows `agent-plan log` as a
-step's does. `agent-plan status` lists those still open, and `carry`
-moves them to the next plan, still follow-ups.
+step's does. `agent-plan status` lists those still open.
 
 A test that fails only because the sandbox denies a path or a tool is a
 papercut for the `retro` skill, not a follow-up. Read the failing helper
@@ -591,9 +552,8 @@ first edit, and its questions and decisions through `agent-plan ask`.
 If the operator asks you to plan, write the plan and stop: no edits outside the
 plan's files, and no commits. Log `planned` for the plan's ID, run
 `agent-plan set PLAN STATUS halted`, and report the plan's path with its
-open questions and the line that picks it up, `agent-plan pickup PLAN`.
-The session that builds it picks it up as it stands; a halted plan is not
-carried.
+open questions. The session that builds it joins it as "Across sessions"
+says.
 
 ## The pipeline
 

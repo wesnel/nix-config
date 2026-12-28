@@ -25,7 +25,7 @@ func TestApprovedTools(t *testing.T) {
 	}
 	routine := []string{}
 	for _, name := range strings.Fields("new log set unfile ask decide followup step part edit after section " +
-		"visual digest brag reference link postpone carry pickup withdraw sign_id sign_result workstream_new workstream_list " +
+		"visual digest brag reference link postpone sign_id sign_result workstream_new workstream_list " +
 		"find status waiting acknowledge audit") {
 		routine = append(routine, "agent_plan_"+name)
 	}

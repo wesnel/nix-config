@@ -154,7 +154,8 @@ func TestStaleAndUnrecorded(t *testing.T) {
 		if err == nil {
 			t.Fatal("a hand-back with S1 unsettled was logged")
 		}
-		for _, want := range []string{"while S1 is unsettled", p.file(""), "Commits no step records: Rename the flag\n",
+		for _, want := range []string{"while S1 is unsettled", "Log each step and part done, or abandoned with its reason;",
+			p.file(""), "Commits no step records: Rename the flag\n",
 			"Stale, started with nothing logged for a day: S1\n"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("refusal %q lacks %q", err, want)

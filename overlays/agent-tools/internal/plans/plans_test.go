@@ -733,8 +733,9 @@ func TestLog(t *testing.T) {
 		}
 		_, err := p.Log(Event{Kind: "handed-back", Item: p.Name}, day)
 		isRefusal(t, "a hand-back with S2 open", err)
-		if err == nil || !strings.Contains(err.Error(), "S2") || !strings.Contains(err.Error(), "agent-plan carry") {
-			t.Errorf("the refusal names neither the open step nor carry: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "S2") || !strings.Contains(err.Error(), "leave the plan working") ||
+			!strings.Contains(err.Error(), "agent-plan set "+p.file("")+" SESSIONS") {
+			t.Errorf("the refusal does not name the open step and how the next session joins the plan: %v", err)
 		}
 		if _, err := p.record(Event{Kind: "carried", Item: "S2"}, day); err != nil {
 			t.Fatal(err)

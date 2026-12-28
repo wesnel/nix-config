@@ -170,13 +170,6 @@ type NewOptions struct {
 	// it; where it is "", the plan takes the workstream of the plan it
 	// continues, if any. A part is in its plan's and takes none.
 	Workstream string
-	// carriedFrom is the name of the plan Carry, or a pickup claiming
-	// another host's plan, makes this one to take the work of, written as
-	// its CARRIED_FROM; it may name another host's plan. Where it is set, the plan
-	// is in carriedWorkstream, that plan's workstream as it stands, or in
-	// none, and Workstream is not read.
-	carriedFrom       string
-	carriedWorkstream WorkstreamRef
 }
 
 // Created is what New made.
@@ -236,14 +229,11 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if !slugPattern.MatchString(o.Slug) {
 		return Created{}, refusal.New("slug %q is not lower-case words joined by hyphens. Pass one such as `--slug add-run-loop`", o.Slug)
 	}
-	ws := o.carriedWorkstream
-	if o.carriedFrom == "" {
-		var err error
-		if ws, err = c.workstreamFor(ctx, o); err != nil {
-			return Created{}, err
-		}
+	ws, err := c.workstreamFor(ctx, o)
+	if err != nil {
+		return Created{}, err
 	}
-	extra := map[string]string{"HOST": c.Host, propCarriedFrom: o.carriedFrom}
+	extra := map[string]string{"HOST": c.Host}
 	if ws.ID != "" {
 		extra["WORKSTREAM"] = ws.link()
 	}
@@ -375,7 +365,7 @@ func planText(o NewOptions, id, host string, extra map[string]string, parent boo
 			fmt.Fprintf(&b, ":%s: %s\n", name, value)
 		}
 	}
-	for _, name := range []string{"PARENT", "HOST", propCarriedFrom} {
+	for _, name := range []string{"PARENT", "HOST"} {
 		if extra[name] != "" {
 			property(name, extra[name])
 		}

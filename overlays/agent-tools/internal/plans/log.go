@@ -63,9 +63,6 @@ type Event struct {
 	// Base is a sign-requested event's base for git sign-pass --base, ""
 	// for main.
 	Base string `json:"base,omitempty"`
-	// Watermark is a claimed event's last event ID of the claimed plan's
-	// log, as the pickup read it; "" for a log with none.
-	Watermark string `json:"watermark,omitempty"`
 	// Note is what the caller should know about the event, such as a
 	// heading keyword Log could not write; the log does not hold it.
 	Note string `json:"note,omitempty"`
@@ -102,12 +99,8 @@ var (
 				"Link a plan with `agent-plan link PLAN OTHER --why TEXT`",
 			"referenced": "agent-plan reference logs `referenced` for each URL it writes under References, and status reads its summary as that URL. " +
 				"Add one with `agent-plan reference PLAN URL`",
-			claimedKind: "agent-plan pickup logs `claimed` when it takes another host's plan's work. " +
-				"Pick the plan up with `agent-plan pickup PLAN`",
-			withdrawnKind: "agent-plan withdraw logs `withdrawn` when it withdraws a plan's claim. " +
-				"Run `agent-plan withdraw PLAN`",
-			carriedKind: "agent-plan carry logs `carried` for each step and follow-up it moves to the next plan. " +
-				"Carry what is left with `agent-plan carry PLAN`",
+			carriedKind: "`carried` is read from the logs of plans carried on before a plan covered its change across sessions, and nothing logs it now. " +
+				"Settle the item with `--kind done` or `--kind abandoned --summary REASON`, or leave it open for the next session",
 			DesignReviewStarted: "a hook logs `design-review-started` when the main thread starts a design-reviewer sub-agent in the background, " +
 				"or one returns in the foreground. Once its report is in, log " + ReviewAnswers,
 		}
@@ -246,8 +239,9 @@ func (p Plan) checkSettled(item string, now time.Time) error {
 	if err != nil || len(open) == 0 {
 		return err
 	}
-	why := fmt.Sprintf("%s is not handed back while %s is unsettled. Log each step and part done, verified or abandoned with its reason, "+
-		"or move what is left to the next plan with `agent-plan carry %s`", item, strings.Join(open, ", "), p.file(""))
+	why := fmt.Sprintf("%s is not handed back while %s is unsettled. Log each step and part done, or abandoned with its reason; "+
+		"or log no hand-back and leave the plan working, for the session that goes on with it to join with `agent-plan set %s SESSIONS CURRENT... HARNESS:ID`",
+		item, strings.Join(open, ", "), p.file(""))
 	if s, err := p.StatusAt(now); err == nil {
 		if gaps := s.GapsText(); gaps != "" {
 			why += "\n\n" + gaps
@@ -309,8 +303,9 @@ func refixWithoutPremise(events []Event, e Event) bool {
 	return fixed
 }
 
-// carriedKind is the kind of event carry logs for each step and follow-up
-// it moves to the next plan, which settles it as CARRIED.
+// carriedKind is the kind of event a stored log holds for each step and
+// follow-up a carry moved to the next plan, which settles it as CARRIED.
+// Nothing logs it now.
 const carriedKind = "carried"
 
 // unsettledSteps are the steps and parts of the plan, or with a part's ID
@@ -620,7 +615,7 @@ func eventText(e Event) string {
 		{"KIND", e.Kind}, {"BRANCH", e.Branch}, {"COMMIT", e.Commit}, {"EVIDENCE", e.Evidence},
 		{"REVIEW", e.Review}, {"OUTCOME", e.Outcome}, {"REOPENS", e.Reopens}, {"SESSION", e.Session}, {"WORKTREE", e.Worktree},
 		{"SIGN", e.Sign}, {"EXIT", e.Exit}, {"DELIVERS", e.Delivers}, {"PROPERTY", e.Property}, {"VALUE", e.Value},
-		{"COMMAND", e.Command}, {"DIR", e.Dir}, {"BASE", e.Base}, {"ACKNOWLEDGES", e.Acknowledges}, {"WATERMARK", e.Watermark}} {
+		{"COMMAND", e.Command}, {"DIR", e.Dir}, {"BASE", e.Base}, {"ACKNOWLEDGES", e.Acknowledges}} {
 		if kv[1] != "" {
 			b.WriteString(":" + kv[0] + ": " + kv[1] + "\n")
 		}
@@ -935,7 +930,7 @@ func (p Plan) Events() ([]Event, error) {
 			e.Summary = summary
 		}
 		e.Command, e.Dir, e.Base = h.Props["COMMAND"], h.Props["DIR"], h.Props["BASE"]
-		e.Acknowledges, e.Watermark = h.Props["ACKNOWLEDGES"], h.Props["WATERMARK"]
+		e.Acknowledges = h.Props["ACKNOWLEDGES"]
 		for _, line := range h.Body {
 			if strings.HasPrefix(line, "[") {
 				e.Time = strings.TrimSpace(line)

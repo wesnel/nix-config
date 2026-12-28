@@ -182,9 +182,7 @@ have (see status) is refused and writes nothing.
                      WORKTREES, BRANCHES, PULL_REQUESTS or OWNERS value, or a
                      References entry or Related link, the log does not
                      give), Related links to no file-level ID of an Org file
-                     in the plans' repository, another host's claim on PLAN
-                     not yet settled, or PLAN's own claim and whether its
-                     owner settled it (also in brief), and structure
+                     in the plans' repository, and structure
                      drift (a top-level heading but one * Plan; a section
                      not a plan's, or twice; a heading under Goal, Related or
                      Verification; a References entry without a URL; an
@@ -248,31 +246,7 @@ have (see status) is refused and writes nothing.
                      an argument open takes none of (exit 2), a plans
                      directory it cannot read, or workstream
                      titles it cannot read, after printing the items
-  pickup PLAN [--session HARNESS:ID]
-                     pick PLAN up in a fresh session, as the line carry
-                     prints says: add this session (from the environment,
-                     or --session) to its SESSIONS once, set it working,
-                     and print the skills it works under, its open
-                     follow-ups and its brief. Refused for a plan whose
-                     work was carried on, naming the plan that holds it.
-                     It pulls the plans first. A plan of this host that
-                     another host claimed is first settled to that claim,
-                     as sync does, so it is refused naming the claiming
-                     plan; work logged in PLAN since the claim becomes a
-                     question in PLAN first. Another host's plan is
-                     claimed: its open work goes to a plan of this host
-                     carried from it, made the first time, with the
-                     worktree pickup runs in, which is picked up; that
-                     host settles its plan to it. It names each branch
-                     origin lacks, or says it could not check
-  withdraw PLAN      withdraw the claim of PLAN, a plan of this host that
-                     pickup took another host's plan's work into: log a
-                     withdrawn event on it, keeping its CARRIED_FROM, so
-                     the other host settles nothing to it; a later pickup
-                     claims again. Refused once the other host settled
-                     its plan to PLAN: picking PLAN up there moves the
-                     work back. It pulls the plans first
-  brief PLAN         what an agent needs to go on after a compaction: the goal,
+  brief PLAN        what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
                      the operator can answer now, the steps done but not
                      verified, the open follow-ups, and any structure drift;
@@ -406,25 +380,6 @@ have (see status) is refused and writes nothing.
                      it as linked; nothing when PLAN already links OTHER.
                      Refused for PLAN itself, a part's file, and a plan in
                      the old form, which has no file-level ID
-  carry PLAN [--title T] [--slug S] [--text GOAL] [--template NAME]
-                     move what PLAN leaves open, its unsettled steps, open
-                     follow-ups and open questions, under the same IDs to
-                     the plan it is carried to, made the first time with
-                     PLAN's title, slug, goal, repositories, branches,
-                     worktrees, harness, pull requests, skills and pipeline
-                     unless given, and with --template, while it has no
-                     steps, the review stages of template NAME (the steps
-                     it marks :STAGE: review) under fresh IDs, waiting on
-                     the carried steps; CARRIED_TO and CARRIED_FROM name each
-                     other, and the new plan links PLAN under Related. Each
-                     step and follow-up becomes CARRIED in PLAN and each
-                     question DROPPED; PLAN then takes no new work. Run
-                     again, it finishes a run that stopped and otherwise
-                     changes nothing. Refused while a part's steps are open,
-                     for a plan with nothing open, for another host's
-                     plan, whose work pickup takes to this host, and,
-                     once it has settled PLAN to it, for a plan another
-                     host's pickup claimed
   related PLAN [--json]
                      the plans, any host's, related to PLAN, and why, as
                      "- hard|soft [linked] NAME (TITLE): EVIDENCE"; writes
@@ -540,8 +495,7 @@ have (see status) is refused and writes nothing.
   sync [--pull] [--settle DURATION]
                      take the other hosts' plans by fast-forwarding the
                      checked-out branch; then, if HEAD holds the remote's
-                     branch, settle the claims other hosts' pickups made on
-                     this host's plans, as a carry would, and commit this
+                     branch, commit this
                      host's plan files and workstreams
                      and nothing else
                      onto it, authored by the git user.name and user.email
@@ -957,10 +911,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runQuestions(*kind, *all, *asJSON, *count, *waiting, stdout, report, wantPlan)
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
-	case "pickup":
-		return runPickup(ctx, lastValue(sessions), c, positional, stdout, stderr, report)
-	case "withdraw":
-		return runWithdraw(ctx, c, positional, stdout, stderr, report)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -992,8 +942,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runReference(*note, c, positional, stderr, report)
 	case "link":
 		return runLink(*why, c, positional, stderr, report)
-	case "carry":
-		return runCarry(ctx, plans.CarryOptions{Title: *title, Slug: *slug, Goal: *text, Template: *template}, c, positional, stderr, report)
 	case "postpone":
 		return runPostpone(*until, *unset, c, positional, stderr, report)
 	case "init":
@@ -1365,9 +1313,6 @@ func runStatus(format string, stdout io.Writer, report func(any, error) int, wan
 		return 2
 	}
 	s, err := p.Status()
-	if err == nil {
-		s = p.WithClaims(s)
-	}
 	if err != nil || format == "json" {
 		return report(s, err)
 	}
@@ -1435,48 +1380,6 @@ func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Conf
 		fmt.Fprintf(stderr, "agent-plan: %s\n", err)
 		return 1
 	}
-	return 0
-}
-
-// runPickup joins this session, or the one --session names, to a plan
-// carried to it, or claims another host's plan into one of this host's,
-// as plans.Config.Pickup says, and prints what the session starts from.
-func runPickup(ctx context.Context, session string, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "agent-plan pickup: takes one PLAN")
-		return 2
-	}
-	if session == "" {
-		if h, id := plans.EnvSession(env.From(ctx)); id != "" {
-			session = h + ":" + id
-		}
-	}
-	top, _ := checkout(ctx)
-	if strings.ContainsAny(top, " \t") {
-		top = ""
-	}
-	c.Pull(ctx)
-	out, err := c.Pickup(ctx, positional[0], plans.PickupOptions{Session: session, Worktree: top}, time.Now())
-	io.WriteString(stdout, out)
-	if err != nil {
-		return report(nil, err)
-	}
-	return 0
-}
-
-// runWithdraw withdraws the claim of a plan a pickup took another host's
-// plan's work into.
-func runWithdraw(ctx context.Context, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprint(stderr, commandUsage("withdraw"))
-		return 2
-	}
-	c.Pull(ctx)
-	out, err := c.Withdraw(positional[0], time.Now())
-	if err != nil {
-		return report(nil, err)
-	}
-	fmt.Fprintln(stdout, out)
 	return 0
 }
 
@@ -1647,14 +1550,6 @@ func runLink(why string, c plans.Config, positional []string, stderr io.Writer, 
 		return 2
 	}
 	return report(c.Link(positional[0], positional[1], why, time.Now()))
-}
-
-func runCarry(ctx context.Context, o plans.CarryOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprint(stderr, "agent-plan carry: takes PLAN [--title T] [--slug S] [--text GOAL] [--template NAME]\n")
-		return 2
-	}
-	return report(c.Carry(ctx, positional[0], o, time.Now()))
 }
 
 func runPostpone(until string, unset bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {

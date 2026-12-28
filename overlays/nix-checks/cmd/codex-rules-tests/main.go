@@ -144,9 +144,9 @@ func wantPromptRules() []string {
 		`prefix_rule(pattern=["git-task-worktree"], decision="prompt")`,
 	}
 	for _, write := range []string{
-		"after", "ask", "brag", "carry", "decide", "digest", "edit", "followup", "link", "log", "new", "own",
-		"part", "pickup", "postpone", "reference", "section", "set", "sign-id", "sign-result", "step", "unfile",
-		"visual", "withdraw",
+		"after", "ask", "brag", "decide", "digest", "edit", "followup", "link", "log", "new", "own",
+		"part", "postpone", "reference", "section", "set", "sign-id", "sign-result", "step", "unfile",
+		"visual",
 	} {
 		rules = append(rules, `prefix_rule(pattern=["agent-plan","`+write+`"], decision="prompt")`)
 	}

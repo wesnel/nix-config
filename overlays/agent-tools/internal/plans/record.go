@@ -285,10 +285,9 @@ func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, 
 // "", that events, the plan's log, show planned and leave TODO as
 // stepState reads it, in the order planned: a blocked step is one. It
 // takes the steps from their planned events, which agent-plan step logs
-// for a step it adds, new --template for each step it copies from its
-// template, and carry for each step it carries and each review stage its
-// --template copies, so it needs no read of the plan's files; a step
-// written there by hand is not seen.
+// for a step it adds and new --template for each step it copies from its
+// template, so it needs no read of the plan's files; a step written there
+// by hand is not seen.
 func Unstarted(events []Event, part string) []string {
 	prefix := ""
 	if part != "" {
