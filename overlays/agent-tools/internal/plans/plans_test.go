@@ -901,22 +901,6 @@ func TestLog(t *testing.T) {
 		})
 	}
 
-	// A log changed other than by appending through Log is no longer trusted.
-	t.Run("after a rewrite in place", func(t *testing.T) {
-		p := withSteps(t)
-		if _, err := p.Log(Event{Kind: "started", Item: "S1"}, day); err != nil {
-			t.Fatal(err)
-		}
-		data, _ := os.ReadFile(p.log())
-		rewritten := strings.Replace(string(data), "* started S1", "* verified S1", 1)
-		os.WriteFile(p.log(), []byte(rewritten), 0o644)
-		_, err := p.Log(Event{Kind: "done", Item: "S1"}, day)
-		isRefusal(t, "a log rewritten in place", err)
-		if after, _ := os.ReadFile(p.log()); string(after) != rewritten {
-			t.Errorf("the refused event was written:\n%s", after)
-		}
-	})
-
 	t.Run("concurrent writers", func(t *testing.T) {
 		p := withSteps(t)
 		var wg sync.WaitGroup

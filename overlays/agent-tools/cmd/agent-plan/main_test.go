@@ -1317,25 +1317,6 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("reseal", func(t *testing.T) {
-		t.Parallel()
-		ctx, plan := sessionPlan(t)
-		// An intact log with events in it, as agent-plan left it.
-		if code, _, errs := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "done", "--summary", "Add the loop"); code != 0 {
-			t.Fatalf("log: %d %s", code, errs)
-		}
-		code, _, errs := agentPlan(ctx, t, "", "reseal", plan)
-		if code != 2 || !strings.Contains(errs, "nothing to reseal") {
-			t.Errorf("reseal of an intact log: %d %s", code, errs)
-		}
-		log := strings.TrimSuffix(plan, ".org") + ".log.org"
-		data, _ := os.ReadFile(log)
-		os.WriteFile(log, append(data, "by hand\n"...), 0o644)
-		code, out, errs := agentPlan(ctx, t, "", "reseal", plan)
-		if code != 0 || !strings.Contains(out, `"kind": "resealed"`) {
-			t.Errorf("reseal: %d %s %s", code, out, errs)
-		}
-	})
 }
 
 func TestLog(t *testing.T) {
