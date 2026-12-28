@@ -262,7 +262,13 @@ hand over again. A line marked stale is for the record: take no follow-up.
 
   The result arrives with its notification; `agent-plan sign-result <ID>`
   prints it again.
-- In Codex, the result arrives with the operator's next prompt.
+- In Codex, the result arrives with the operator's next prompt. To read it
+  within a turn, call `agent_ops`' `agent_plan_sign_result` with `worktree`
+  and `id`; exit 3 means the pass has not ended. If all that is left waits
+  on the pass, first call it once with `wait: true`: it returns when the
+  pass ends or after `timeout` seconds (240 unless given, at most 600), and
+  `agent_ops` answers no other call meanwhile. If the pass ended, call again
+  without `wait` to read the result; if not, end the turn.
 - Never poll for the result with model turns.
 
 ## After a push

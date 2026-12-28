@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -29,7 +30,7 @@ func init() {
 	if err := json.Unmarshal(routinePlanToolsJSON, &names); err != nil {
 		panic(err)
 	}
-	available := planTools()
+	available := planTools(planTool)
 	seen := map[string]bool{}
 	for _, name := range names {
 		i := slices.IndexFunc(available, func(t mcpTool) bool { return t.name == name })
@@ -73,7 +74,8 @@ func planTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int 
 	return 0
 }
 
-func planTools() []mcpTool {
+// planTools are the tools whose agent-plan commands run runs.
+func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []mcpTool {
 	p := func(name string, kind paramKind, required bool, desc string) mcpParam {
 		return mcpParam{name: name, kind: kind, required: required, desc: desc}
 	}
@@ -100,8 +102,28 @@ func planTools() []mcpTool {
 			params: params,
 			argv: func(a mcpArgs) []string {
 				return planToolArgs(command, positional, params, a)
-			}, run: planTool,
+			}, run: run,
 		}
+	}
+	// The command's own wait is a day. This server answers one call at a time,
+	// so a wait here always carries a shorter limit.
+	signResult := makeTool("sign-result", []string{"id"}, p("id", text, true, "the ID agent_plan_sign_id printed"),
+		boolFlag("wait", "block until the pass ends or timeout passes, and say only whether it ended; the server answers no other call meanwhile"),
+		mcpParam{name: "timeout", kind: number, max: 600, desc: "with wait: seconds to wait, 240 by default"})
+	signResult.desc += " Exit 3 means the pass has not ended yet."
+	signResult.run = func(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
+		return signResultRun(ctx, run, argv, stdout, stderr)
+	}
+	signResult.argv = func(a mcpArgs) []string {
+		argv := []string{"sign-result", "--check"}
+		if a.on("wait") {
+			seconds, given := a["timeout"].(int)
+			if !given {
+				seconds = 240
+			}
+			argv = append(argv, "--wait", fmt.Sprintf("--timeout=%ds", seconds))
+		}
+		return append(argv, a.str("id"))
 	}
 	return []mcpTool{
 		makeTool("new", nil, title, flag("slug"), list("repo"), list("branch"),
@@ -147,6 +169,7 @@ func planTools() []mcpTool {
 		makeTool("pickup", []string{"plan"}, plan, flag("session")),
 		makeTool("withdraw", []string{"plan"}, plan),
 		makeTool("sign-id", nil, plan, list("branch"), flag("session"), flag("base")),
+		signResult,
 		makeTool("workstream new", nil, title, prose("summary")),
 		makeTool("workstream list", nil, boolFlag("json", "return JSON")),
 		makeTool("find", nil, flag("session"), flag("branch"), p("target_worktree", text, false, "match this worktree")),
@@ -156,6 +179,28 @@ func planTools() []mcpTool {
 			p("evidence", literal, true, "observed result; records evidence without executing the command")),
 		makeTool("audit", nil, boolFlag("json", "return typed diagnostics as JSON; reads all local plans without syncing")),
 	}
+}
+
+// signResultRun runs argv, a sign-result --check, through plan, then reads
+// the result unless argv waits. Reading marks the result delivered, so the
+// session's next prompt no longer carries it, and this server cannot tell
+// whether the client has given up on a wait. A pass not yet ended is exit 3,
+// as a timeout of agent_pr_wait is.
+func signResultRun(ctx context.Context, plan func(context.Context, []string, io.Writer, io.Writer) int, argv []string, stdout, stderr io.Writer) int {
+	var said bytes.Buffer
+	code := plan(ctx, argv, stdout, &said)
+	stderr.Write(said.Bytes())
+	switch {
+	case code == 1 && said.Len() == 0: // --check says nothing where no result is logged
+		fmt.Fprintln(stderr, "the pass has not ended yet")
+		return 3
+	case code != 0:
+		return code
+	case slices.Contains(argv, "--wait"):
+		fmt.Fprintln(stdout, "the pass has ended; call again without wait to read its result")
+		return 0
+	}
+	return plan(ctx, []string{"sign-result", argv[len(argv)-1]}, stdout, stderr)
 }
 
 func planToolArgs(command string, positional []string, params []mcpParam, a mcpArgs) []string {
