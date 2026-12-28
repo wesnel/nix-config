@@ -779,6 +779,11 @@ in {
           "crates.io"
           "index.crates.io"
           "static.crates.io"
+          # `mise --version` and `mise exec` look up versions here.
+          "mise.jdx.dev"
+          "mise-versions.jdx.dev"
+          # The ngrok CLI's MCP setup connects here.
+          "mcp.ngrok.com"
         ];
       };
 

@@ -249,8 +249,9 @@ one outside it. Hooks, MCP servers and the file tools run outside it.
   directory, the notes
   repository's `.git` or the review records under
   `~/.local/state/agent-tools/reviews`, which file tools are denied too.
-- **Network.** Only GitHub, the Nix caches, the Go, npm, PyPI and crates
-  registries and ngrok's release hosts, and on macOS the Unix sockets in
+- **Network.** Only the hosts in `wgn.home.llm.sandbox.allowedDomains`:
+  GitHub, the Nix caches, the package registries, mise's version hosts and
+  ngrok's MCP server, and on macOS the Unix sockets in
   `wgn.home.llm.sandbox.allowedSockets`: the Nix daemon's, and on the ngrok
   Mac the ngrok v4 daemon's, which acts under the operator's ngrok account
   without a token. The comment beside each entry, in the module or machine

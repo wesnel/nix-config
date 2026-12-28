@@ -1949,11 +1949,11 @@
             else "Codex gateway configuration is present" end'
           s=$settingsPath
           label=
-          for domain in rubygems.org api.nuget.org repo.packagist.org repo.hex.pm plugins.gradle.org plugins-artifacts.gradle.org formulae.brew.sh ghcr.io; do
+          for domain in rubygems.org api.nuget.org repo.packagist.org repo.hex.pm plugins.gradle.org plugins-artifacts.gradle.org formulae.brew.sh ghcr.io mise.jdx.dev mise-versions.jdx.dev mcp.ngrok.com; do
             check --arg domain "$domain" 'if (.sandbox.network.allowedDomains | index($domain)) != null then empty
-              else "registry not allowed in Claude: \($domain)" end'
+              else "host not allowed in Claude: \($domain)" end'
             if ! jq -e --arg domain "$domain" '.permissions.wgn.network.domains[$domain] == "allow"' "$codexPath" > /dev/null; then
-              echo "registry not allowed in Codex: $domain" >&2
+              echo "host not allowed in Codex: $domain" >&2
               failed=1
             fi
           done

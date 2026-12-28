@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/wesnel/nix-checks/internal/check"
@@ -107,6 +108,8 @@ func checkGuest(template, config map[string]any) []string {
 	expect(falsy(config["quic"]) && falsy(config["shim"]), "the debugging guest has a QUIC relay %v or shim %v", config["quic"], config["shim"])
 	egress, _ := config["egress"].(map[string]any)
 	expect(isEmptyList(egress["quicServers"]), "egress.quicServers is %v, not []", egress["quicServers"])
+	allowed, _ := egress["allow"].([]any)
+	expect(len(allowed) > 0 && !slices.Contains(allowed, any("mcp.ngrok.com")), "egress.allow is %v, which is empty or holds mcp.ngrok.com, a host only the host's sandboxes need", egress["allow"])
 	expect(isEmptyList(config["privateDialEndpoints"]), "privateDialEndpoints is %v, not []", config["privateDialEndpoints"])
 	expect(isEmptyList(template["mounts"]) && isEmptyList(template["networks"]), "mounts %v and networks %v are not empty", template["mounts"], template["networks"])
 	expect(template["plain"] == true, "plain is %v, not true", template["plain"])
