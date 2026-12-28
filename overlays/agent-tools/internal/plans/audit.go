@@ -159,8 +159,9 @@ func (p Plan) auditSequence(events []Event, own bool) []Diagnostic {
 	var left []string
 	for _, e := range events {
 		before := state(e.Item)
+		after := nextState(before, e)
 		switch {
-		case e.Kind == "done" && before == kwVerified:
+		case before == kwVerified && after == kwDone:
 			out = append(out, Diagnostic{Kind: DoneAfterVerified, File: p.log(), Item: e.Item, Event: e.ID,
 				Message: fmt.Sprintf("done follows verified, which put %s back to DONE", e.Item)})
 			left = append(left, kwDone)
@@ -169,7 +170,7 @@ func (p Plan) auditSequence(events []Event, own bool) []Diagnostic {
 				Message: fmt.Sprintf("handed-back while %s was TODO", e.Item)})
 			left = append(left, kwTodo)
 		}
-		states[e.Item] = nextState(before, e.Kind)
+		states[e.Item] = after
 	}
 	for i := range out {
 		d := &out[i]

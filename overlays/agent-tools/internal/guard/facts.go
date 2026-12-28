@@ -220,11 +220,13 @@ func newWorktree(ctx context.Context, g gitCall) string {
 }
 
 // recordFacts records in the matching plan what the shell call command,
-// run in cwd by session, did, by its output texts, and returns a line of
-// context for each commit recorded, asking which step it completes, which
-// is the agent's judgement, and for each commit it failed to record,
-// saying why. A commit no plan takes makes a plan for it
-// (plans.Config.RecordCommit). A commit, branch or pull request recorded
+// run in cwd by session, did, by its output texts, and returns lines of
+// context for each commit recorded: the plan it went to, what was logged
+// for each step its plans.StepTrailer trailers name, and, for a kept
+// commit with no such trailer, the steps still unsettled; and for each
+// commit it failed to record, a line saying why. A commit no plan
+// takes makes a plan for it (plans.Config.RecordCommit), which also logs
+// done for the named steps. A commit, branch or pull request recorded
 // links the plan to the plans that hard evidence relates it to
 // (plans.Config.LinkEvidence). A worktree or branch made in a repository
 // inScratchRepo is filed in no plan. Every failure leaves the plan as it
@@ -289,8 +291,8 @@ func recordPrintedCommits(ctx context.Context, c plans.Config, session string, g
 
 // recordCommitFact files the commit r in the plan RecordCommit picks,
 // unless its repository is scratch, made to try something, which is no
-// plan's work, and returns the context that asks which step it completes,
-// or, where it could not be filed, the line naming it and why.
+// plan's work, and returns the context recordFacts describes, or, where
+// it could not be filed, the line naming it and why.
 func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, r reflogCommit, logged map[string]bool, now time.Time) (context []string) {
 	if inScratchRepo(ctx, dir) {
 		return nil
@@ -305,23 +307,35 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 		e.Repository, e.Revision = identity.Repository, identity.Revision
 		logged[identity.Revision] = true
 	}
-	p, part, created, err := c.RecordCommit(ctx, who, top, e, now)
+	// A fixup!, amend! or squash! completes no step of its own, and an
+	// amend! carries the trailers of the commit it is folded into.
+	fold := plans.RewritesCommit(r.subject)
+	var steps, invalid []string
+	if !fold {
+		steps, invalid = trailerSteps(ctx, top, e.Revision)
+	}
+	recorded, err := c.RecordCommit(ctx, who, top, e, steps, now)
 	if err != nil {
 		// The hook never blocks the call, so the agent, which can fix the
 		// cause or log the commit itself, hears of it here.
 		return []string{fmt.Sprintf("The commit %q was not logged in any plan: %v", r.subject, err)}
 	}
+	p, part, created := recorded.Plan, recorded.Part, recorded.Created
 	c.LinkEvidence(ctx, p.File(), now)
 	if created {
 		context = append(context, fmt.Sprintf("No plan named this session or worktree, so %s was made for this commit. "+
 			"Write its goal and steps with `agent-plan section` and `agent-plan step` as the plan-work skill says, or, if the work belongs to another plan, say so in your report.", p.File()))
 	}
-	association := "--commit " + shellQuote(r.subject)
-	if e.Revision != "" {
-		association = "--revision " + e.Revision
+	context = append(context, fmt.Sprintf("The commit %q is logged in %s.", r.subject, p.File()))
+	for _, s := range recorded.Steps {
+		if line := stepLine(p.File(), part, s); line != "" {
+			context = append(context, line)
+		}
 	}
-	context = append(context, fmt.Sprintf("The commit %q is logged in %s. If it completes a step, which step? "+
-		"Log `done` for it with `%s` in its worktree; if none, carry on.", r.subject, p.File(), association))
+	for _, value := range invalid {
+		context = append(context, fmt.Sprintf("The commit's `%s` trailer value %q is not a list of step IDs such as `S2` or `P1.S2`, "+
+			"separated by spaces or commas: nothing is logged for it.", plans.StepTrailer, value))
+	}
 	events, err := p.Events()
 	if err != nil {
 		return context
@@ -329,22 +343,63 @@ func recordCommitFact(ctx context.Context, c plans.Config, session, dir string, 
 	if who != "" && commits(events, who) == 1 {
 		context = append(context, commitRules)
 	}
-	if ids := plans.Unstarted(events, part); len(ids) > 0 {
-		context = append(context, unstartedSteps(p.File(), ids))
+	if len(steps) > 0 || len(invalid) > 0 || fold {
+		return context
+	}
+	if ids := plans.Unsettled(events, part); len(ids) > 0 {
+		context = append(context, fmt.Sprintf("The hook found no `%[1]s` trailer closing the commit's message. Unsettled in %[2]s: %[3]s. "+
+			"If the commit completes one of them, amend it to close with a `%[1]s: ID` trailer naming the step, which logs its `done`; "+
+			"a step no commit completes takes one `agent-plan log --kind done` call.", plans.StepTrailer, p.File(), strings.Join(ids, ", ")))
 	}
 	return context
 }
 
-// unstartedSteps asks for the progress of the steps ids of the plan in
-// file, those plans.Unstarted names: still TODO by the plan's log, a step
-// blocked before it started included, as the plan-work skill's The log says.
-func unstartedSteps(file string, ids []string) string {
-	steps := "step " + ids[0]
-	if len(ids) > 1 {
-		steps = "steps " + strings.Join(ids, ", ")
+// trailerSteps is the step IDs the plans.StepTrailer trailers closing the
+// message of the commit revision in top name, and the trailers' values
+// that are no list of step IDs. A commit git cannot read, one with no
+// revision included, names none.
+func trailerSteps(ctx context.Context, top, revision string) (steps, invalid []string) {
+	out, ok := (gitState{dir: top}).run(ctx, "show", "-s", "--format=%(trailers:key="+plans.StepTrailer+",valueonly,unfold)", revision)
+	if !ok {
+		return nil, nil
 	}
-	return fmt.Sprintf("No `started` event is logged for %s of %s. Log each one's progress now, as it stands: "+
-		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason.", steps, file)
+	for value := range strings.SplitSeq(out, "\n") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		ids, ok := plans.TrailerSteps(value)
+		if !ok {
+			invalid = append(invalid, value)
+			continue
+		}
+		steps = append(steps, ids...)
+	}
+	return steps, invalid
+}
+
+// stepLine tells the agent what the hook did for the step s that a
+// commit's trailer names, in the plan in file or its part: "" for a done
+// event the log already held.
+func stepLine(file, part string, s plans.StepOutcome) string {
+	switch s.Result {
+	case plans.StepDone:
+		return fmt.Sprintf("Logged `done` for step %s of %s, %q, from the commit's `%s` trailer.", s.ID, file, s.Title, plans.StepTrailer)
+	case plans.StepVerified, plans.StepAbandoned, plans.StepCarried:
+		return fmt.Sprintf("The commit's `%s` trailer names step %s of %s, %q, which is %s: nothing is logged for it.",
+			plans.StepTrailer, s.ID, file, s.Title, s.Result)
+	case plans.StepOfPart:
+		return fmt.Sprintf("The commit's `%s` trailer names %s in the worktree of part %s of %s: nothing is logged for it. "+
+			"Amend the trailer to name %s.%s if the commit completes that step.", plans.StepTrailer, s.ID, part, file, part, s.ID)
+	case plans.StepUnknown:
+		of := file
+		if part != "" {
+			of = "part " + part + " of " + file
+		}
+		return fmt.Sprintf("The commit's `%s` trailer names %s, which is no step of %s: nothing is logged for it. "+
+			"Amend the trailer to name the step the commit completes.", plans.StepTrailer, s.ID, of)
+	}
+	return ""
 }
 
 func recordBranchFact(ctx context.Context, c plans.Config, session string, g gitCall, now time.Time) {

@@ -1032,8 +1032,8 @@ func testStatusItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(s.Unsettled, " ") != "S3 S6" || strings.Join(s.DoneNotVerified, " ") != "S2 P1.S1" ||
-		strings.Join(s.Carried, " ") != "S5" || s.Implemented != "1/5" || s.Verified != 1 || s.Total != 5 ||
+	if strings.Join(s.Unsettled, " ") != "S3 S6" ||
+		strings.Join(s.Carried, " ") != "S5" || s.Implemented != "3/5" || s.Verified != 1 || s.Total != 5 ||
 		s.State != "planning" || s.Title != "Add the loop" || s.Plan != plan {
 		t.Errorf("status %+v", s)
 	}
@@ -1049,11 +1049,13 @@ func testStatusItems(t *testing.T) {
 	}
 	org := s.Org()
 	for _, line := range []string{"| S1 | Step S1 | yes | yes | Add the run loop |", "| P1.S1 | Step P1.S1 | yes | no | Add the part |",
-		"| S3 | Step S3 | no | no | |", "- Implemented: 1/5 verified", "- Unsettled: S3, S6", "- Done, not verified: S2, P1.S1",
-		"- Carried: S5"} {
+		"| S3 | Step S3 | no | no | |", "- Implemented: 3/5\n", "- Unsettled: S3, S6", "- Carried: S5"} {
 		if !strings.Contains(org, line) {
 			t.Errorf("org status lacks %q:\n%s", line, org)
 		}
+	}
+	if strings.Contains(org, "not verified") {
+		t.Errorf("org status lists steps done and not verified:\n%s", org)
 	}
 }
 

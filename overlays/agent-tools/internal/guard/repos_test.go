@@ -45,6 +45,9 @@ type repo struct {
 	remotes map[string]string
 	// subjects are the subject of each commit, by its object ID.
 	subjects map[string]string
+	// stepTrailers are the values of the Plan-Step trailers closing each
+	// commit's message, one a line, by the commit's object ID.
+	stepTrailers map[string]string
 }
 
 // worktree is a checkout of a repo, as git reports it.
@@ -162,6 +165,18 @@ func (w *worktree) commit(subject string) string {
 	w.logHead("commit: " + subject)
 	write(r.t, filepath.Join(r.common, "refs/heads", w.branch), id+"\n")
 	return fmt.Sprintf("[%s %s] %s\n", w.branch, id[:7], subject)
+}
+
+// commitNaming is commit for a message that closes with a Plan-Step
+// trailer for each of values.
+func (w *worktree) commitNaming(subject string, values ...string) string {
+	w.repo.t.Helper()
+	summary := w.commit(subject)
+	if w.repo.stepTrailers == nil {
+		w.repo.stepTrailers = map[string]string{}
+	}
+	w.repo.stepTrailers[w.head] = lines(values...)
+	return summary
 }
 
 // switchTo checks out branch in w, as `git switch BRANCH` does, or `git
@@ -365,6 +380,10 @@ func (w *worktree) historyReplies(args []string) []gittest.Reply {
 		return answer("", "fatal: Needed a single revision\n", 128)
 	case len(args) == 4 && slices.Equal(args[:3], []string{"show", "-s", "--format=%s"}):
 		return answer(r.subjects[commit(args[3])]+"\n", "", 0)
+	// As git 2.56 prints them: each trailer's value on a line, then the
+	// line that ends the format, alone for a commit with no such trailer.
+	case len(args) == 4 && slices.Equal(args[:3], []string{"show", "-s", "--format=%(trailers:key=Plan-Step,valueonly,unfold)"}):
+		return answer(r.stepTrailers[commit(args[3])]+"\n", "", 0)
 	case len(args) == 4 && slices.Equal(args[:3], []string{"rev-parse", "--verify", "-q"}):
 		if data, err := os.ReadFile(filepath.Join(r.common, args[3])); err == nil {
 			return answer(string(data), "", 0)

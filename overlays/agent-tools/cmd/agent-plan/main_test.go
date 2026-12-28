@@ -470,7 +470,7 @@ func TestCommands(t *testing.T) {
 		}
 		code, out, _ = agentPlan(ctx, t, "", "status", plan, "--format", "json")
 		var s plans.Status
-		if code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.Implemented != "0/2" {
+		if code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.Implemented != "1/2" {
 			t.Errorf("status as JSON: %d\n%s", code, out)
 		}
 		code, out, _ = agentPlan(ctx, t, "", "find", "--session", "s-1")

@@ -88,7 +88,8 @@ var (
 			"acknowledged":     "agent-plan acknowledge records evidence against a pending command. Use `agent-plan acknowledge PLAN EVENT --evidence TEXT`",
 			"commit-rewritten": "git sign-pass records exact rewrite aliases; log an association with --revision REF",
 			"committed": "a hook after each shell call logs `committed` for every commit, from what git printed. " +
-				"Log `done` with `--revision REF` in its worktree for the step a commit completes, " +
+				"Name the step a commit completes in a closing `" + StepTrailer + ": ID` trailer of its message, which the hook logs as the step's `done`; " +
+				"for a commit already made, log `done` with `--revision REF` in its worktree, " +
 				"or `verified` with it where the step is already VERIFIED",
 			propertyKind: "agent-plan logs each change of a plan's WORKTREES, BRANCHES, PULL_REQUESTS, WORKSTREAM and OWNERS that it makes. " +
 				"Change one with `agent-plan set PLAN NAME VALUE...`, or OWNERS with `agent-plan own`",
@@ -391,7 +392,7 @@ func (p Plan) LogBatch(events []Event, now time.Time) ([]Event, error) {
 	if err := p.checkOwn(); err != nil {
 		return nil, err
 	}
-	out := make([]Event, len(events))
+	var out []Event
 	err := p.withLock(func(l *lockedPlan) error {
 		// history is the log before the batch, read only when an event
 		// needs it.
@@ -402,23 +403,33 @@ func (p Plan) LogBatch(events []Event, now time.Time) ([]Event, error) {
 				return err
 			}
 		}
-		var text strings.Builder
-		for i, e := range events {
-			if err := l.p.checkBatched(history, out[:i], e); err != nil {
-				return &BatchError{Index: i, Err: err}
-			}
-			out[i] = stamp(e, now)
-			text.WriteString(eventText(out[i]))
-		}
-		if err := l.append(text.String()); err != nil {
-			return err
-		}
-		l.projectBatch(out, now)
-		return nil
+		var err error
+		out, err = l.logAll(events, func(earlier []Event, e Event) error {
+			return l.p.checkBatched(history, earlier, e)
+		}, now)
+		return err
 	})
-	if err != nil {
+	return out, err
+}
+
+// logAll logs events in order under the lock, in one append, and writes
+// their items' keywords as projectBatch does. check judges each event
+// after earlier, the batch's events before it; one refused logs none, and
+// its BatchError names it.
+func (l *lockedPlan) logAll(events []Event, check func(earlier []Event, e Event) error, now time.Time) ([]Event, error) {
+	out := make([]Event, len(events))
+	var text strings.Builder
+	for i, e := range events {
+		if err := check(out[:i], e); err != nil {
+			return nil, &BatchError{Index: i, Err: err}
+		}
+		out[i] = stamp(e, now)
+		text.WriteString(eventText(out[i]))
+	}
+	if err := l.append(text.String()); err != nil {
 		return nil, err
 	}
+	l.projectBatch(out, now)
 	return out, nil
 }
 

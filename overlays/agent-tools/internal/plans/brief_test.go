@@ -43,7 +43,6 @@ func TestBrief(t *testing.T) {
 			"Steps ready: S2\n" +
 			"Parts ready to start: none\n" +
 			"Questions for the operator: Q2\n" +
-			"Done, not verified: S1\n" +
 			"Follow-ups open: 1\n"
 		if got != want {
 			t.Errorf("brief:\n%s\nwant:\n%s", got, want)

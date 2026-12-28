@@ -207,7 +207,6 @@ func resumeProgress(head *strings.Builder, s Status, events []Event, props map[s
 	}
 	for _, line := range []string{
 		"In progress: " + list(inProgress),
-		"Done, not verified: " + list(s.DoneNotVerified),
 		"Steps ready: " + list(ready),
 		"Parts ready to start: " + list(s.Ready),
 		"Waiting: " + strings.Join(orNoneList(waiting), "; "),

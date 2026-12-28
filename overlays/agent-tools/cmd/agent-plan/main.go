@@ -175,8 +175,8 @@ have (see status) is refused and writes nothing.
   goal PLAN [--part P1]
                      the goal statement, the text under "** Goal"
   status PLAN [--format org|json]
-                     steps without done, done without verified, parts ready
-                     to start, steps ready now (no open AFTER item, earlier
+                     steps neither done nor abandoned, parts ready to
+                     start, steps ready now (no open AFTER item, earlier
                      ORDERED siblings settled, not scheduled for later),
                      what still waits, keyword drift, property drift (a
                      WORKTREES, BRANCHES, PULL_REQUESTS or OWNERS value, or a
@@ -248,8 +248,8 @@ have (see status) is refused and writes nothing.
                      titles it cannot read, after printing the items
   brief PLAN        what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
-                     the operator can answer now, the steps done but not
-                     verified, the open follow-ups, and any structure drift;
+                     the operator can answer now, the open follow-ups, and
+                     any structure drift;
                      Codex's hook adds it after one
   brief PLAN --resume
                      what a session needs to go on after /clear or a

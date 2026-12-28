@@ -29,9 +29,10 @@ const usage = `agent-ops: harness infrastructure.
                               records the shell call's commits, pushes (but agent-pr
                               open's and push's, which they log), new worktrees and
                               branches in the plan of its session or worktree,
-                              each commit with the session, asking which step it
-                              completes (a commit no plan takes makes a plan
-                              naming both); after a push to GitHub, names the
+                              each commit with the session and a done event for
+                              each step its closing Plan-Step trailers name (a
+                              commit no plan takes makes a plan naming
+                              both); after a push to GitHub, names the
                               agent-pr wait ci to start. After a Claude Code call
                               that runs git and prints the sandbox's refusal of a
                               write under .git/worktrees/NAME, names the

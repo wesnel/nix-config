@@ -49,7 +49,7 @@ func TestTemplate(t *testing.T) {
 	})
 
 	// The template's steps are logged planned, so the commit hook's
-	// reminder (Unstarted) names them until their work starts: S3 too,
+	// reminder (Unsettled) names them until each is settled: S3 too,
 	// whose drawer follows separate SCHEDULED and DEADLINE lines, as
 	// parseOrg reads it.
 	t.Run("its steps planned", func(t *testing.T) {
@@ -62,8 +62,8 @@ func TestTemplate(t *testing.T) {
 		}
 		p, _ := c.Open(made.Plan)
 		events, err := p.Events()
-		if got := strings.Join(Unstarted(events, ""), " "); err != nil || got != "S1 S2 S3" {
-			t.Errorf("unstarted %q, %v; want %q", got, err, "S1 S2 S3")
+		if got := strings.Join(Unsettled(events, ""), " "); err != nil || got != "S1 S2 S3" {
+			t.Errorf("unsettled %q, %v; want %q", got, err, "S1 S2 S3")
 		}
 	})
 

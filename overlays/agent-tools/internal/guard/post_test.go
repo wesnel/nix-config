@@ -88,7 +88,7 @@ func TestPost(t *testing.T) {
 	t.Run("records quiet commits in another worktree", testPostRecordsQuietCommits)
 	t.Run("reports a commit it could not log", testPostReportsUnloggedCommit)
 	t.Run("links plans on the facts it records", testPostLinksPlans)
-	t.Run("names steps with no started event", testPostNamesUnstartedSteps)
+	t.Run("logs done for the steps a commit's trailers name", testPostLogsTrailerSteps)
 	t.Run("skips worktrees and branches of scratch repositories", testPostSkipsScratchRepos)
 	t.Run("files a worktree at a scratch path", testPostFilesWorktreeInScratch)
 	t.Run("files a new worktree in its plan", testPostFilesNewWorktreeInItsPlan)
@@ -280,8 +280,8 @@ func testPostWorktreeRefusalBesideCommit(t *testing.T) {
 	out := postHook(t, ctx, claudeEvent("s1", main.top,
 		"git commit --allow-empty -m 'Add the loop'; git -C "+linked.top+" add file 2>&1 | tail -5",
 		main.commit("Add the loop")+"fatal: Unable to create '"+linked.gitDir+"/index.lock': Read-only file system\n"))
-	if !strings.Contains(out, "EnterWorktree with path "+linked.top) || !strings.Contains(out, "which step") {
-		t.Errorf("printed %s, want the worktree hint and the commit's question", out)
+	if !strings.Contains(out, "EnterWorktree with path "+linked.top) || !strings.Contains(out, `The commit \"Add the loop\" is logged in `) {
+		t.Errorf("printed %s, want the worktree hint and where the commit is logged", out)
 	}
 	events, err := p.Events()
 	if err != nil {

@@ -103,19 +103,23 @@ func testPostLinksPlans(t *testing.T) {
 	}
 }
 
-// A logged commit names, in one line, every step of its plan's part with
-// no progress logged, and asks for their progress, so the agent logs them
-// as it works rather than in a batch afterwards; a step started or
-// settled is not named, nor one of the plan's own, and once every step
-// has progress there is no line. A hook call with no session ID names
-// them too, the commit's plan found by its worktree.
-func testPostNamesUnstartedSteps(t *testing.T) {
+// A logged commit whose message closes with Plan-Step trailers logs done,
+// with the commit's revision, for each step they name, and the context
+// names each by plan, step ID and title. A step abandoned, an ID the part
+// lacks, a bare step ID in a part's worktree and a value that lists no
+// step IDs log nothing and are named. A kept commit with no trailer gets
+// one line naming the trailer and its part's unsettled steps, a started
+// one included and none of the plan's own; a fixup gets none, nor does a
+// commit once no step is unsettled. A hook call with no session ID logs
+// done too, the commit's plan found by its worktree, but none for a
+// verified step, which it names.
+func testPostLogsTrailerSteps(t *testing.T) {
 	t.Parallel()
 	ctx, _, linked, p := planned(t)
 	now := time.Now()
 	for _, s := range []struct{ part, title string }{
 		{"P1", "Add the flag"}, {"P1", "Test the flag"}, {"P1", "Drop the old flag"}, {"", "Review the plan"},
-		{"P1", "Document the flag"},
+		{"P1", "Document the flag"}, {"P1", "Ship the flag"},
 	} {
 		if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Part: s.part, Title: s.title}, now); err != nil {
 			t.Fatal(err)
@@ -129,37 +133,110 @@ func testPostNamesUnstartedSteps(t *testing.T) {
 	}
 	logStep("P1.S1", "started")
 	logStep("P1.S3", "abandoned")
-	commit := func(session, subject string) string {
+	// commit is the context's lines for a commit in the part's worktree
+	// whose message closes with a Plan-Step trailer for each of values.
+	commit := func(session, subject string, values ...string) []string {
 		t.Helper()
-		out := postHook(t, ctx, claudeEvent(session, linked.top, "git commit --allow-empty -m '"+subject+"'", linked.commit(subject)))
+		out := postHook(t, ctx, claudeEvent(session, linked.top, "git commit --allow-empty -m '"+subject+"'",
+			linked.commitNaming(subject, values...)))
 		var asked struct {
 			Specific struct {
 				Context string `json:"additionalContext"`
 			} `json:"hookSpecificOutput"`
 		}
 		json.Unmarshal([]byte(out), &asked)
-		if !strings.Contains(asked.Specific.Context, "which step") {
-			t.Errorf("the commit %q was not logged: %s", subject, out)
+		got := strings.Split(asked.Specific.Context, "\n")
+		if want := `The commit "` + subject + `" is logged in ` + p.File() + "."; !slices.Contains(got, want) {
+			t.Errorf("the context lacks the line %q: %s", want, out)
 		}
-		return asked.Specific.Context
+		return got
 	}
-	want := "No `started` event is logged for steps P1.S2, P1.S4 of " + p.File() + ". Log each one's progress now, as it stands: " +
-		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason."
-	if got := commit("s1", "Add the flag"); !slices.Contains(strings.Split(got, "\n"), want) {
-		t.Errorf("with P1.S2 and P1.S4 not started, the context lacks the line %q:\n%s", want, got)
+	// revisions are the revisions of the done events logged for item.
+	revisions := func(item string) string {
+		t.Helper()
+		events, err := p.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range events {
+			if e.Kind == "done" && e.Item == item {
+				out = append(out, e.Revision)
+			}
+		}
+		return strings.Join(out, " ")
 	}
-	logStep("P1.S2", "started")
-	logStep("P1.S4", "started")
-	if got := commit("s1", "Test the flag"); strings.Contains(got, "`started` event") {
-		t.Errorf("with every step started or settled, the context names steps:\n%s", got)
+	holds := func(got []string, want ...string) {
+		t.Helper()
+		for _, line := range want {
+			if !slices.Contains(got, line) {
+				t.Errorf("the context lacks the line %q:\n%s", line, strings.Join(got, "\n"))
+			}
+		}
 	}
-	if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Part: "P1", Title: "Ship the flag"}, now); err != nil {
-		t.Fatal(err)
+	const noTrailer = "The hook found no `Plan-Step` trailer closing the commit's message."
+	asksForTrailer := func(got []string) bool {
+		return slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, noTrailer) })
 	}
-	want = "No `started` event is logged for step P1.S5 of " + p.File() + ". Log each one's progress now, as it stands: " +
-		"`started` before its work, `done` with its evidence once it is done, or `abandoned` with the reason."
-	if got := commit("", "Ship the flag"); !slices.Contains(strings.Split(got, "\n"), want) {
-		t.Errorf("with no session ID and P1.S5 not started, the context lacks the line %q:\n%s", want, got)
+	done := func(id, title string) string {
+		return "Logged `done` for step " + id + " of " + p.File() + `, "` + title + "\", from the commit's `Plan-Step` trailer."
+	}
+	settled := func(id, title, state string) string {
+		return "The commit's `Plan-Step` trailer names step " + id + " of " + p.File() + `, "` + title + `", which is ` + state +
+			": nothing is logged for it."
+	}
+
+	holds(commit("s1", "Add the flag"), noTrailer+" Unsettled in "+p.File()+": P1.S1, P1.S2, P1.S4, P1.S5. "+
+		"If the commit completes one of them, amend it to close with a `Plan-Step: ID` trailer naming the step, which logs its `done`; "+
+		"a step no commit completes takes one `agent-plan log --kind done` call.")
+	if got := revisions("P1.S1"); got != "" {
+		t.Errorf("a commit with no trailer logged done for P1.S1 at %q", got)
+	}
+
+	got := commit("s1", "Test the flag", "P1.S1, P1.S2", "P1.S3 S4 P1.S9 P1.S1")
+	tested := linked.head
+	holds(got, done("P1.S1", "Add the flag"), done("P1.S2", "Test the flag"), settled("P1.S3", "Drop the old flag", "abandoned"),
+		"The commit's `Plan-Step` trailer names S4 in the worktree of part P1 of "+p.File()+": nothing is logged for it. "+
+			"Amend the trailer to name P1.S4 if the commit completes that step.",
+		"The commit's `Plan-Step` trailer names P1.S9, which is no step of part P1 of "+p.File()+": nothing is logged for it. "+
+			"Amend the trailer to name the step the commit completes.")
+	if asksForTrailer(got) {
+		t.Errorf("a commit with trailers is asked for one:\n%s", strings.Join(got, "\n"))
+	}
+	for item, want := range map[string]string{"P1.S1": tested, "P1.S2": tested, "P1.S3": "", "P1.S4": "", "S1": ""} {
+		if got := revisions(item); got != want {
+			t.Errorf("done events for %s name revisions %q, want %q", item, got, want)
+		}
+	}
+
+	if got := commit("s1", "fixup! Test the flag"); asksForTrailer(got) {
+		t.Errorf("a fixup is asked for a trailer:\n%s", strings.Join(got, "\n"))
+	}
+	// An amend! carries its target's message, trailers included.
+	got = commit("s1", "amend! Test the flag", "P1.S4")
+	if got := revisions("P1.S4"); got != "" {
+		t.Errorf("a commit folded into another logs done for P1.S4 at %q, want none", got)
+	}
+	if slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "`Plan-Step` trailer") }) {
+		t.Errorf("a commit folded into another is told of its trailer:\n%s", strings.Join(got, "\n"))
+	}
+
+	got = commit("s1", "Document the flag", "the docs")
+	holds(got, "The commit's `Plan-Step` trailer value \"the docs\" is not a list of step IDs such as `S2` or `P1.S2`, "+
+		"separated by spaces or commas: nothing is logged for it.")
+	if asksForTrailer(got) {
+		t.Errorf("a commit with a trailer naming no step is told it has none:\n%s", strings.Join(got, "\n"))
+	}
+
+	logStep("P1.S2", "verified")
+	holds(commit("", "Ship the flag", "P1.S2 P1.S5"), settled("P1.S2", "Test the flag", "verified"), done("P1.S5", "Ship the flag"))
+	if got, want := revisions("P1.S2")+", "+revisions("P1.S5"), tested+", "+linked.head; got != want {
+		t.Errorf("with no session ID, done events for P1.S2 and P1.S5 name revisions %q, want %q", got, want)
+	}
+
+	holds(commit("s1", "Document the flag again", "P1.S4"), done("P1.S4", "Document the flag"))
+	if got := commit("s1", "Tidy the flag"); asksForTrailer(got) {
+		t.Errorf("with no step unsettled, a commit is asked for a trailer:\n%s", strings.Join(got, "\n"))
 	}
 }
 
@@ -288,7 +365,7 @@ func testPostRecordsFacts(t *testing.T) {
 	}
 	json.Unmarshal([]byte(out), &asked)
 	if c := asked.Specific.Context; asked.Specific.Event != "PostToolUse" || !strings.Contains(c, p.File()) ||
-		!strings.Contains(c, "which step") || !strings.Contains(c, "--revision ") {
+		!strings.Contains(c, `The commit "Add the loop" is logged in `) || strings.Contains(c, "which step") {
 		t.Errorf("after a commit: %s", out)
 	}
 	// A session's first commit also hands over the commit rules.
@@ -310,7 +387,7 @@ func testPostRecordsFacts(t *testing.T) {
 	// In the part's worktree, reached by cd, a commit is the part's.
 	out = postHook(t, ctx, claudeEvent("s1", main, "cd ../linked && git commit --allow-empty -m 'Add the flag'",
 		linked.commit("Add the flag")))
-	if !strings.Contains(out, "which step") || strings.Contains(out, "signing-pass") {
+	if !strings.Contains(out, `The commit \"Add the flag\" is logged in `) || strings.Contains(out, "signing-pass") {
 		t.Errorf("the session's second commit: %s", out)
 	}
 
