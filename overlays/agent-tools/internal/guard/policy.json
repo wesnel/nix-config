@@ -334,9 +334,9 @@
     "allow": ["agent-plan status /p/2026-10-14-x.box.org", "agent-plan goal 2026-10-14-x.box --part P1", "grep -nE 'agent-plan\\s+log' SKILL.md"]
   },
   {
-    "why": "The watcher syncs plans, and resealing a log is the operator's call.",
+    "why": "The watcher syncs plans.",
     "scope": "baseline",
-    "deny": ["agent-plan sync", "agent-plan sync --pull", "agent-plan reseal /p/2026-10-14-x.box.org"],
+    "deny": ["agent-plan sync", "agent-plan sync --pull"],
     "allow": ["agent-plan status /p/2026-10-14-x.box.org", "grep -nE 'agent-plan\\s+sync' SKILL.md"]
   },
   {

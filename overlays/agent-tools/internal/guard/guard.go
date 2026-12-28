@@ -699,8 +699,6 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 		return nestedReview
 	case name == "agent-plan" && len(words) > 1 && words[1] == "sync":
 		return planSync
-	case name == "agent-plan" && len(words) > 1 && words[1] == "reseal":
-		return planReseal
 	case name == "agent-plan" && who == reviewer && (len(words) < 2 || !planReads[words[1]]):
 		return reviewerReport
 	case name == "git-sign-pass" && who == reviewer:
@@ -1239,10 +1237,6 @@ var reviewerReads = map[string]bool{"list": true, "publication-status": true, "m
 // planSync is why no agent syncs plans: the sync pushes with a deploy key,
 // which is the watcher's, outside every session.
 const planSync = "Plans are synced by a watcher outside every session, which alone pushes them. Leave it to the watcher; if another host's plans look stale, say so in your report for the operator."
-
-// planReseal is why no agent reseals a log: it accepts the edits made to
-// the log outside agent-plan.
-const planReseal = "Resealing a plan's log accepts edits made to it outside agent-plan, which is the operator's call. Hand the operator the command, `agent-plan reseal PLAN`, in your report."
 
 // planReads are the agent-plan commands a reviewer may run.
 var planReads = set("status", "goal", "find", "questions", "open", "-h", "--help", "help")

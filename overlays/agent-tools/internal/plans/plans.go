@@ -310,9 +310,6 @@ func (c Config) newPart(ctx context.Context, o NewOptions, now time.Time) (Creat
 	file := p.file(o.Part)
 	kept := false
 	err = p.withLock(func(l *lockedPlan) error {
-		if err := l.checkSeal(); err != nil {
-			return err
-		}
 		if err := l.create(file, text); errors.Is(err, fs.ErrExist) {
 			return refusal.New("%s already has its plan file, %s. Change it with `agent-plan section`, `step` or `edit` and `--part %s`; `agent-plan goal %s --part %s` prints its goal", o.Part, file, o.Part, p.file(""), o.Part)
 		} else if err != nil {

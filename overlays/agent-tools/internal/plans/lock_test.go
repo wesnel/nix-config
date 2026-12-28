@@ -145,6 +145,26 @@ func TestLock(t *testing.T) {
 		}
 	})
 
+	// An agent-plan that seals its logs keeps each log's size and digest in
+	// the lock file, and reads an empty lock file as a log with no seal.
+	t.Run("a lock file holding a seal", func(t *testing.T) {
+		p := newPlan(t, testConfig(t), "x")
+		addItems(t, p.file(""), "** Steps", "S1")
+		lock := p.log() + ".lock"
+		if err := os.WriteFile(lock, []byte("3 2cf24dba5fb0a30e\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Log(Event{Kind: "started", Item: "S1"}, day); err != nil {
+			t.Fatalf("appending beside a seal: %v", err)
+		}
+		if !strings.Contains(fileText(t, p.log()), "\n* started S1\n") {
+			t.Errorf("the event is not in the log:\n%s", fileText(t, p.log()))
+		}
+		if left := fileText(t, lock); left != "" {
+			t.Errorf("the lock file holds %q", left)
+		}
+	})
+
 	t.Run("an edit that changes nothing", func(t *testing.T) {
 		p := newPlan(t, testConfig(t), "x")
 		file := p.file("")

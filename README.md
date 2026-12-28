@@ -297,7 +297,7 @@ refusal names what it found:
 
 None runs a program its arguments name, and the guard refuses a file
 argument that names a credential. Every other command runs in the sandbox,
-`agent-plan sync`, `init` and `reseal` among them.
+`agent-plan sync` and `init` among them.
 
 In Codex a shell command that writes what its sandbox denies asks first:
 task-worktree creation, `codex queue` and `agent-plan`'s writes, `own`
@@ -666,8 +666,7 @@ It holds the index's lock meanwhile, and changes nothing if the branch
 moved. Otherwise bringing the branch level with the remote is the
 operator's. Sync's log is `/tmp/agent-plan-sync.log` on macOS and
 `journalctl --user -u agent-plan-sync` on Linux. Agents never sync: the
-guard denies `agent-plan sync`, and `agent-plan reseal PLAN`, which accepts
-a log edited by hand.
+guard denies `agent-plan sync`.
 
 git reaches the repository as `git@github-notes:wesnel/notes.git` through
 its own ssh config, `~/.config/agent-tools/notes-ssh-config`, whose only key

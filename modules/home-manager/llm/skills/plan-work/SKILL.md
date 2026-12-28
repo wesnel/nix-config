@@ -235,9 +235,7 @@ The log is append-only, and only agent-tools' commands and hooks write
 it, each its own events: `agent-plan log` those you log, `step` and
 `new --template` a step's `planned`, the hooks `committed` and `pushed`,
 and `agent-pr push` and `open` their own `pushed`. The guard denies any
-other write. Once agent-plan has appended to a log, a log changed
-another way refuses every further append, though it is still read,
-until the operator reseals it (`agent-plan reseal`).
+other write.
 
 ```sh
 agent-plan log PLAN --item S1 --kind started
@@ -528,8 +526,7 @@ Plans reach every host through the notes repository around the plans
 directory: a watcher outside the session commits and pushes this host's
 files a few seconds after one changes, and `find`, `status` and `new` pull
 first. Never commit, push or pull there yourself; `agent-plan sync` is the
-watcher's and `agent-plan reseal` is the operator's, and the guard denies
-both. A log refused as changed stays as it is: name it in your report.
+watcher's, and the guard denies it.
 
 ## Spikes
 

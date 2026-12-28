@@ -2,7 +2,6 @@ package plans
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -583,26 +582,6 @@ func stamp(e Event, now time.Time) Event {
 	return e
 }
 
-// Reseal accepts a log changed other than through Log: it appends a
-// resealed event recording the digest the log had and the one it has, and
-// records the log as it then is. It is the operator's to run.
-func (p Plan) Reseal(now time.Time) (Event, error) {
-	if err := p.checkOwn(); err != nil {
-		return Event{}, err
-	}
-	e := Event{ID: uuid.New(), Time: now.Format("[2006-01-02 Mon 15:04]"), Kind: "resealed", Item: p.Name,
-		Summary: "log edited outside agent-plan"}
-	return e, p.withLock(func(l *lockedPlan) error {
-		return l.appendWith(func(current []byte, recorded string) (string, error) {
-			if recorded == "" || recorded == digest(current) {
-				return "", refusal.New("%s is as agent-plan last left it, so there is nothing to reseal. Check it with `agent-plan status %s`", l.p.log(), l.p.file(""))
-			}
-			e.Evidence = "recorded " + recorded + "; found " + digest(current)
-			return eventText(e), nil
-		})
-	})
-}
-
 // eventText is e as the log holds it.
 func eventText(e Event) string {
 	var b strings.Builder
@@ -701,64 +680,17 @@ func (l *lockedPlan) create(file, text string) error {
 	return nil
 }
 
-// append adds text to the log in one write and syncs it. The lock file
-// records the log's size and digest after each append; a log that no
-// longer matches them was changed some other way, and is refused.
+// append adds text to the log in one write and syncs it. It leaves the
+// lock file empty: an agent-plan that seals its logs keeps a log's size and
+// digest there, refuses a log that no longer matches them, and reads an
+// empty lock file as a log with no seal.
 func (l *lockedPlan) append(text string) error {
-	return l.appendWith(func(current []byte, recorded string) (string, error) {
-		if recorded != "" && recorded != digest(current) {
-			return "", l.sealBroken()
-		}
-		return text, nil
-	})
-}
-
-// sealBroken is append's refusal of a log changed some other way.
-func (l *lockedPlan) sealBroken() error {
-	return refusal.New("%s has changed since agent-plan last appended to it, and the log is append-only. Leave it as it is, and tell the operator which plan's log changed; `agent-plan reseal` is theirs to run", l.p.log())
-}
-
-// checkSeal refuses, as append would, while the log does not match the
-// digest the lock file recorded, so a command whose event append would
-// refuse writes no plan file first.
-func (l *lockedPlan) checkSeal() error {
-	recorded := make([]byte, 256)
-	n, err := l.lock.ReadAt(recorded, 0)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
-	seal := strings.TrimSpace(string(recorded[:n]))
-	if seal == "" {
-		return nil
-	}
-	current, err := os.ReadFile(l.p.log())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if seal != digest(current) {
-		return l.sealBroken()
-	}
-	return nil
-}
-
-// appendWith appends what build returns, given the log and the digest
-// recorded for it, as append does, and records the log's new digest.
-func (l *lockedPlan) appendWith(build func(current []byte, recorded string) (string, error)) error {
-	recorded := make([]byte, 256)
-	n, err := l.lock.ReadAt(recorded, 0)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return err
-	}
-	log, err := os.OpenFile(l.p.log(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a plan: notes on the work, synced through git
+	log, err := os.OpenFile(l.p.log(), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o644) //nolint:gosec // a plan: notes on the work
 	if err != nil {
 		return err
 	}
 	defer log.Close()
 	current, err := io.ReadAll(log)
-	if err != nil {
-		return err
-	}
-	text, err := build(current, strings.TrimSpace(string(recorded[:n])))
 	if err != nil {
 		return err
 	}
@@ -784,12 +716,6 @@ func (l *lockedPlan) appendWith(build func(current []byte, recorded string) (str
 	if err := l.lock.Truncate(0); err != nil {
 		return err
 	}
-	if _, err := l.lock.WriteAt([]byte(digest(append(current, text...))+"\n"), 0); err != nil {
-		return err
-	}
-	if err := l.lock.Sync(); err != nil {
-		return err
-	}
 	touch(l.p.Dir)
 	return nil
 }
@@ -810,9 +736,6 @@ func (l *lockedPlan) edit(file string, fn func(lines []string) ([]string, error)
 	emacsLock := filepath.Join(filepath.Dir(file), ".#"+filepath.Base(file))
 	if info, err := os.Lstat(emacsLock); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return refusal.New("%s has unsaved changes in an Emacs buffer (%s exists), which would overwrite this change when saved. Ask the operator to save or revert that buffer, then run the command again", file, emacsLock)
-	}
-	if err := l.checkSeal(); err != nil {
-		return err
 	}
 	for range editTries {
 		before, err := os.ReadFile(file)
@@ -903,10 +826,6 @@ func touch(dir string) {
 		f.Close()
 		os.Remove(f.Name())
 	}
-}
-
-func digest(data []byte) string {
-	return fmt.Sprintf("%d %x", len(data), sha256.Sum256(data))
 }
 
 // Events reads the plan's log, oldest first.

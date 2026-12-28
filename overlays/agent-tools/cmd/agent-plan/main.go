@@ -508,8 +508,6 @@ have (see status) is refused and writes nothing.
                      nothing staged: then it moves the branch and the index
                      to the remote's and keeps the working tree. The watcher
                      runs it, never an agent
-  reseal PLAN        accept a log edited outside agent-plan, recording that in
-                     it; the operator's to run
 
 find, status, new and workstream first take the other hosts' plans, quietly,
 if they can.
@@ -956,8 +954,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runRelated(ctx, *asJSON, c, stdout, stderr, report, wantPlan)
 	case "unfile":
 		return runUnfile(*part, *reason, c, positional, stderr, report)
-	case "reseal":
-		return runReseal(report, wantPlan)
 	case "sign-id":
 		return runSignID(ctx, plans.SignRequest{Plan: signPlan, Session: session, Worktree: worktree, Branches: branches, Base: *signBase}, c, positional, stdout, stderr, report)
 	case "sign-result":
@@ -1645,14 +1641,6 @@ func runUnfile(part string, reason string, c plans.Config, positional []string, 
 		return report(nil, err)
 	}
 	return report(map[string]any{"property": name, "removed": value, "reason": reason}, nil)
-}
-
-func runReseal(report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
-	p, ok := wantPlan()
-	if !ok {
-		return 2
-	}
-	return report(p.Reseal(time.Now()))
 }
 
 func runSignID(ctx context.Context, request plans.SignRequest, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {

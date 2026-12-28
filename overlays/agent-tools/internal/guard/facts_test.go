@@ -163,19 +163,18 @@ func testPostNamesUnstartedSteps(t *testing.T) {
 	}
 }
 
-// A commit the hook cannot log, here because its plan's log was changed by
-// hand and refuses appends, is reported to the agent with the commit and
-// the refusal, rather than lost; once the log is as agent-plan left it, the
-// same commit call is logged and reported as logged.
+// A commit the hook cannot log, here because its plan's log is read-only,
+// is reported to the agent with the commit and the error, rather than
+// lost; once the log takes appends again, the same commit call is logged
+// and reported as logged.
 func testPostReportsUnloggedCommit(t *testing.T) {
 	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root appends to a read-only file: run this test as another user")
+	}
 	ctx, main, _, p := planned(t)
 	logFile := strings.TrimSuffix(p.File(), ".org") + ".log.org"
-	text, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(logFile, append(text, "a line written by hand\n"...), 0o644); err != nil {
+	if err := os.Chmod(logFile, 0o444); err != nil {
 		t.Fatal(err)
 	}
 	commit := "git -c commit.gpgsign=false commit -m 'Add the loop'"
@@ -190,7 +189,7 @@ func testPostReportsUnloggedCommit(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("the hook printed no context for a commit it could not log: %q", out)
 	}
-	for _, want := range []string{`"Add the loop"`, "was not logged", "has changed since agent-plan last appended to it"} {
+	for _, want := range []string{`"Add the loop"`, "was not logged", logFile} {
 		if !strings.Contains(got.Specific.Context, want) {
 			t.Errorf("the context lacks %q:\n%s", want, got.Specific.Context)
 		}
@@ -198,12 +197,12 @@ func testPostReportsUnloggedCommit(t *testing.T) {
 	if got.Specific.Event != "PostToolUse" || got.Decision != "" {
 		t.Errorf("event %q, decision %q; want PostToolUse context and no decision", got.Specific.Event, got.Decision)
 	}
-	if err := os.WriteFile(logFile, text, 0o644); err != nil {
+	if err := os.Chmod(logFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out = postHook(t, ctx, claudeEvent("s1", main.top, commit, main.commit("Add the loop again")))
 	if !strings.Contains(out, "is logged in") || strings.Contains(out, "was not logged") {
-		t.Errorf("with the log as agent-plan left it, the commit was not reported logged: %s", out)
+		t.Errorf("with the log writable again, the commit was not reported logged: %s", out)
 	}
 }
 

@@ -455,9 +455,6 @@ func TestBranchChangedStillReads(t *testing.T) {
 	if err := os.WriteFile(p.log(), append(data, old...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Reseal(day); err != nil {
-		t.Fatal(err)
-	}
 	events, err := p.Events()
 	if err != nil {
 		t.Fatal(err)
