@@ -961,7 +961,7 @@ that cannot run denies too.
 Each rule is held by what each harness has. In Claude Code the sandbox and
 permission rules hold most of them, and the hook catches the spellings they
 cannot see and holds the file tools, which run outside the sandbox; Codex
-has the hook alone:
+has the hook, and its sandbox where the table says so:
 
 | Rule | Claude Code | Codex |
 |---|---|---|
@@ -977,7 +977,7 @@ has the hook alone:
 | Committing a conflict marker (git commit and the --continue of rebase, cherry-pick, revert, merge and am, with a staged line, or one commit -a, a path or a git add earlier on the command line takes, starting with seven < or >) | hook | hook |
 | Shell edits of tracked files, rm where trash is | hook | hook |
 | Guard-off writes (settings, hooks, agent-tools config) | hook; sandbox for ~/.claude | hook |
-| Plan logs and files | sandbox denyWrite (Bash), Edit deny rules and hook (file tools) | hook |
+| Plan logs and files | sandbox denyWrite (Bash), Edit deny rules and hook (file tools) | sandbox read-only entries, which an approved escalated run passes, and hook |
 | Edits while a design review the main thread started is unanswered (outside plans and scratch) | hook, from the record agent-plan remind makes when the main thread starts a design-reviewer in the background or one returns in the foreground | none: no design-reviewer type to record |
 | Destroying home, root, store, keys | sandbox and hook | hook |
 | Kills (protected processes, patterns, others' PIDs) | hook | hook |

@@ -127,6 +127,9 @@ with lib; let
     }) (filterAttrs (_: a: a.field "tools" == null) (llm.agentFiles pkgs (getExe' config.wgn.home.llm.agentTools "agent-ops")));
 
   plans = config.wgn.home.llm.plans;
+
+  # What agent-plan alone writes: the plans, and its digests and brag files.
+  notesReadOnly = [plans.dir "${plans.repository.path}/digests" "${plans.repository.path}/brag"];
   sandboxLists = config.wgn.home.llm.sandbox;
   darwin = pkgs.stdenv.hostPlatform.isDarwin;
 
@@ -314,10 +317,11 @@ in {
           extends = ":workspace";
           filesystem =
             genAttrs deniedPaths (_: "deny")
-            # The plans directory is not among them: only agent-plan's
-            # writes, run bare and approved, write the plans, as in Claude
-            # Code's sandbox. Codex's sandbox cannot tell agent-plan from a
-            # command wrapping it.
+            # Read-only even when the notes repository is the workspace. A
+            # run the operator approves with `require_escalated` keeps only
+            # the denies, so agent-plan writes these through one; a deny
+            # would stop it too, and hide the plans from reads.
+            // genAttrs notesReadOnly (_: "read")
             // genAttrs sandboxLists.toolCaches (_: "write")
             # The task worktrees Claude Code writes too; the .env denies
             # above still hold, as Codex emits denies after every grant. A
@@ -595,7 +599,7 @@ in {
             # Codex refuses to start on a glob key with any access but
             # `deny`: `read` and `write` take an exact path or a trailing `/**`.
             && all (p: match ".*[][*?{}].*" (removeSuffix "/**" p) == null || profile.filesystem.${p} == "deny") (attrNames profile.filesystem)
-            && !(profile.filesystem ? ${plans.dir})
+            && all (d: (profile.filesystem.${d} or null) == "read") notesReadOnly
             && all (v: (filters.${v} or null) == "exclude") sandboxLists.deniedEnvVars
             && (darwin -> (profile.filesystem.":tmpdir" or null) == "read")
             && (profile.network.enabled or null) == true
@@ -611,6 +615,10 @@ in {
       # Keep literal deny parents real so sibling masks cannot overlap.
       # .aws also needs to exist: Codex's automatic metadata directory mask
       # otherwise conflicts with the file mask for our explicit deny.
+      # A missing read-only path gets an empty file while a command runs,
+      # which agent-plan in another session refuses as a directory, so the
+      # notes' read-only directories are real once agentPlans has cloned
+      # the repository.
       home.activation.codexSandboxParents = let
         home = config.home.homeDirectory;
         filesystem = cfg.sandbox.permissions.wgn.filesystem;
@@ -620,13 +628,22 @@ in {
           else p)
         (attrNames (filterAttrs (p: access: access == "deny" && match ".*[][*?{}].*" p == null) filesystem));
         parents = unique (map (p: builtins.dirOf (removePrefix "${home}/" p)) (filter (hasPrefix "${home}/") paths));
+        shellPath = p:
+          if hasPrefix "${home}/" p
+          then ''"$HOME"/${escapeShellArg (removePrefix "${home}/" p)}''
+          else escapeShellArg p;
       in
         mkIf (!darwin) {
-          after = ["writeBoundary"];
+          after = ["writeBoundary" "agentPlans"];
           before = ["codexSandbox"];
           data = ''
             if [ -z "''${DRY_RUN:-}" ]; then
               mkdir -p -- "$HOME/.aws" ${concatMapStringsSep " " (p: ''"$HOME"/${escapeShellArg p}'') parents}
+              if [ -e ${shellPath "${plans.repository.path}/.git"} ]; then
+                for dir in ${concatMapStringsSep " " shellPath notesReadOnly}; do
+                  mkdir -p -- "$dir" || warnEcho "Codex's read-only directory $dir was not made."
+                done
+              fi
             fi
           '';
         };

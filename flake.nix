@@ -2015,6 +2015,12 @@
           check --arg notes "$notes" --arg home "$homeDirectory" '. as $s | ($notes + "/digests", $notes + "/brag")
             | (select(. as $d | $s.sandbox.filesystem.denyWrite | index([$d]) == null) | "shell writes not denied: \(.)"),
               ("Edit(~" + ltrimstr($home) + "/**)" | select(. as $r | $s.permissions.deny | index([$r]) == null) | "file tool writes not denied: \(.)")'
+          for dir in agents/plans digests brag; do
+            if ! jq -e --arg dir "$notes/$dir" '.permissions.wgn.filesystem[$dir] == "read"' "$codexPath" > /dev/null; then
+              echo "not read-only in Codex: $notes/$dir" >&2
+              failed=1
+            fi
+          done
           check '. as $s | ("agent-plan digest *", "agent-plan brag *") | select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null)
             | "not excluded from the sandbox: \(.)"'
           check '.permissions.deny as $d | ["Bash(gh pr merge *)", "Bash(git push *)"][]
