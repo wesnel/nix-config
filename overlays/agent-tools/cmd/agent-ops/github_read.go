@@ -119,6 +119,94 @@ func githubPRView(ctx context.Context, argv []string, stdout, stderr io.Writer) 
 	return cli.Report("github_pr_view", result, err, 0, stdout, stderr)
 }
 
+// githubSearchPage is the most results GitHub gives in one page of a
+// search, and githubSearchMax the most it gives for one search in all.
+const githubSearchPage, githubSearchMax = 100, 1000
+
+// githubFoundPR is one pull request a search found, without its body. A
+// time GitHub gives as null is "".
+type githubFoundPR struct {
+	Number  int    `json:"number"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	State   string `json:"state"` // open, closed or merged
+	Author  string `json:"author"`
+	Draft   bool   `json:"draft"`
+	Created string `json:"created_at"`
+	Updated string `json:"updated_at"`
+	Closed  string `json:"closed_at"`
+	Merged  string `json:"merged_at"`
+}
+
+// githubPRSearch prints the pull requests of repository argv[0] that match
+// the search qualifiers argv[1], newest match first as GitHub orders them,
+// up to argv[2] of them.
+func githubPRSearch(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
+	found := githubPRsFound{PRs: []githubFoundPR{}}
+	search := func() error {
+		if _, err := githubRepoPath(argv[0]); err != nil {
+			return err
+		}
+		limit, err := strconv.Atoi(argv[2])
+		if err != nil || limit < 1 || limit > githubSearchMax {
+			return fmt.Errorf("limit must be from 1 to %d, the most GitHub gives for one search", githubSearchMax)
+		}
+		query := url.Values{"q": {strings.TrimSpace("repo:" + argv[0] + " is:pr " + argv[1])},
+			"per_page": {strconv.Itoa(githubSearchPage)}}
+		for page, read := 1, githubSearchPage; read == githubSearchPage && len(found.PRs) < limit; page++ {
+			query.Set("page", strconv.Itoa(page))
+			if read, err = found.addPage(ctx, query); err != nil {
+				return err
+			}
+		}
+		found.PRs = found.PRs[:min(limit, len(found.PRs))]
+		return nil
+	}
+	return cli.Report("github_pr_search", found, search(), 0, stdout, stderr)
+}
+
+// githubPRsFound is what a search found: how many pull requests match in
+// all, whether GitHub's search timed out before reading them all, and
+// those listed.
+type githubPRsFound struct {
+	Total      int             `json:"total_count"`
+	Incomplete bool            `json:"incomplete_results"`
+	PRs        []githubFoundPR `json:"pull_requests"`
+}
+
+// addPage appends the page of results query names, and returns how many it
+// held: fewer than githubSearchPage on the last.
+func (f *githubPRsFound) addPage(ctx context.Context, query url.Values) (int, error) {
+	var page struct {
+		Total      int  `json:"total_count"`
+		Incomplete bool `json:"incomplete_results"`
+		Items      []struct {
+			githubFoundPR
+			HTMLURL     string                 `json:"html_url"`
+			User        struct{ Login string } `json:"user"`
+			PullRequest struct {
+				Merged string `json:"merged_at"`
+			} `json:"pull_request"`
+		} `json:"items"`
+	}
+	if err := githubJSON(ctx, "search/issues?"+query.Encode(), &page); err != nil {
+		return 0, err
+	}
+	if page.Items == nil {
+		return 0, fmt.Errorf("GitHub returned a search page without its items")
+	}
+	f.Total, f.Incomplete = page.Total, f.Incomplete || page.Incomplete
+	for _, item := range page.Items {
+		pr := item.githubFoundPR
+		pr.URL, pr.Author, pr.Merged = item.HTMLURL, item.User.Login, item.PullRequest.Merged
+		if pr.Merged != "" {
+			pr.State = "merged"
+		}
+		f.PRs = append(f.PRs, pr)
+	}
+	return len(page.Items), nil
+}
+
 func githubFile(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	read := func() (any, error) {
 		repo, err := githubRepoPath(argv[0])

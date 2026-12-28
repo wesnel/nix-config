@@ -63,8 +63,19 @@ type mcpTool struct {
 	name, desc string
 	params     []mcpParam
 	noWorktree bool
-	argv       func(a mcpArgs) []string
-	run        func(ctx context.Context, argv []string, stdout, stderr io.Writer) int
+	// needsEnv names the variable of the server's own environment, set
+	// where a harness registers the server, without which the server
+	// neither lists nor runs the tool; "" for a tool every server has.
+	needsEnv string
+	argv     func(a mcpArgs) []string
+	run      func(ctx context.Context, argv []string, stdout, stderr io.Writer) int
+}
+
+// served are the tools of a server whose environment is e.
+func served(e env.Env) []mcpTool {
+	return slices.DeleteFunc(slices.Clone(mcpTools), func(t mcpTool) bool {
+		return t.needsEnv != "" && e.Get(t.needsEnv) == ""
+	})
 }
 
 // mcpArgs are a call's arguments, checked against its tool's params, with
@@ -189,6 +200,9 @@ var mcpTools = []mcpTool{
 		argv: func(a mcpArgs) []string {
 			return []string{"reply", "--from", a.str("replies_file"), "--round", strconv.Itoa(a["round"].(int))}
 		}, run: replyTool},
+	{name: "agent_pr_resolve", desc: "agent-pr resolve: resolve a bot's review thread that has no pending comments and whose last comment is the viewer's answer.",
+		params: []mcpParam{{name: "thread", kind: text, required: true, desc: "the thread's ID, from agent_pr_threads"}},
+		argv:   func(a mcpArgs) []string { return []string{"resolve", a.str("thread")} }, run: prTool},
 	{name: "agent_pr_draft_comment", desc: "agent-pr draft-comment: add to the viewer pending review for the operator to submit in GitHub.",
 		params: []mcpParam{{name: "pr", kind: number, required: true, desc: "the pull request number"},
 			{name: "finding", kind: text, desc: "finding ID in the newest review range"},
@@ -247,10 +261,12 @@ var mcpTools = []mcpTool{
 			{name: "items", kind: file, desc: "the items the change answers, a file in the worktree"},
 			{name: "red_check", kind: file, desc: "Author-run git red-check BASE..TIP JSON in the worktree; required for configured named checks, passed to every reviewer with exact endpoint and command validation"},
 			{name: "description", kind: file, desc: "the PR description, a file in the worktree"},
-			{name: "timeout", kind: number, desc: "seconds before a reviewer is stopped; default 1800"}},
+			{name: "timeout", kind: number, desc: "seconds before a reviewer is stopped; default 1800"},
+			{name: "print_prompt", kind: toggle, desc: "print the one reviewer's prompt and run no review, for a sub-agent to run where the reviewer cannot"},
+			{name: "out", kind: text, desc: "with print_prompt: the new file, under a scratch directory such as /tmp, the prompt is written to, its path printed alone"}},
 		argv: func(a mcpArgs) []string {
 			argv := a.opt(nil, "--reviewer", "reviewer")
-			for _, f := range []string{"plan", "part", "items", "red_check", "description", "timeout"} {
+			for _, f := range []string{"plan", "part", "items", "red_check", "description", "timeout", "print_prompt", "out"} {
 				argv = a.opt(argv, "--"+strings.ReplaceAll(f, "_", "-"), f)
 			}
 			return append(argv, a.str("source"))
@@ -259,10 +275,18 @@ var mcpTools = []mcpTool{
 		"judged from the named files of the worktree's repository alone.",
 		params: []mcpParam{{name: "question", kind: file, required: true, desc: "the question, a file in the worktree"},
 			{name: "paths", kind: texts, required: true, desc: "the repository's files the answer rests on"},
-			{name: "reviewer", kind: text, desc: "the reviewer type; default: the other model family"}},
+			{name: "reviewer", kind: text, desc: "the reviewer type; default: the other model family"},
+			{name: "print_prompt", kind: toggle, desc: "print the prompt and ask no one, for a sub-agent to answer where the reviewer cannot run"}},
 		argv: func(a mcpArgs) []string {
-			argv := a.opt([]string{"ask"}, "--reviewer", "reviewer")
+			argv := a.opt(a.opt([]string{"ask"}, "--reviewer", "reviewer"), "--print-prompt", "print_prompt")
 			return append(append(argv, "--question", a.str("question")), a.strs("paths")...)
+		}, run: reviewTool},
+	{name: "agent_review_availability", desc: "agent-review availability: each review provider's hold, calling neither; " +
+		"disable holds one the operator says is exhausted or must not be called, and clear ends its hold.",
+		params: []mcpParam{{name: "disable", kind: text, enum: []string{"claude", "codex"}, desc: "the provider to hold"},
+			{name: "clear", kind: text, enum: []string{"claude", "codex"}, desc: "the provider whose hold ends"}},
+		argv: func(a mcpArgs) []string {
+			return a.opt(a.opt([]string{"availability"}, "--disable", "disable"), "--clear", "clear")
 		}, run: reviewTool},
 	{name: "agent_review_settle", desc: "agent-review settle: record how a finding of a review was settled, in its record.",
 		params: []mcpParam{sourceParm, {name: "finding", kind: text, required: true, desc: "the finding's record ID, as F3"},
@@ -288,6 +312,18 @@ var mcpTools = []mcpTool{
 		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
 			{name: "number", kind: number, required: true, desc: "positive pull request number"}},
 		noWorktree: true, argv: func(a mcpArgs) []string { return []string{a.str("repo"), strconv.Itoa(a["number"].(int))} }, run: githubPRView},
+	{name: "github_pr_search", desc: "List a repository's pull requests that match GitHub search qualifiers: each one's number, title, URL, state (open, closed or merged), author, draft flag and times, never its description. " +
+		"total_count is how many match in all; incomplete_results says GitHub's search timed out.",
+		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
+			{name: "search", kind: literal, desc: "GitHub search qualifiers, such as `author:@me is:open` or `updated:>=2026-10-30`; default: every pull request"},
+			{name: "limit", kind: number, desc: "the most pull requests to list, 1 to 1000; default 100"}},
+		noWorktree: true, argv: func(a mcpArgs) []string {
+			limit := githubSearchPage
+			if n, ok := a["limit"].(int); ok {
+				limit = n
+			}
+			return []string{a.str("repo"), a.str("search"), strconv.Itoa(limit)}
+		}, run: githubPRSearch},
 	{name: "github_file", desc: "Read a repository text file at an exact commit without a checkout. Returns content and blob SHA; refuses omitted, binary or non-file content. GitHub may resolve an in-repository symlink.",
 		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
 			{name: "commit", kind: text, required: true, desc: "full 40-character commit SHA"},
@@ -656,7 +692,7 @@ func answer(ctx context.Context, m rpcMessage) (any, map[string]any) {
 		return map[string]any{}, nil
 	case "tools/list":
 		tools := []any{}
-		for _, t := range mcpTools {
+		for _, t := range served(env.From(ctx)) {
 			tools = append(tools, map[string]any{"name": t.name, "description": t.desc, "inputSchema": t.schema()})
 		}
 		return map[string]any{"tools": tools}, nil
@@ -707,11 +743,12 @@ func refused(err error) map[string]any {
 // callTool is the result of calling tool name with arguments raw, for the
 // Codex thread threadID where the call carries one.
 func callTool(ctx context.Context, name string, raw map[string]any, threadID string) map[string]any {
-	i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.name == name })
+	tools := served(env.From(ctx))
+	i := slices.IndexFunc(tools, func(t mcpTool) bool { return t.name == name })
 	if i < 0 {
 		return refused(fmt.Errorf("no tool %s", name))
 	}
-	return mcpTools[i].call(ctx, raw, threadID)
+	return tools[i].call(ctx, raw, threadID)
 }
 
 // call runs t with arguments raw, for the Codex thread threadID where the

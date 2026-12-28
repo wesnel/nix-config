@@ -5,22 +5,21 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/cli"
-	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// This catalog also supplies Codex's routine plan-tool approvals.
+// This catalog supplies Codex's routine plan-tool approvals. It names
+// plan tools alone, and does not decide which the server has: every plan
+// tool is served.
 //
 //go:embed plan-tools.json
 var routinePlanToolsJSON []byte
@@ -33,13 +32,12 @@ func init() {
 	available := planTools(planTool)
 	seen := map[string]bool{}
 	for _, name := range names {
-		i := slices.IndexFunc(available, func(t mcpTool) bool { return t.name == name })
-		if i < 0 || seen[name] {
+		if !slices.ContainsFunc(available, func(t mcpTool) bool { return t.name == name }) || seen[name] {
 			panic("invalid routine plan tool: " + name)
 		}
 		seen[name] = true
-		mcpTools = append(mcpTools, available[i])
 	}
+	mcpTools = append(mcpTools, available...)
 }
 
 // planTool runs only the sibling shipped with this server, even when the
@@ -59,19 +57,7 @@ func planTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "agent-plan executable:", err)
 		return 1
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "agent-plan"), argv...)
-	e := env.From(ctx)
-	cmd.Env, cmd.Dir = e.Environ(), e.Dir()
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exit.ExitCode()
-		}
-		fmt.Fprintln(stderr, "agent-plan:", err)
-		return 1
-	}
-	return 0
+	return runChild(ctx, "agent-plan", filepath.Join(filepath.Dir(exe), "agent-plan"), argv, stdout, stderr)
 }
 
 // planTools are the tools whose agent-plan commands run runs.

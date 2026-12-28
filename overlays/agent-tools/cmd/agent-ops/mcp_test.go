@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,6 +77,9 @@ func checkout(t *testing.T, repo string, origin bool) git.Answer {
 			return []byte(repo + "\n"), "", 0
 		case line == "rev-parse --absolute-git-dir", line == "rev-parse --path-format=absolute --git-common-dir":
 			return []byte(repo + "/.git\n"), "", 0
+		case line == "rev-parse --path-format=absolute --git-dir --git-common-dir":
+			// The main checkout, whose two directories are one.
+			return []byte(repo + "/.git\n" + repo + "/.git\n"), "", 0
 		case line == "rev-parse --is-inside-work-tree":
 			return []byte("true\n"), "", 0
 		case line == "remote -v":
@@ -98,10 +102,22 @@ const fakeToken = "gho_fakeloginfakeloginfakeloginfake0001"
 // fakeGitHub stands in for api.github.com, which a test must not reach. It
 // answers the GraphQL that reading a pull request's review threads and a
 // user's profile make, for the viewer "me" in o/r, and refuses a request
-// without the fake login's token.
+// without the fake login's token. Read by its ID, thread T1 of open pull
+// request 1 by "me" holds the bot's comment alone and T2 holds that and
+// the viewer's reply; resolved is the threads it was told to resolve.
 type fakeGitHub struct {
 	url   string
 	calls atomic.Int32
+
+	mu       sync.Mutex
+	resolved []string
+}
+
+// resolutions is the IDs of the threads f was told to resolve, in order.
+func (f *fakeGitHub) resolutions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.resolved)
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -113,10 +129,30 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			http.Error(w, `{"message": "Bad credentials"}`, http.StatusUnauthorized)
 			return
 		}
-		var req struct{ Query string }
+		var req struct {
+			Query     string
+			Variables struct{ ID string }
+		}
 		json.NewDecoder(r.Body).Decode(&req)
 		var data string
 		switch {
+		case strings.Contains(req.Query, "resolveReviewThread"):
+			f.mu.Lock()
+			f.resolved = append(f.resolved, req.Variables.ID)
+			f.mu.Unlock()
+			data = `{"resolveReviewThread": {"thread": {"isResolved": true}}}`
+		case strings.Contains(req.Query, "node(id: $id)"):
+			comments := `{"author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "body": "Rename this.",
+				"url": "https://github.com/o/r/pull/1#discussion_r1", "createdAt": "2026-10-20T10:00:00Z", "state": "SUBMITTED"}`
+			count := 1
+			if req.Variables.ID == "T2" {
+				comments += `, {"author": {"login": "me", "__typename": "User"}, "body": "Renamed.",
+					"url": "https://github.com/o/r/pull/1#discussion_r2", "createdAt": "2026-10-20T11:00:00Z", "state": "SUBMITTED"}`
+				count = 2
+			}
+			data = fmt.Sprintf(`{"node": {"isResolved": false,
+				"pullRequest": {"number": 1, "state": "OPEN", "author": {"login": "me"}, "repository": {"nameWithOwner": "o/r"}},
+				"comments": {"totalCount": %d, "pageInfo": {"hasNextPage": false, "endCursor": "1"}, "nodes": [%s]}}}`, count, comments)
 		case strings.Contains(req.Query, "viewer { login }"):
 			data = `{"viewer": {"login": "me"}, "repository": {"id": "R", "nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}}}`
 		case strings.Contains(req.Query, "search(query"):
@@ -165,13 +201,14 @@ cat "$FAKE_CLAUDE_LOG/$agent-out"
 `
 
 // mcpFixture is a checkout of o/r, and the environment a server started for
-// it gets. Its git is checkout's answers.
+// it gets. Its git is checkout's answers, or git's where a test sets one.
 type mcpFixture struct {
 	// plan is a plan in the fixture's plans directory, whose goal git
 	// delegate reads.
 	repo, log, plan string
 	github          *fakeGitHub
 	env             []string
+	git             git.Answer
 }
 
 // newMCPFixture makes the checkout, a PATH whose gh and claude are the
@@ -234,8 +271,8 @@ type mcpClient struct {
 }
 
 // context is what a server of f runs under: a directory of its own with
-// only f's environment, its git answered by checkout and its GitHub the
-// URL serveMCPEnv names in f.env.
+// only f's environment, its git answered by f.git, or by checkout without
+// one, and its GitHub the URL serveMCPEnv names in f.env.
 func (f *mcpFixture) context(t *testing.T) context.Context {
 	t.Helper()
 	var api string
@@ -245,6 +282,9 @@ func (f *mcpFixture) context(t *testing.T) context.Context {
 		}
 	}
 	ctx := gh.WithAPI(env.With(t.Context(), env.New(t.TempDir(), f.env...)), api)
+	if f.git != nil {
+		return git.Fake(ctx, f.git)
+	}
 	return git.Fake(ctx, checkout(t, f.repo, true))
 }
 
@@ -478,44 +518,61 @@ func TestMCP(t *testing.T) {
 		t.Fatal("agent_plan_log missing")
 	})
 
+	// The server offers every tool it defines, and trash_scratch only where
+	// its registration names the binary: Claude Code's does, Codex's not.
 	t.Run("tools/list", func(t *testing.T) {
 		t.Parallel()
-		c := newMCPFixture(t).start(t)
-		r := c.call(t, "tools/list", map[string]any{})
-		var result struct {
-			Tools []struct {
-				Name        string
-				InputSchema struct {
-					Type                 string
-					Properties           map[string]json.RawMessage
-					Required             []string
-					AdditionalProperties *bool `json:"additionalProperties"`
-				} `json:"inputSchema"`
-			}
-		}
-		if err := json.Unmarshal(r.Result, &result); err != nil {
-			t.Fatalf("tools/list: %s: %v", r.Result, err)
-		}
-		var names []string
-		for _, tool := range result.Tools {
-			names = append(names, tool.Name)
-			s := tool.InputSchema
-			if s.Type != "object" || s.AdditionalProperties == nil || *s.AdditionalProperties {
-				t.Errorf("%s: schema takes properties it does not name: %+v", tool.Name, s)
-			}
-			if wantWorktree := !strings.HasPrefix(tool.Name, "github_") && tool.Name != "agent_pr_list"; slices.Contains(s.Required, "worktree") != wantWorktree {
-				t.Errorf("%s: requires worktree: %v, want %v", tool.Name, !wantWorktree, wantWorktree)
-			}
-		}
-		slices.Sort(names)
-		want := []string{"git_stage", "agent_spawn", "agent_review", "agent_review_ask", "agent_review_settle", "agent_review_show", "github_file", "github_pr_diff", "github_pr_view", "github_profile",
+		want := []string{"git_stage", "agent_spawn", "agent_review", "agent_review_ask", "agent_review_availability", "agent_review_settle", "agent_review_show",
+			"git_task_worktree", "github_file", "github_pr_diff", "github_pr_search", "github_pr_view", "github_profile",
 			"agent_pr_ci", "agent_pr_draft_comment", "agent_pr_end", "agent_pr_link", "agent_pr_list", "agent_pr_logs", "agent_pr_merge_preview", "agent_pr_publication_status", "agent_pr_open", "agent_pr_push",
-			"agent_pr_reply", "agent_pr_request", "agent_pr_sign_check", "agent_pr_stack", "agent_pr_status", "agent_pr_threads",
+			"agent_pr_reply", "agent_pr_request", "agent_pr_resolve", "agent_pr_sign_check", "agent_pr_stack", "agent_pr_status", "agent_pr_threads",
 			"agent_pr_wait"}
 		want = append(want, strings.Fields("agent_plan_new agent_plan_log agent_plan_set agent_plan_unfile agent_plan_ask agent_plan_decide agent_plan_followup agent_plan_step agent_plan_part agent_plan_edit agent_plan_after agent_plan_section agent_plan_visual agent_plan_digest agent_plan_brag agent_plan_reference agent_plan_link agent_plan_postpone agent_plan_carry agent_plan_pickup agent_plan_withdraw agent_plan_sign_id agent_plan_sign_result agent_plan_workstream_new agent_plan_workstream_list agent_plan_find agent_plan_status agent_plan_waiting agent_plan_acknowledge agent_plan_audit")...)
-		slices.Sort(want)
-		if !slices.Equal(names, want) {
-			t.Errorf("tools %q, want %q", names, want)
+		for _, tc := range []struct {
+			name string
+			env  []string
+			want []string
+		}{
+			{"without the trash-scratch binary", nil, want},
+			{"with the trash-scratch binary", []string{"AGENT_OPS_TRASH_SCRATCH=/store/bin/trash-scratch"}, append(slices.Clone(want), "trash_scratch")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newMCPFixture(t)
+				f.env = append(f.env, tc.env...)
+				c := f.start(t)
+				r := c.call(t, "tools/list", map[string]any{})
+				var result struct {
+					Tools []struct {
+						Name        string
+						InputSchema struct {
+							Type                 string
+							Properties           map[string]json.RawMessage
+							Required             []string
+							AdditionalProperties *bool `json:"additionalProperties"`
+						} `json:"inputSchema"`
+					}
+				}
+				if err := json.Unmarshal(r.Result, &result); err != nil {
+					t.Fatalf("tools/list: %s: %v", r.Result, err)
+				}
+				var names []string
+				for _, tool := range result.Tools {
+					names = append(names, tool.Name)
+					s := tool.InputSchema
+					if s.Type != "object" || s.AdditionalProperties == nil || *s.AdditionalProperties {
+						t.Errorf("%s: schema takes properties it does not name: %+v", tool.Name, s)
+					}
+					if wantWorktree := !strings.HasPrefix(tool.Name, "github_") && tool.Name != "agent_pr_list"; slices.Contains(s.Required, "worktree") != wantWorktree {
+						t.Errorf("%s: requires worktree: %v, want %v", tool.Name, !wantWorktree, wantWorktree)
+					}
+				}
+				slices.Sort(names)
+				want := slices.Sorted(slices.Values(tc.want))
+				if !slices.Equal(names, want) {
+					t.Errorf("tools %q, want %q", names, want)
+				}
+			})
 		}
 	})
 
