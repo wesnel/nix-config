@@ -168,6 +168,45 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// A session review-watch starts reads text a stranger wrote, with no one
+// watching: with DraftOnlyEnv set, the one write it has is a pending
+// comment.
+func TestDraftOnly(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, command string, args ...string) (int, string, bool) {
+		ctx, _, calls := posting(t)
+		ctx = env.With(ctx, env.From(ctx).Set(DraftOnlyEnv+"=1"))
+		var out, errs bytes.Buffer
+		code := Run(ctx, command, args, strings.NewReader("Review body"), &out, &errs)
+		_, err := os.Stat(calls)
+		return code, errs.String(), err == nil
+	}
+	for command, args := range map[string][]string{
+		"open": {"--title", "T", "--body-file", "-"}, "push": nil, "link": {"1", "2"}, "merge": {"1"}, "ready": {"1"},
+		"reply": {"T", "--body-file", "-"}, "resolve": {"T"}, "request": {"1"}, "end": {"1"},
+		"sign-check": nil, "a-command-added-later": nil,
+	} {
+		t.Run("refuses "+command, func(t *testing.T) {
+			t.Parallel()
+			if code, stderr, asked := run(t, command, args...); code != 2 || !strings.Contains(stderr, DraftOnlyEnv) || asked {
+				t.Errorf("exit %d, asked GitHub %v: %s", code, asked, stderr)
+			}
+		})
+	}
+	// Each gets as far as GitHub, which refuses it.
+	for command, args := range map[string][]string{
+		"list": {"--repo", "o/r"}, "threads": {"1"}, "ci": {"1"}, "logs": {"1", "Size"},
+		"draft-comment": {"1", "--thread", "T", "--body-file", "-"},
+	} {
+		t.Run("allows "+command, func(t *testing.T) {
+			t.Parallel()
+			if code, stderr, asked := run(t, command, args...); !asked || strings.Contains(stderr, DraftOnlyEnv) {
+				t.Errorf("exit %d, asked GitHub %v: %s", code, asked, stderr)
+			}
+		})
+	}
+}
+
 // posting makes a checkout of a GitHub repository, and a GitHub and a gh
 // that write what they were asked to a file and fail. It returns a
 // context to run in, in the checkout in a review loop with that GitHub and
