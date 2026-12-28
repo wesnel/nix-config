@@ -105,10 +105,10 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 			}, run: run,
 		}
 	}
-	// The command's own wait is a day. This server answers one call at a time,
-	// so a wait here always carries a shorter limit.
+	// The command's own wait is a day, and a call holds its caller's turn
+	// until it answers, so a wait here always carries a shorter limit.
 	signResult := makeTool("sign-result", []string{"id"}, p("id", text, true, "the ID agent_plan_sign_id printed"),
-		boolFlag("wait", "block until the pass ends or timeout passes, and say only whether it ended; the server answers no other call meanwhile"),
+		boolFlag("wait", "block until the pass ends or timeout passes, and say only whether it ended"),
 		mcpParam{name: "timeout", kind: number, max: 600, desc: "with wait: seconds to wait, 240 by default"})
 	signResult.desc += " Exit 3 means the pass has not ended yet."
 	signResult.run = func(ctx context.Context, argv []string, stdout, stderr io.Writer) int {

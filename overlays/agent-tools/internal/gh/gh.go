@@ -87,7 +87,7 @@ func Token(ctx context.Context) (string, error) {
 const defaultVersion = "2022-11-28"
 
 // do sends a request for path, under api(ctx), returning the reply's body
-// and headers.
+// and headers. It gives the request up when ctx is done.
 func do(ctx context.Context, method, path string, body any, accept, version string, transport *http.Client, limit int64) ([]byte, http.Header, error) {
 	path = "/" + strings.TrimPrefix(path, "/")
 	url := api(ctx) + path
@@ -103,7 +103,7 @@ func do(ctx context.Context, method, path string, body any, accept, version stri
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequest(method, url, reader)
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return nil, nil, err
 	}

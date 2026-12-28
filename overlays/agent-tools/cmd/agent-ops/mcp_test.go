@@ -233,11 +233,10 @@ type mcpClient struct {
 	next int
 }
 
-// start serves f in this process, in a directory of its own with only f's
-// environment, its git answered by checkout and its GitHub the URL
-// serveMCPEnv names in f.env, over pipes the client holds as Codex holds
-// the server's standard input and output.
-func (f *mcpFixture) start(t *testing.T) *mcpClient {
+// context is what a server of f runs under: a directory of its own with
+// only f's environment, its git answered by checkout and its GitHub the
+// URL serveMCPEnv names in f.env.
+func (f *mcpFixture) context(t *testing.T) context.Context {
 	t.Helper()
 	var api string
 	for _, entry := range f.env {
@@ -246,7 +245,14 @@ func (f *mcpFixture) start(t *testing.T) *mcpClient {
 		}
 	}
 	ctx := gh.WithAPI(env.With(t.Context(), env.New(t.TempDir(), f.env...)), api)
-	ctx = git.Fake(ctx, checkout(t, f.repo, true))
+	return git.Fake(ctx, checkout(t, f.repo, true))
+}
+
+// start serves f in this process, under f.context, over pipes the client
+// holds as Codex holds the server's standard input and output.
+func (f *mcpFixture) start(t *testing.T) *mcpClient {
+	t.Helper()
+	ctx := f.context(t)
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
@@ -257,6 +263,9 @@ func (f *mcpFixture) start(t *testing.T) *mcpClient {
 	}()
 	t.Cleanup(func() {
 		inW.Close()
+		// A failed test may leave replies unread, which the server would
+		// wait to write for good.
+		go io.Copy(io.Discard, outR)
 		if err := <-done; err != nil {
 			t.Errorf("server: %v", err)
 		}
@@ -273,26 +282,84 @@ type rpcReply struct {
 	} `json:"error"`
 }
 
-// call sends a request and returns its reply.
-func (c *mcpClient) call(t *testing.T, method string, params any) rpcReply {
+// await is the next value on ch. A server that has deadlocked sends none,
+// and the test then fails naming what it waited for. The limit is there
+// only for that: it is far above any run's length, and nothing is timed
+// against it.
+func await[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
-	c.next++
-	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": c.next, "method": method, "params": params})
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(2 * time.Minute):
+		t.Fatalf("still waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+// send writes one message to the server, which reads it before send
+// returns.
+func (c *mcpClient) send(t *testing.T, message map[string]any) {
+	t.Helper()
+	message["jsonrpc"] = "2.0"
+	line, err := json.Marshal(message)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.in.Write(append(line, '\n')); err != nil {
-		t.Fatalf("%s: %v", method, err)
+	written := make(chan error, 1)
+	go func() {
+		_, err := c.in.Write(append(line, '\n'))
+		written <- err
+	}()
+	if err := await(t, "the server to read "+string(line), written); err != nil {
+		t.Fatalf("%s: %v", line, err)
 	}
-	reply, err := c.out.ReadBytes('\n')
+}
+
+// request sends a request without waiting for its reply, and returns its
+// ID.
+func (c *mcpClient) request(t *testing.T, method string, params any) int {
+	t.Helper()
+	c.next++
+	c.send(t, map[string]any{"id": c.next, "method": method, "params": params})
+	return c.next
+}
+
+// receive is the next line the server writes, and io.EOF once it has
+// stopped serving.
+func (c *mcpClient) receive(t *testing.T) ([]byte, error) {
+	t.Helper()
+	type read struct {
+		line []byte
+		err  error
+	}
+	got := make(chan read, 1)
+	go func() {
+		line, err := c.out.ReadBytes('\n')
+		got <- read{line, err}
+	}()
+	r := await(t, "the server's next reply", got)
+	return r.line, r.err
+}
+
+// reply is the server's next reply, which must be to request id.
+func (c *mcpClient) reply(t *testing.T, id int) rpcReply {
+	t.Helper()
+	line, err := c.receive(t)
 	if err != nil {
-		t.Fatalf("%s: no reply: %v", method, err)
+		t.Fatalf("no reply to request %d: %v", id, err)
 	}
 	var r rpcReply
-	if err := json.Unmarshal(reply, &r); err != nil || r.ID != c.next {
-		t.Fatalf("%s: reply %q: %v", method, reply, err)
+	if err := json.Unmarshal(line, &r); err != nil || r.ID != id {
+		t.Fatalf("the reply is %q, want one to request %d: %v", line, id, err)
 	}
 	return r
+}
+
+// call sends a request and returns its reply.
+func (c *mcpClient) call(t *testing.T, method string, params any) rpcReply {
+	t.Helper()
+	return c.reply(t, c.request(t, method, params))
 }
 
 // toolResult is a tools/call result: what the command printed on stdout,

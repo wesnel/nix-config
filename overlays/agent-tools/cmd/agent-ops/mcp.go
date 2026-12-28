@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/wesnel/agent-tools/internal/claudesession"
 	"github.com/wesnel/agent-tools/internal/cli"
@@ -507,38 +508,134 @@ func mcpMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	return 0
 }
 
-// serveMCP answers each request on in, one at a time, on out.
+// serveMCP answers the requests on in, on out, until in ends or a reply
+// cannot be written. Each tools/call runs beside the reading, so a long
+// one, such as a review, holds up no other request, and
+// notifications/cancelled stops the call it names: its context is done,
+// and it gets no reply, which its client no longer waits for. Every other
+// request is answered in turn. serveMCP returns once every call has ended:
+// one still running when in ends is answered first.
 func serveMCP(ctx context.Context, in io.Reader, out io.Writer) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	s := &mcpServer{stop: stop, encoder: json.NewEncoder(out), cancels: map[string]context.CancelFunc{}}
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 64*1024), 16<<20)
-	encoder := json.NewEncoder(out)
-	for lines.Scan() {
-		if len(bytes.TrimSpace(lines.Bytes())) == 0 {
-			continue
-		}
-		var m rpcMessage
-		if err := json.Unmarshal(lines.Bytes(), &m); err != nil {
-			if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": nil,
-				"error": map[string]any{"code": -32700, "message": "parse error: " + err.Error()}}); err != nil {
-				return err
-			}
-			continue
-		}
-		if len(m.ID) == 0 {
-			continue // a notification, which needs no answer
-		}
-		result, rpcErr := answer(ctx, m)
-		reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
-		if rpcErr != nil {
-			reply["error"] = rpcErr
-		} else {
-			reply["result"] = result
-		}
-		if err := encoder.Encode(reply); err != nil {
-			return err
+	for serving := true; serving && lines.Scan(); {
+		if len(bytes.TrimSpace(lines.Bytes())) != 0 {
+			serving = s.handle(ctx, lines.Bytes())
 		}
 	}
+	s.running.Wait()
+	if s.failed != nil {
+		return s.failed
+	}
 	return lines.Err()
+}
+
+// mcpServer is one serveMCP's replies and running tool calls.
+type mcpServer struct {
+	// stop ends every running call. It is called once a reply cannot be
+	// written: the client is gone.
+	stop context.CancelFunc
+	// running counts the tool calls not yet ended.
+	running sync.WaitGroup
+
+	// mu guards the fields below: each call replies from a goroutine of
+	// its own.
+	mu      sync.Mutex
+	encoder *json.Encoder
+	// failed is the first error writing a reply, after which none is
+	// written.
+	failed error
+	// cancels holds each running call's cancel, by its request's ID as
+	// the client wrote it.
+	cancels map[string]context.CancelFunc
+}
+
+// handle acts on one message, and reports whether to go on serving.
+func (s *mcpServer) handle(ctx context.Context, line []byte) bool {
+	var m rpcMessage
+	if err := json.Unmarshal(line, &m); err != nil {
+		return s.reply(json.RawMessage("null"), nil, map[string]any{"code": -32700, "message": "parse error: " + err.Error()})
+	}
+	switch {
+	case m.Method == "notifications/cancelled":
+		s.cancel(m.Params)
+	case len(m.ID) == 0:
+		// Any other notification, which needs no answer.
+	case m.Method == "tools/call":
+		return s.call(ctx, m)
+	default:
+		result, rpcErr := answer(ctx, m)
+		return s.reply(m.ID, result, rpcErr)
+	}
+	return true
+}
+
+// reply writes the answer to request id, and reports whether replies can
+// still be written.
+func (s *mcpServer) reply(id json.RawMessage, result any, rpcErr map[string]any) bool {
+	message := map[string]any{"jsonrpc": "2.0", "id": id}
+	if rpcErr != nil {
+		message["error"] = rpcErr
+	} else {
+		message["result"] = result
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed == nil {
+		if s.failed = s.encoder.Encode(message); s.failed != nil {
+			s.stop()
+		}
+	}
+	return s.failed == nil
+}
+
+// cancel stops the running call that params, a notifications/cancelled
+// message's, names. One that names no running call, such as a call already
+// answered, stops nothing.
+func (s *mcpServer) cancel(params json.RawMessage) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel, ok := s.cancels[string(p.RequestID)]; ok {
+		cancel()
+	}
+}
+
+// call starts the tools/call request m beside the reading, and reports
+// whether to go on serving. A request whose ID a running call has is
+// refused: a cancellation could not tell the two apart.
+func (s *mcpServer) call(ctx context.Context, m rpcMessage) bool {
+	id := string(m.ID)
+	ctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	_, inUse := s.cancels[id]
+	if !inUse {
+		s.cancels[id] = cancel
+	}
+	s.mu.Unlock()
+	if inUse {
+		cancel()
+		return s.reply(m.ID, nil, map[string]any{"code": -32600, "message": "a call with request ID " + id + " is still running"})
+	}
+	s.running.Go(func() {
+		defer cancel()
+		result, rpcErr := answer(ctx, m)
+		s.mu.Lock()
+		delete(s.cancels, id)
+		s.mu.Unlock()
+		if ctx.Err() == nil {
+			s.reply(m.ID, result, rpcErr)
+		}
+	})
+	return true
 }
 
 // answer is the result of request m, or its JSON-RPC error.
