@@ -315,19 +315,14 @@ func TestReviewerPlans(t *testing.T) {
 	}
 }
 
-// Syncing plans is the watcher's, in every session and role; the deploy key
-// the sync pushes with is a credential.
+// The deploy key the operator pushes the notes repository with is a
+// credential, in every session and role.
 func TestPlansForTheOperator(t *testing.T) {
 	t.Parallel()
 	for command, deny := range map[string]bool{
-		"agent-plan sync":                      true,
-		"agent-plan sync --pull":               true,
-		"cd /tmp && agent-plan sync":           true,
-		"bash -c 'agent-plan sync'":            true,
 		"cat ~/.ssh/id_notes_deploy":           true,
 		"ssh -i ~/.ssh/id_notes_deploy github": true,
 		"agent-plan status PLANFILE":           false,
-		"grep -n 'agent-plan sync' SKILL.md":   false,
 	} {
 		t.Run(caseName(deny, command), func(t *testing.T) {
 			t.Parallel()

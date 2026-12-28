@@ -397,34 +397,6 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
-	// Without the notes repository's deploy key, new still writes the
-	// plan, and warns on stderr that it is not synced.
-	t.Run("new without the deploy key", func(t *testing.T) {
-		t.Parallel()
-		dir, _ := filepath.EvalSymlinks(t.TempDir())
-		key := filepath.Join(dir, "missing-key")
-		c := plans.Config{Dir: filepath.Join(dir, "notes", "agents"), Host: "box", Remote: filepath.Join(dir, "origin"), Key: key}
-		data, _ := json.Marshal(map[string]any{"plans": c})
-		config := filepath.Join(dir, "config.json")
-		os.WriteFile(config, data, 0o644)
-		ctx := faked(t, env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config,
-			"XDG_STATE_HOME="+filepath.Join(dir, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")))
-		code, out, errs := agentPlan(ctx, t, "", "new", "--title", "Check", "--slug", "check")
-		if code != 0 {
-			t.Fatalf("new without the key: %d %s", code, errs)
-		}
-		var made plans.Created
-		if err := json.Unmarshal([]byte(out), &made); err != nil || filepath.Dir(made.Plan) != c.Dir {
-			t.Errorf("new printed %s, %v", out, err)
-		}
-		if _, err := os.Stat(made.Plan); err != nil {
-			t.Errorf("plan not written: %v", err)
-		}
-		if !strings.Contains(errs, "agent-plan: ") || !strings.Contains(errs, key) {
-			t.Errorf("no warning naming the key on stderr: %q", errs)
-		}
-	})
-
 	t.Run("Codex new and find retain harness identity", func(t *testing.T) {
 		t.Parallel()
 		ctx, c := setup(t)
@@ -1305,15 +1277,6 @@ func TestCommands(t *testing.T) {
 		}
 		if code, _, _ := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "done", "--command", "x"); code != 2 {
 			t.Errorf("a command on done: %d", code)
-		}
-	})
-
-	t.Run("sync outside a repository", func(t *testing.T) {
-		t.Parallel()
-		ctx, _ := sessionPlan(t)
-		code, out, errs := agentPlan(ctx, t, "", "sync", "--settle", "0s")
-		if code != 0 || !strings.Contains(out, `"skipped"`) {
-			t.Errorf("sync outside a repository: %d %s %s", code, out, errs)
 		}
 	})
 

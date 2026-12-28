@@ -101,31 +101,6 @@ func isRefusal(t *testing.T, what string, err error) {
 // for its date, slug and host.
 func TestNew(t *testing.T) {
 	t.Parallel()
-	// A plan is notes on the work, written whether or not the notes
-	// repository could be cloned; why it is not synced is a warning.
-	t.Run("deferred clone", func(t *testing.T) {
-		root, _ := filepath.EvalSymlinks(t.TempDir())
-		key := filepath.Join(root, "key")
-		c := Config{Dir: filepath.Join(root, "notes", "agents"), Host: "mac", Remote: "git@github.com:o/notes.git", Key: key,
-			SSHConfig: "/etc/notes-ssh-config"}
-		made, err := c.New(testCtx(t), NewOptions{Title: "Check", Slug: "check"}, day)
-		if err != nil {
-			t.Fatalf("missing deploy key refused the plan: %v", err)
-		}
-		if !strings.Contains(made.Note, key) {
-			t.Errorf("warning %q does not name the missing key %s", made.Note, key)
-		}
-		if filepath.Dir(made.Plan) != c.Dir {
-			t.Errorf("plan %s is not in %s", made.Plan, c.Dir)
-		}
-		if _, err := os.Stat(made.Plan); err != nil {
-			t.Errorf("plan not written: %v", err)
-		}
-		if data, err := os.ReadFile(filepath.Join(c.Dir, ".gitignore")); err != nil || string(data) != "*.lock\n" {
-			t.Errorf("plans directory ignore: %q, %v", data, err)
-		}
-	})
-
 	t.Run("files", func(t *testing.T) {
 		c := testConfig(t)
 		made, err := c.New(testCtx(t), NewOptions{Title: "Add the loop", Slug: "add-loop", Repos: []string{"o/r"},
