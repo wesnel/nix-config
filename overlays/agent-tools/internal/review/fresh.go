@@ -572,17 +572,18 @@ const profile = "delegate"
 // as a -c option's value: ":minimal" read, the workspace roots given the
 // access NewFilesystemTable names, and each path Add names. TOML holds each
 // key of a table once; given one twice, Codex reads the whole -c value as a
-// string, and refuses to start.
+// string, and refuses to start. On Linux it also refuses to start on a
+// deny inside a denied directory: it mounts over each denied path, and
+// cannot create the inner mount point once the outer one is mounted.
 type FilesystemTable struct {
-	text  strings.Builder
-	named map[string]string
+	workspace string
+	paths     []string // in the order added
+	named     map[string]string
 }
 
 // NewFilesystemTable is a table whose workspace roots have access workspace.
 func NewFilesystemTable(workspace string) *FilesystemTable {
-	t := &FilesystemTable{named: map[string]string{}}
-	fmt.Fprintf(&t.text, `{":minimal"="read", ":workspace_roots"={"."="%s"}`, workspace)
-	return t
+	return &FilesystemTable{workspace: workspace, named: map[string]string{}}
 }
 
 // ErrNotAbsolute is Add's error for a relative path: Codex refuses a table
@@ -603,17 +604,42 @@ func (t *FilesystemTable) Add(path, access string) error {
 	default:
 		return fmt.Errorf("Codex's sandbox would name %s both %s and %s", path, t.named[path], access)
 	}
-	quoted, err := TOMLString(path)
-	if err != nil {
+	if _, err := TOMLString(path); err != nil {
 		return err
 	}
 	t.named[path] = access
-	fmt.Fprintf(&t.text, `, %s="%s"`, quoted, access)
+	t.paths = append(t.paths, path)
 	return nil
 }
 
-// String is the table, closed.
-func (t *FilesystemTable) String() string { return t.text.String() + "}" }
+// String is the table. It leaves out each denied path whose nearest named
+// directory above is denied too, but keeps every denied glob, which can
+// match inside a path granted below that directory. It does not know where
+// the workspace roots are: a deny inside a root that is itself in a denied
+// directory is kept only if Add named the root.
+func (t *FilesystemTable) String() string {
+	var text strings.Builder
+	fmt.Fprintf(&text, `{":minimal"="read", ":workspace_roots"={"."="%s"}`, t.workspace)
+	for _, path := range t.paths {
+		access := t.named[path]
+		if access == "deny" && !strings.ContainsAny(path, "[]*?{}") && t.above(path) == "deny" {
+			continue
+		}
+		quoted, _ := TOMLString(path) // Add refused what it refuses
+		fmt.Fprintf(&text, `, %s="%s"`, quoted, access)
+	}
+	return text.String() + "}"
+}
+
+// above is the access of the nearest directory above path the table names,
+// or "" where it names none.
+func (t *FilesystemTable) above(path string) string {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if access := t.named[dir]; access != "" || dir == filepath.Dir(dir) {
+			return access
+		}
+	}
+}
 
 // confinement is the Codex configuration a review runs with: commands may
 // read the worktree (Codex's workspace root), what macOS or Linux needs to
