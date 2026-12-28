@@ -434,7 +434,7 @@ outcome goes against its plan item ID and in the hand-back.
 
 - Every fix is a fixup carrying trailers that name what it answers, in a
   review loop or not; the squash drops them with the fixup's message. They
-  are the only trailers a commit carries.
+  are the only trailers a fixup carries.
 
   ```sh
   git -c commit.gpgsign=false commit --fixup=<commit> \

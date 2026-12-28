@@ -135,8 +135,8 @@ your report for the operator.
   `design` skill before writing the steps: its principles and checks are
   what the design review checks them against.
 - `** Steps`: `*** TODO <step>` headings with `:CUSTOM_ID: S1`, `S2`…; a part's
-  are `P1.S1`, `P1.S2`… Each says what observable result marks it done,
-  which its `verified` evidence then shows. Add one with
+  are `P1.S1`, `P1.S2`… Each says what observable result marks it done.
+  Add one with
   `agent-plan step PLAN --title 'Add the run loop' --text 'Done when ...'
   [--after S1]... [--part P1]`, which gives it the next ID; change its title
   or text with `agent-plan edit PLAN S1 [--title T] [--text TEXT]`. A step
@@ -237,16 +237,23 @@ it, each its own events: `agent-plan log` those you log, `step` and
 and `agent-pr push` and `open` their own `pushed`. The guard denies any
 other write.
 
-```sh
-agent-plan log PLAN --item S1 --kind started
-agent-plan log PLAN --item S1 --kind done --revision HEAD --evidence 'go test ./... passes'
-agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-asserted'
-```
+- The commit that completes a step settles it: its message closes with a
+  `Plan-Step` trailer naming the step, and the commit hook logs the
+  step's `done` with the commit's revision.
 
-- Log `started`, `done` and `verified` for every step, each as it
-  happens: `started` before the step's work, `done` with its evidence
-  once it is done, never in a batch after the commit. `verified` names
-  evidence you observed, never one you expect.
+  ```sh
+  git -c commit.gpgsign=false commit -m 'Add the run loop' --trailer 'Plan-Step: S1'
+  ```
+
+  Write each ID as the plan does (`S2`, a part's `P1.S2`), several
+  separated by spaces or commas; several `Plan-Step` trailers add up. In
+  a part's worktree the trailer names that part's steps, as `P1.S2`. The
+  hook's reply names each `done` it logged, and each ID it logged nothing
+  for with the reason; amend the commit to correct its trailer, and the
+  amended commit logs its own `done`.
+- A step no commit completes (a search, a measurement, a review) takes
+  one call, with evidence you observed:
+  `agent-plan log PLAN --item S3 --kind done --evidence 'go test ./... passes'`.
 - Use `observed` with a summary or evidence to record a finding without
   moving execution state, clearing a pending command or checkpoint, or
   refreshing a stale step. It leaves heading keywords unchanged.
@@ -266,25 +273,25 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   a plan "Unplanned work in" its repository, made where there is none,
   which names the worktree, and the session too when the session had no
   plan; give it a goal and steps, or say in your report which plan the
-  work belongs to. Which step a commit completes stays yours to log.
-- For a step completed by a commit, run `log --revision REF` in its
-  worktree. It resolves the full commit ID, the commit's identity in any
-  repository, and derives the subject; `--kind done` and `verified` take
-  it. Its `REPOSITORY` is a label: origin's GitHub owner/name, else
+  work belongs to.
+- For a commit that completes a step and cannot be amended to name it,
+  run `log --kind done --revision REF` in its worktree. It resolves the
+  full commit ID, the commit's identity in any repository, and derives
+  the subject, as the hook does for a trailer. Its `REPOSITORY` is a
+  label: origin's GitHub owner/name, else
   `local/` and the base name of the repository's main checkout, the same
   from each of its worktrees, each character an owner/name does not take
   replaced by `-`. Matching a commit by its revision ignores the label;
   `status` compares it when a linked plan's done event names a fixup's
   target, where two different labels do not match and an empty one
-  matches any. A supplied `--commit` must match that subject. The commit
-  hook records the same exact identity for the plan or part.
+  matches any. A supplied `--commit` must match that subject.
   `--commit SUBJECT` alone is a subject-only record, useful for existing
   logs but not exact navigation.
 - `git sign-pass` records private rewrite aliases before clearing its
   pending state, including fixups that become one commit. If it cannot
   record them, it warns on stderr and the pass still succeeds; the
   associations then name the unsigned commits. Other rebases
-  have no automatic alias capture. No plan metadata enters commit messages.
+  have no automatic alias capture.
 - `agent-plan commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID]
   [--item ID]` prints exact associations as JSON: owning file and item,
   repository label, original revision, resolved revision and subject,
@@ -332,7 +339,8 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   exits nonzero. Inspect drift with `agent-plan status PLAN`; a current
   property assignment belongs through `set`. Report historical findings
   without rewriting their events.
-- The review pipeline's events are the `review-change` skill's.
+- The review pipeline's events are the `review-change` skill's, each
+  review round's `started` on the review step among them.
 - When you know the plan for a signing hand-back, mint its notification ID
   with `agent-plan sign-id --plan PLAN --branch BRANCH`. `--plan` chooses
   the notification log; `--worktree` and `--base` still name where the pass
@@ -340,7 +348,7 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   worktree.
 
 `agent-plan status PLAN` lists the unsettled steps (neither done,
-verified nor abandoned), those done but not `verified`, the parts ready
+verified nor abandoned), the parts ready
 to start, the steps ready now, what still
 waits on an `:AFTER:` item, keyword, property and structure drift, steps
 started with nothing logged for a day, and commits no `done` or
@@ -348,11 +356,11 @@ started with nothing logged for a day, and commits no `done` or
 as itself or as the one it names, which a plan this one links under
 Related or was carried from may record instead, by such an event whose
 `REPOSITORY` label is the fixup's or is empty on either). For each listed
-commit that completes a step, log it with `--revision REF` in the
-worktree: `done`, or `verified` with its evidence if the step is already
-VERIFIED, where `log` refuses `done`. Otherwise say why none does. A
-legacy subject-only event can still be accounted for with
-`--commit SUBJECT`.
+commit that completes a step, amend it to close with the step's
+`Plan-Step` trailer, or log it with `--revision REF` in the worktree:
+`done`, or `verified` with its evidence if the step is already VERIFIED,
+where `log` refuses `done`. Otherwise say why none does. A legacy
+subject-only event can still be accounted for with `--commit SUBJECT`.
 
 ## Finding it again
 
@@ -372,8 +380,8 @@ with `grep -n '^\*' PLAN` and read that range of lines. Claude Code refuses
 a `sed` with a pattern address, such as `sed -n '/A/,/B/p'`, on a plan.
 
 After a compaction the hooks also add the plan's brief: its goal,
-decisions, ready steps and parts, questions for the operator, steps done but not
-verified, open follow-ups, and a line on any structure drift, which "The
+decisions, ready steps and parts, questions for the operator, open
+follow-ups, and a line on any structure drift, which "The
 plan file" says what to do about. `agent-plan brief PLAN` prints it any
 time.
 Claude Code adds `agent-plan brief PLAN --resume` after a compaction or
@@ -392,8 +400,8 @@ host, linked to that one under Related.
 
 A `handed-back` event on the plan's ID says the plan is finished: it is
 refused while a step is unsettled, and names the step; a part's hand-back
-waits on the part's steps alone. Settle each step first: done, verified,
-or abandoned with its reason. When you stop with steps still open, log no
+waits on the part's steps alone. Settle each step first: done, or
+abandoned with its reason. When you stop with steps still open, log no
 hand-back and leave the plan `working`, so the next session finds it.
 
 Told to go on with a plan another session left, join it before anything
@@ -491,7 +499,7 @@ that. Personal repositories keep the capture-only workflow above.
 
 - **Address:** if inspection shows the follow-up belongs to the current
   goal, add the needed step, implement and verify it on the appropriate
-  branch, then log the follow-up `done` and `verified` with that evidence.
+  branch, then log the follow-up `done` with that evidence.
   Keep unrelated work outside the branch even when the fix is small.
 - **Dismiss:** if it is unnecessary or already resolved, log `abandoned`
   with the evidence. Keep the item and its reason in the record.

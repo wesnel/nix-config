@@ -1,6 +1,6 @@
 ---
 name: agent-spawn
-description: Start another Claude Code or Codex session, with a prompt you write, in a terminal buffer of the operator's Emacs. Use when work should go to a fresh interactive session the operator watches, such as the prompt agent-plan carry prints, rather than to a sub-agent whose result comes back to you.
+description: Start another Claude Code or Codex session, with a prompt you write, in a terminal buffer of the operator's Emacs. Use when work should go to a fresh interactive session the operator watches, such as a further task in a worktree of its own, rather than to a sub-agent whose result comes back to you.
 ---
 
 # Starting a session in the operator's Emacs

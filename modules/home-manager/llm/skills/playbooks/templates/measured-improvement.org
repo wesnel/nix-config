@@ -36,7 +36,7 @@ evidence.
 :AFTER: S3
 :END:
 Add each attempt with =agent-plan step PLAN --after S3=, its hypothesis in
-its text, before trying it. Log an attempt that holds =verified= with its
+its text, before trying it. Log an attempt that holds =done= with its
 before and after numbers as the evidence; revert one that does not and log
 it =abandoned= with its numbers.
 Done when the Goal's stop predicate holds.

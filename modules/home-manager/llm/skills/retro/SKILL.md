@@ -42,9 +42,9 @@ Done when every proposal it returned has an ID, its own or an earlier one's.
 ### What it reads
 
 - The plan: PLAN's file, each part's file (`.P1.org`, `.P2.org` and so
-  on) and the log, the `.log.org` file beside them, read as files (`agent-plan status` syncs the notes repository), for `blocked`
-  and `abandoned` events, steps done more than once, stale steps, commits no
-  step records, and findings settled `fix`.
+  on) and the log, the `.log.org` file beside them, read as files, for
+  `blocked` and `abandoned` events, steps done more than once, stale steps,
+  commits no step records, and findings settled `fix`.
 - The session's transcript, where the harness keeps one (Claude Code's
   `~/.claude/projects/<project>/<session>.jsonl`, Codex's
   `~/.codex/sessions/<date>/rollout-*.jsonl`): refusals, retries and

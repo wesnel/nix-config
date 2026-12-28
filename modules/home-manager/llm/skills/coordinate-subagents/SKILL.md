@@ -353,20 +353,20 @@ Before relaying a report, confirm it:
 - `git -C <worktree> branch --show-current` is the branch, and
   `git -C <worktree> status --short` shows nothing but ignored files.
 - `git -C <worktree> log --format='%h %G? %s%n%b' <base>..<branch>` matches
-  the report: every commit `N`, no trailers but a fixup's `Review-*` ones,
+  the report: every commit `N`, no trailers but a kept commit's
+  `Plan-Step` and a fixup's `Review-*` ones,
   subjects in shape, on the base you named. Read the commits that matter
   with `git show`.
-- `agent-plan status PLAN` shows each of the part's steps done and
-  verified, none of them under keyword drift, and each done step's commit
-  subject is in that log.
+- `agent-plan status PLAN` shows each of the part's steps done, none of
+  them under keyword drift, and each done step's commit subject is in
+  that log.
 - The specific tests it cites pass when you run them; whole suites are left
   to CI and the part's own `git red-check` run.
 
 Accepting a report is logging it, never editing the plan's text: once a
-report passes, log `done` for its part's ID, which marks its heading
-`DONE` and readies the parts that wait for it, then `verified` with the
-checks you ran as evidence, and `handed-back` once the operator has the
-branch. Relay only what you confirmed, and say what you did not. Each
+report passes, log `done` for its part's ID with the checks you ran as
+evidence, which marks its heading `DONE` and readies the parts that wait
+for it, and `handed-back` once the operator has the branch. Relay only what you confirmed, and say what you did not. Each
 question it raises goes through `agent-plan ask`, as the `plan-work`
 skill's "Questions for the operator" says, not into your message.
 
