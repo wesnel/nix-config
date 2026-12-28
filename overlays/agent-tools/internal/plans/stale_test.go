@@ -2,7 +2,6 @@ package plans
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -225,32 +224,17 @@ func TestUnrecordedFixupsOfLinkedPlans(t *testing.T) {
 		}
 		return strings.Join(s.Unrecorded, "; ")
 	}
-	// carried is a plan carried from one whose S4 is done by "Add the
-	// queue", and that plan. Carry also links the plan it carried from
-	// under Related; carried takes that link out, so the plan reaches it
+	// carried is a plan whose CARRIED_FROM names one whose S1 is done by
+	// "Add the queue", and that plan, each written as a carry left it.
+	// Nothing links the two under Related, so the plan reaches the other
 	// only through CARRIED_FROM.
 	carried := func(t *testing.T) (Plan, Plan) {
 		t.Helper()
-		c, old := carryFixture(t)
-		record(t, old, Event{Kind: "done", Item: "S4", Commit: "Add the queue"})
-		made, err := c.Carry(testCtx(t), old.File(), CarryOptions{}, day.Add(time.Hour))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := c.Open(made.Plan)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(p.file(""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := slices.DeleteFunc(strings.Split(string(data), "\n"), func(l string) bool {
-			return strings.Contains(l, "[[id:")
-		})
-		if err := os.WriteFile(p.file(""), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		c := testConfig(t)
+		old := earlier(t, c, "loop", "Add the queue")
+		p := newPlan(t, c, "take")
+		insertUnder(t, old.file(""), ":HOST: box", ":CARRIED_TO: "+p.Name+"\n")
+		insertUnder(t, p.file(""), ":HOST: box", ":CARRIED_FROM: "+old.Name+"\n")
 		return old, p
 	}
 
