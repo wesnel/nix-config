@@ -41,6 +41,12 @@
         man.enable = true;
         mcp-proxy.enable = true;
         otel-collector.enable = true;
+
+        review-watch = {
+          enable = true;
+          organizations = ["ngrok-private"];
+        };
+
         zellij.enable = true;
       };
 
@@ -100,6 +106,33 @@
             $DRY_RUN_CMD ${config.systemd.user.systemctlPath} --user mask --now "$unit"
           done
         '';
+      };
+
+      # The Emacs server agent-spawn starts sessions in, review-watch's among
+      # them. A switch does not restart it, which would end those sessions.
+      services.emacs = {
+        enable = true;
+        package = pkgs.wgn-emacs-nox;
+      };
+
+      # Whoever reaches this server's socket runs Lisp as the operator, and
+      # Claude Code's sandbox on Linux allows every socket a command can
+      # see. It hides /run/user, so the directory Emacs puts the socket in
+      # leads there. Without the link the service does not start.
+      systemd.user.services.emacs.Service = {
+        RuntimeDirectory = "emacs-server";
+        RuntimeDirectoryMode = "0700";
+        # An Emacs started while the service is stopped uses it too.
+        RuntimeDirectoryPreserve = "yes";
+        ExecStartPre = [
+          "${pkgs.coreutils}/bin/mkdir -p %h/.emacs.d/var"
+          "${pkgs.coreutils}/bin/ln -sfnT %t/emacs-server %h/.emacs.d/var/server"
+        ];
+      };
+
+      wgn.home.llm.agentSpawn = {
+        enable = true;
+        emacsclient = "${config.services.emacs.package}/bin/emacsclient";
       };
 
       services.gpg-agent.enable = lib.mkForce false;

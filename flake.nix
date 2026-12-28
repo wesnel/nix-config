@@ -185,6 +185,7 @@
       ./modules/home-manager/otel-collector
       ./modules/home-manager/photos
       ./modules/home-manager/python
+      ./modules/home-manager/review-watch
       ./modules/home-manager/slack
       ./modules/home-manager/sway
       ./modules/home-manager/tex
@@ -750,6 +751,75 @@
           done
           touch $out
         '';
+
+      # devbox's review watcher acts in ngrok-private alone, and no allowlist
+      # that is empty or missing evaluates. Its timer runs the poll that
+      # devbox's agent-tools holds, whose sessions start in the Emacs that
+      # devbox's own service runs. Such a session is denied every command
+      # devbox's Claude Code runs outside the sandbox. review-watch, unbaked
+      # and switched off so that it reaches neither GitHub nor Emacs, polls
+      # with the config.json devbox writes. devbox's configuration builds
+      # x86_64-linux derivations, so only that system has this check.
+      checks.${
+        if system == "x86_64-linux"
+        then "review-watch"
+        else null
+      } = let
+        inherit (pkgs) lib;
+        home = self.homeConfigurations.devbox;
+        devbox = home.config;
+        units = devbox.systemd.user;
+        evaluates = organizations:
+          (builtins.tryEval (builtins.deepSeq
+            (home.extendModules {
+              modules = [{wgn.home.review-watch.organizations = lib.mkForce organizations;}];
+            })
+            .config.wgn.home.review-watch.organizations
+            true))
+          .success;
+        denied =
+          builtins.elemAt (builtins.match ''.*"--disallowedTools",(.*)"--settings".*''
+            (builtins.readFile ./overlays/agent-tools/internal/reviewwatch/session.go))
+          0;
+        isDenied = command: let
+          words = lib.splitString " " command;
+        in
+          lib.any (n: lib.hasInfix "Bash(${lib.concatStringsSep " " (lib.take n words)} *)" denied)
+          (lib.range 1 (builtins.length words));
+        unsandboxed =
+          builtins.filter
+          (command: !isDenied command)
+          devbox.wgn.home.claude.settings.sandbox.excludedCommands;
+      in
+        assert lib.assertMsg (unsandboxed == [])
+        "review-watch: a review session may run these outside the sandbox; deny them in internal/reviewwatch/session.go: ${toString unsandboxed}";
+        assert lib.assertMsg (evaluates ["ngrok-private"] && !evaluates [] && !evaluates ["ngrok-private/repo"])
+        "review-watch: an empty organization allowlist, or one naming a repository, evaluates";
+        assert lib.assertMsg (lib.toList units.services.review-watch.Service.ExecStart == ["${lib.getExe' devbox.wgn.home.llm.agentTools "review-watch"} poll"])
+        "review-watch: its service does not run devbox's own review-watch poll";
+        assert lib.assertMsg (units.timers.review-watch.Timer.OnCalendar == "*:0/5" && builtins.elem "timers.target" units.timers.review-watch.Install.WantedBy)
+        "review-watch: no enabled timer polls every 5 minutes";
+        assert lib.assertMsg (units.services.emacs.Service.Type == "notify" && builtins.elem "emacs.service" units.services.review-watch.Unit.After)
+        "review-watch: a poll can start before Emacs is ready for it";
+        assert lib.assertMsg (devbox.wgn.home.llm.agentSpawn.emacsclient == "${devbox.services.emacs.package}/bin/emacsclient")
+        "review-watch: devbox runs no Emacs service, or agent-spawn another Emacs's emacsclient";
+        assert lib.assertMsg (lib.hasPrefix "${devbox.home.homeDirectory}/.emacs.d/var/server/" devbox.home.sessionVariables.EMACS_SOCKET_NAME
+          && lib.any (lib.hasSuffix "/bin/ln -sfnT %t/emacs-server %h/.emacs.d/var/server") units.services.emacs.Service.ExecStartPre)
+        "review-watch: the Emacs server's socket is outside /run/user, where a sandboxed command reaches it";
+          pkgs.runCommand "review-watch" {
+            nativeBuildInputs = [pkgs.jq agentTools];
+            AGENT_TOOLS_CONFIG = devbox.xdg.configFile."agent-tools/config.json".source;
+          } ''
+            export HOME=$TMPDIR/home
+            jq -e '.reviewWatch.organizations == ["ngrok-private"]' "$AGENT_TOOLS_CONFIG" >/dev/null || {
+              echo "review-watch: devbox's allowlist is not ngrok-private alone:" >&2
+              jq .reviewWatch "$AGENT_TOOLS_CONFIG" >&2
+              exit 1
+            }
+            review-watch off
+            review-watch poll
+            touch $out
+          '';
 
       # Every playbook template, as agent-plan's built-in templates, starts a
       # plan: `agent-plan new --template` accepts it, its first step is ready,
