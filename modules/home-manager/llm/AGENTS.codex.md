@@ -40,9 +40,10 @@ The `worktree` field is where the command runs; `target_worktree` (or
 `target_worktrees` for `new`) names the worktree the operation records.
 Plan reads without a named MCP tool remain shell commands. Ownership changes (`agent-plan own`)
 remain shell commands because they control the edit guard. Shell plan
-writes require explicit escalation. Beyond catalogued reads, routine plan tools
-and enabled agent spawning and scoped staging, server tools ask before each call except those
-preapproved in a review-loop session; a declined one is a refusal.
+writes require explicit escalation. Reads, plan tools, reviews, a pull
+request's status and wait, task-worktree creation, and enabled agent spawning
+and scoped staging run without asking; other server tools ask before each call
+except those preapproved in a review-loop session; a declined one is a refusal.
 
 Where enabled, use `git_stage` with the owned task worktree and explicit
 literal paths. Omit `authorization`: the trusted hook supplies the one-use

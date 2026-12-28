@@ -697,19 +697,18 @@ in {
     # starts it as a process of its own, outside that sandbox, with only
     # its core environment (HOME, PATH, TMPDIR and the like) and the
     # variables env_vars names: a review loop's, which agent-pr holds its
-    # writes to, and the spawn depth agent_spawn counts from. Named routine
-    # plan tools and catalogued reads are preapproved, and agent_spawn where
-    # wgn.home.llm.agentSpawn enables it, as Claude Code runs agent-spawn
-    # without asking. Validated gitStage enables its scoped staging tool;
-    # review-loop preapproves its own tools for its session. Other calls prompt.
-    # A PermissionRequest hook cannot answer
-    # those prompts.
+    # writes to, and the spawn depth agent_spawn counts from. The approval
+    # catalogue's read and routine tools are preapproved, as in Claude
+    # Code, and agent_spawn where wgn.home.llm.agentSpawn enables it.
+    # Validated gitStage enables its scoped staging tool; review-loop
+    # preapproves the catalogue's loop tools for its session. Other calls
+    # prompt. A PermissionRequest hook cannot answer those prompts.
     # tool_timeout_sec covers an agent-review run of several reviewers.
     # Merged into the config.toml Codex writes, the entry replaced whole.
     (let
+      inherit (config.wgn.home.llm.agentTools) approvedTools;
       approvals =
-        genAttrs config.wgn.home.llm.agentTools.routinePlanTools (_: {approval_mode = "approve";})
-        // genAttrs config.wgn.home.llm.agentTools.readOnlyTools (_: {approval_mode = "approve";})
+        genAttrs (approvedTools.read ++ approvedTools.routine) (_: {approval_mode = "approve";})
         // optionalAttrs config.wgn.home.llm.agentSpawn.enable {agent_spawn.approval_mode = "approve";}
         // optionalAttrs cfg.gitStage {git_stage.approval_mode = "approve";};
       opsServer = {
@@ -749,7 +748,7 @@ in {
             # hasInfix takes no string naming a store path.
             && hasInfix (unsafeDiscardStringContext (escapeShellArg servers))
             (unsafeDiscardStringContext config.home.activation.codexOpsServer.data);
-          message = "wgn.home.codex: only catalogued reads, routine plan tools, and enabled spawn/staging tools are preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
+          message = "wgn.home.codex: only the approval catalogue's read and routine tools, and enabled spawn/staging tools, are preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
         }
       ];
     })

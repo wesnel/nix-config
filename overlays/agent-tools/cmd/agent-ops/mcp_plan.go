@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	_ "embed"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -17,27 +15,8 @@ import (
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// This catalog supplies Codex's routine plan-tool approvals. It names
-// plan tools alone, and does not decide which the server has: every plan
-// tool is served.
-//
-//go:embed plan-tools.json
-var routinePlanToolsJSON []byte
-
 func init() {
-	var names []string
-	if err := json.Unmarshal(routinePlanToolsJSON, &names); err != nil {
-		panic(err)
-	}
-	available := planTools(planTool)
-	seen := map[string]bool{}
-	for _, name := range names {
-		if !slices.ContainsFunc(available, func(t mcpTool) bool { return t.name == name }) || seen[name] {
-			panic("invalid routine plan tool: " + name)
-		}
-		seen[name] = true
-	}
-	mcpTools = append(mcpTools, available...)
+	mcpTools = append(mcpTools, planTools(planTool)...)
 }
 
 // planTool runs only the sibling shipped with this server, even when the

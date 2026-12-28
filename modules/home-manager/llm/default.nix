@@ -1243,6 +1243,7 @@ in {
       ++ [cfg.agentTools]
       ++ optional cfg.prLoop.enable (import ./review-loop.nix {
         inherit lib pkgs;
+        loopTools = cfg.agentTools.approvedTools.loop;
       });
   };
 }

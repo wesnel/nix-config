@@ -301,14 +301,16 @@ command, approved or not, so in Codex `agent-pr`'s GitHub commands and
 starts as a process of its own outside that sandbox, registered as
 `agent_ops`. Its tools take typed arguments. Tools operating on a checkout
 take a worktree; `github_*` reads take repository or profile inputs instead.
-Routine `agent-plan` tools use inline text and
-the CLI's plan-directory checks; Codex preapproves their explicit catalog
-in `overlays/agent-tools/cmd/agent-ops/plan-tools.json`. Ownership reassignment
-(`agent-plan own`) remains an approved shell command because it changes
-the edit guard's worktree boundary. Codex also preapproves the audited reads in
-`read-tools.json`, plus agent spawning and scoped staging where enabled. Other server tools prompt,
-with file inputs confined to the worktree. A Codex review loop preapproves its named agent_ops
-tools for that session. Shell plan writes also prompt.
+`agent-plan` tools use inline text and the CLI's plan-directory checks.
+Ownership reassignment (`agent-plan own`) remains an approved shell command
+because it changes the edit guard's worktree boundary. The approval
+catalogue, `overlays/agent-tools/cmd/agent-ops/approved-tools.json`, gives
+each tool that runs without a prompt a class: Codex preapproves its `read`
+and `routine` tools (the audited reads, the plan tools, reviews, a pull
+request's status and wait, and task-worktree creation), plus agent spawning
+and scoped staging where enabled, and a review loop preapproves its `loop`
+tools for that session. Other server tools prompt, with file inputs
+confined to the worktree. Shell plan writes also prompt.
 Its `git_stage` tool stages literal paths in a task worktree the caller
 owns without giving commands write access to the shared Git metadata: the
 guard's hook adds a one-use grant to the call, the server checks it and
@@ -936,7 +938,7 @@ listed server's inventory are denied until reviewed.
 Every tool of a server it does not list asks you first in Claude
 Code, and is denied in Codex and to reviewers, but for `agent_ops`
 (`agent-ops mcp`): the guard delegates approvals to Codex, which preapproves
-the routine plan-tool and read catalogues, plus enabled agent spawning and scoped staging, and
+the approval catalogue's read and routine tools, plus enabled agent spawning and scoped staging, and
 prompts for other calls outside a Codex review-loop session. For `git_stage`
 the guard answers `allow` with the call's grant added after checking task-worktree
 ownership. Each

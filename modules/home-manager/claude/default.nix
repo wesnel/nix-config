@@ -934,7 +934,13 @@ in {
           ++ optional config.wgn.home.codex.enable "Bash(codex queue *)"
           ++ map (w: "Bash(${sub "agent-plan" w})") agentPlanWrites
           ++ map (s: "Bash(${sub "plan-dash" s})") llm.planMirrorCommands
-          ++ mcpRules.allow;
+          ++ mcpRules.allow
+          # The agent_ops tools the approval catalogue has Claude Code run
+          # without asking; every other one prompts.
+          ++ map (tool: "mcp__agent_ops__${tool}") (
+            (with config.wgn.home.llm.agentTools.approvedTools; read ++ routine ++ claude)
+            ++ optional config.wgn.home.llm.agentSpawn.enable "agent_spawn"
+          );
 
         # The auto-mode classifier judges intent, so it also stops a rule
         # broken where the guard cannot see, as through a script; the guard

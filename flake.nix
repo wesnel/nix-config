@@ -1926,7 +1926,8 @@
           rootFailures = builtins.toJSON rootFailures;
           inherit outbox;
           mcp = builtins.readFile ./overlays/agent-tools/internal/guard/mcp.json;
-          passAsFile = ["settings" "mcp" "codex" "cacheWrites"];
+          approved = builtins.readFile ./overlays/agent-tools/cmd/agent-ops/approved-tools.json;
+          passAsFile = ["settings" "mcp" "approved" "codex" "cacheWrites"];
           reviewerSettings = home.wgn.home.llm.delegate.settings;
           gatewayReviewerSettings = customGateway.wgn.home.llm.delegate.settings;
           subscriptionReviewerSettings = customSubscription.wgn.home.llm.delegate.settings;
@@ -2022,6 +2023,18 @@
           check '. as $s | "gh-read *"
             | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
               ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # The agent_ops tools that run without a prompt are the approval
+          # catalogue's read, routine and claude classes and agent_spawn:
+          # a review loop's tools, and every other, prompt.
+          check --slurpfile approved "$approvedPath" '. as $s
+            | ($approved[0] | .read + .routine + .claude + ["agent_spawn"] | map("mcp__agent_ops__" + .)) as $want
+            | ($s.permissions.allow | map(select(startswith("mcp__agent_ops__")))) as $got
+            | (($want - $got)[] | "agent_ops tool not allowed: \(.)"),
+              (($got - $want)[] | "agent_ops tool allowed outside the approval catalogue: \(.)")'
+          check '. as $s | ("github_pr_view", "agent_plan_log", "agent_review", "trash_scratch") | "mcp__agent_ops__" + .
+            | select(. as $r | $s.permissions.allow | index([$r]) == null) | "agent_ops tool not allowed: \(.)"'
+          check '.permissions.allow[] | select(. == "mcp__agent_ops__agent_pr_push" or . == "mcp__agent_ops__agent_pr_open")
+            | "agent_ops write allowed outside a review loop: \(.)"'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("^(Bash\\()?codex( |\\))") and (test("^(Bash\\()?codex queue \\*\\)?$") | not))
             | "codex escapes the sandbox beyond queue: \(.)"'
           check '(.sandbox.excludedCommands[], .permissions.allow[]) | select(test("emacsclient"))

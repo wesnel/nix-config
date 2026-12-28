@@ -4,43 +4,20 @@
 # on. `claude-review-loop` is `review-loop --harness claude`, by the name it
 # is run as. The guard refuses both, and any setting of PR_LOOP_SESSION or
 # PR_LOOP_PUSH, to agents.
+#
+# loopTools are the agent_ops tools a loop runs without asking beyond those
+# every session does: the loop class of agent-tools' approval catalogue.
 {
   lib,
   pkgs,
+  loopTools,
 }: let
-  loopTools = [
-    "agent_pr_ci"
-    "agent_pr_draft_comment"
-    "agent_pr_end"
-    "agent_pr_link"
-    "agent_pr_list"
-    "agent_pr_logs"
-    "agent_pr_merge_preview"
-    "agent_pr_publication_status"
-    "agent_pr_open"
-    "agent_pr_push"
-    "agent_pr_reply"
-    "agent_pr_request"
-    "agent_pr_sign_check"
-    "agent_pr_stack"
-    "agent_pr_status"
-    "agent_pr_threads"
-    "agent_pr_wait"
-    "agent_review"
-    "agent_review_ask"
-    "agent_review_settle"
-    "agent_review_show"
-    "github_file"
-    "github_pr_diff"
-    "github_pr_view"
-    "github_profile"
-  ];
   approvalArgs = lib.concatMapStringsSep " " (tool: "-c ${lib.escapeShellArg "mcp_servers.agent_ops.tools.${tool}.approval_mode=\"approve\""}") loopTools;
   # "$defaults" is literal: Claude Code splices its own auto-mode rules in
   # there.
   claudeSettings = builtins.toJSON {
     env.PR_LOOP_SESSION = "1";
-    permissions.allow = ["Bash(agent-pr *)"];
+    permissions.allow = ["Bash(agent-pr *)"] ++ map (tool: "mcp__agent_ops__${tool}") loopTools;
     autoMode.environment = [
       "$defaults"
       "This is the operator's review-loop session over the pull requests it was started for. Its GitHub writes go through `agent-pr`; pushing requires the loop's explicit permission, PR_LOOP_PUSH."
@@ -141,7 +118,10 @@
         [[ "$(sed -n 1,3p <<<"$out_")" == $'1\n0\n--settings' ]]
         [[ ! -e gh-calls ]]
         jq -e '.env == {PR_LOOP_SESSION: "1", PR_LOOP_PUSH: "0"}
-          and .permissions.allow == ["Bash(agent-pr *)"]
+          and .permissions.allow == ["Bash(agent-pr *)",
+            "mcp__agent_ops__agent_pr_open", "mcp__agent_ops__agent_pr_push", "mcp__agent_ops__agent_pr_link",
+            "mcp__agent_ops__agent_pr_request", "mcp__agent_ops__agent_pr_reply", "mcp__agent_ops__agent_pr_resolve",
+            "mcp__agent_ops__agent_pr_draft_comment", "mcp__agent_ops__agent_pr_sign_check", "mcp__agent_ops__agent_pr_end"]
           and .autoMode.environment[0] == "$defaults"' <<<"$(sed -n 4p <<<"$out_")"
         [[ "$(sed -n 5,7p <<<"$out_")" == $'--permission-mode\nauto\n/review-loop 12 #13' ]]
       done
@@ -153,10 +133,8 @@
         expected=$(printf '%s\n' 1 "$push" --no-daemon \
           -c 'shell_environment_policy.set.PR_LOOP_SESSION="1"' \
           -c "shell_environment_policy.set.PR_LOOP_PUSH=\"$push\"")
-        for tool in agent_pr_ci agent_pr_draft_comment agent_pr_end agent_pr_link agent_pr_list agent_pr_logs agent_pr_merge_preview agent_pr_publication_status \
-          agent_pr_open agent_pr_push agent_pr_reply agent_pr_request agent_pr_sign_check agent_pr_stack \
-          agent_pr_status agent_pr_threads agent_pr_wait agent_review agent_review_ask agent_review_settle \
-          agent_review_show github_file github_pr_diff github_pr_view github_profile; do
+        for tool in agent_pr_open agent_pr_push agent_pr_link agent_pr_request agent_pr_reply agent_pr_resolve \
+          agent_pr_draft_comment agent_pr_sign_check agent_pr_end; do
           expected+=$(printf '\n%s\n%s' -c "mcp_servers.agent_ops.tools.$tool.approval_mode=\"approve\"")
         done
         expected+=$(printf '\n%s' "\$review-loop Run the operator's review loop on these pull requests: 12 #13")
