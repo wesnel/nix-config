@@ -143,7 +143,5 @@ host's plans; one waiting on an `AFTER` item is in neither.
 ## /retro
 
 When the operator types /retro, run a full retro, then present the plan's
-open proposals: follow
-the `questions` skill with `retro` as its one KIND. In Claude Code, where
-that skill only the operator can load, read
-`~/.claude/skills/questions/SKILL.md` and follow it.
+open proposals: load the `questions` skill and follow it with `retro` as
+its one KIND.
