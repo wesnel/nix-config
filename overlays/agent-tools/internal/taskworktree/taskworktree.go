@@ -9,7 +9,6 @@ package taskworktree
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/wesnel/agent-tools/internal/claudesession"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
@@ -73,11 +73,7 @@ type Sessions struct {
 // ClaudeSessions are the sessions Claude Code records under $HOME in e,
 // checked for life with signal 0.
 func ClaudeSessions(e env.Env) Sessions {
-	s := Sessions{Alive: running}
-	if home := e.Get("HOME"); home != "" {
-		s.Dir = filepath.Join(home, ".claude", "sessions")
-	}
-	return s
+	return Sessions{Dir: claudesession.Dir(e), Alive: running}
 }
 
 // running reports whether process pid exists. EPERM says it does, though
@@ -95,31 +91,19 @@ type session struct {
 }
 
 // in is each live session whose working directory is worktree or inside
-// it, but not inside except, where except is not empty, by process ID.
-// Claude Code's record format is its own and undocumented, so a record
-// that does not parse is skipped, as is a missing Dir.
+// it, but not inside except, where except is not empty, by process ID. A
+// record claudesession cannot read is skipped, as is a missing Dir.
 func (s Sessions) in(worktree, except string) []session {
 	if s.Dir == "" || s.Alive == nil {
 		return nil
 	}
-	files, _ := filepath.Glob(filepath.Join(s.Dir, "*.json"))
 	worktree = resolved(worktree)
 	if except != "" {
 		except = resolved(except)
 	}
 	var found []session
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		var r struct {
-			PID       int    `json:"pid"`
-			SessionID string `json:"sessionId"`
-			Cwd       string `json:"cwd"`
-			Name      string `json:"name"`
-		}
-		if json.Unmarshal(data, &r) != nil || r.PID <= 0 || !filepath.IsAbs(r.Cwd) {
+	for _, r := range claudesession.Records(s.Dir) {
+		if !filepath.IsAbs(r.Cwd) {
 			continue
 		}
 		cwd := resolved(r.Cwd)

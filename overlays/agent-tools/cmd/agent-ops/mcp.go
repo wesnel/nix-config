@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wesnel/agent-tools/internal/claudesession"
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
@@ -578,21 +579,50 @@ func answer(ctx context.Context, m rpcMessage) (any, map[string]any) {
 	return nil, map[string]any{"code": -32601, "message": "no method " + m.Method}
 }
 
-// callTool runs tool name with args, for the Codex thread threadID, in its
-// worktree. Its result holds what the command printed on stdout, then its
-// exit status and stderr; it is an error where the command failed or
-// refused, not where its status reports a finding, a timeout or checks
-// that never ran (3 and 4).
-func callTool(ctx context.Context, name string, raw map[string]any, threadID string) map[string]any {
-	refused := func(err error) map[string]any {
-		return map[string]any{"isError": true, "content": []any{map[string]any{"type": "text",
-			"text": "agent-ops mcp: refused: " + err.Error()}}}
+// asCaller is e naming the session a call came from and no other: the
+// Codex thread threadID where the call carries one, as Codex's calls do,
+// and otherwise the Claude Code session of the process that started this
+// server, where it has one.
+//
+// The session variables this server started with are never the answer:
+// Claude Code starts it once and keeps it through /clear and a resume,
+// each of which gives the harness a new session, so the calling session is
+// read from the harness's own record at each call. A call with neither
+// names no session: an ID from before a clear names the conversation the
+// operator left, and the plan it worked on.
+func asCaller(e env.Env, threadID string) env.Env {
+	e = e.Without("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+	if threadID != "" {
+		return e.Set("CODEX_THREAD_ID=" + threadID)
 	}
+	if id := claudesession.Caller(claudesession.Dir(e), claudesession.Running, os.Getppid()); id != "" {
+		return e.Set("CLAUDE_CODE_SESSION_ID=" + id)
+	}
+	return e
+}
+
+// refused is the result of a call the server did not run, for err.
+func refused(err error) map[string]any {
+	return map[string]any{"isError": true, "content": []any{map[string]any{"type": "text",
+		"text": "agent-ops mcp: refused: " + err.Error()}}}
+}
+
+// callTool is the result of calling tool name with arguments raw, for the
+// Codex thread threadID where the call carries one.
+func callTool(ctx context.Context, name string, raw map[string]any, threadID string) map[string]any {
 	i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.name == name })
 	if i < 0 {
 		return refused(fmt.Errorf("no tool %s", name))
 	}
-	t := mcpTools[i]
+	return mcpTools[i].call(ctx, raw, threadID)
+}
+
+// call runs t with arguments raw, for the Codex thread threadID where the
+// call carries one, in its worktree. Its result holds what the command
+// printed on stdout, then its exit status and stderr; it is an error where
+// the command failed or refused, not where its status reports a finding, a
+// timeout or checks that never ran (3 and 4).
+func (t mcpTool) call(ctx context.Context, raw map[string]any, threadID string) map[string]any {
 	args, worktree, err := t.check(raw)
 	if err != nil {
 		return refused(err)
@@ -619,18 +649,13 @@ func callTool(ctx context.Context, name string, raw map[string]any, threadID str
 		args["worktree"] = worktree
 	}
 	// The call runs in the worktree, and what it runs takes it for the
-	// Codex session's own, as the commands Codex runs do: in the Env of
-	// its context, leaving this process's own as they were.
+	// calling session's own, as the commands that session runs do: in the
+	// Env of its context, leaving this process's own as they were.
 	e := env.From(ctx)
 	if worktree != "" {
 		e = e.In(worktree)
 	}
-	if threadID != "" {
-		e = e.Set("CODEX_THREAD_ID=" + threadID)
-	} else {
-		e = e.Without("CODEX_THREAD_ID")
-	}
-	ctx = env.With(ctx, e)
+	ctx = env.With(ctx, asCaller(e, threadID))
 	var stdout, stderr bytes.Buffer
 	code := t.run(ctx, t.argv(args), &stdout, &stderr)
 	return map[string]any{"isError": code != 0 && code != 3 && code != 4, "content": []any{

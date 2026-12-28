@@ -689,3 +689,74 @@ func TestCallTool(t *testing.T) {
 		t.Errorf("the call left CODEX_THREAD_ID=%q (set %v) in this process", now, set)
 	}
 }
+
+// TestCallSession checks which session a tool runs as, which is the one
+// agent-plan and the rest take from their environment. The server's
+// harness is this test's parent, the process that started it, so its
+// record under a home of the test's own is the calling session's.
+func TestCallSession(t *testing.T) {
+	t.Parallel()
+	// probe prints the session its command would take for its own, and
+	// each variable that names one.
+	probe := mcpTool{name: "probe", noWorktree: true,
+		argv: func(mcpArgs) []string { return nil },
+		run: func(ctx context.Context, _ []string, stdout, _ io.Writer) int {
+			e := env.From(ctx)
+			harness, id := plans.EnvSession(e)
+			fmt.Fprintf(stdout, "session=%s:%s claude=%s codex=%s", harness, id,
+				e.Get("CLAUDE_CODE_SESSION_ID"), e.Get("CODEX_THREAD_ID"))
+			return 0
+		}}
+	live, dead := time.Now(), time.Unix(1, 0)
+	cases := []struct {
+		name string
+		// written is when the harness's record was last written, zero for
+		// a harness with none.
+		written  time.Time
+		threadID string
+		want     string
+	}{
+		{"the session in the harness's record, not the one the server started with", live, "",
+			"session=claude:now claude=now codex="},
+		{"no session where the harness has no record", time.Time{}, "",
+			"session=: claude= codex="},
+		{"no session where the record is older than the harness, so another process's", dead, "",
+			"session=: claude= codex="},
+		{"the Codex thread a call carries, whatever record there is", live, "thread-1",
+			"session=codex:thread-1 claude= codex=thread-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if !tc.written.IsZero() {
+				sessions := filepath.Join(home, ".claude", "sessions")
+				if err := os.MkdirAll(sessions, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(sessions, fmt.Sprintf("%d.json", os.Getppid()))
+				record := fmt.Sprintf(`{"pid": %d, "sessionId": "now", "cwd": %q}`, os.Getppid(), home)
+				if err := os.WriteFile(file, []byte(record), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(file, tc.written, tc.written); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The server's own environment names the session and thread
+			// its harness started it in, which a clear or a resume has
+			// since replaced.
+			ctx := env.With(t.Context(), env.New(home, "HOME="+home,
+				"CLAUDE_CODE_SESSION_ID=at-start", "CODEX_THREAD_ID=at-start"))
+			r := probe.call(ctx, map[string]any{}, tc.threadID)
+			content, _ := r["content"].([]any)
+			if len(content) == 0 {
+				t.Fatalf("the call gave no output: %v", r)
+			}
+			first, _ := content[0].(map[string]any)
+			if got := first["text"]; got != tc.want {
+				t.Errorf("the tool ran as %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
