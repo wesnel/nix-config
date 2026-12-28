@@ -598,22 +598,27 @@ in {
             "~/git/**/.env.*"
             "${cfg.sandbox.worktrees}/**/.env"
             "${cfg.sandbox.worktrees}/**/.env.*"
-            # Browser profiles, 1Password and shell histories.
+          ]
+          # Browser profiles and 1Password.
+          ++ optionals pkgs.stdenv.hostPlatform.isDarwin [
             "~/Library/Application Support/Google/Chrome"
             "~/Library/Application Support/BraveSoftware"
             "~/Library/Application Support/Firefox"
             "~/Library/Safari"
             "~/Library/Containers/com.apple.Safari"
+            "~/Library/Application Support/zen"
+            "~/Library/Application Support/1Password"
+            "~/Library/Group Containers/2BUA8C4S2C.com.1password"
+          ]
+          ++ [
             "~/.config/google-chrome"
             "~/.config/chromium"
             "~/.mozilla"
-            "~/Library/Application Support/zen"
             "~/.zen"
             "~/.config/zen"
             "~/.var/app/app.zen_browser.zen"
-            "~/Library/Application Support/1Password"
-            "~/Library/Group Containers/2BUA8C4S2C.com.1password"
             "~/.config/1Password"
+            # Shell histories.
             "~/.local/share/fish/fish_history"
             "~/.zsh_history"
             "~/.zsh_sessions"

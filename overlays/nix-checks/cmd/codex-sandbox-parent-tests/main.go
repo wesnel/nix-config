@@ -21,7 +21,7 @@ func main() {
 		os.Exit(2)
 	}
 	c := &check.Checker{}
-	parents := []string{".aws", ".var/app", "Library/Application Support", "Library/Containers", "Library/Group Containers", ".local/share/fish"}
+	parents := []string{".aws", ".var/app", ".local/share/fish"}
 	for _, state := range []string{"absent", "directory", "symlink", "file"} {
 		home := c.TempDir("", "codex-sandbox-parent-")
 		cargo := filepath.Join(home, ".cargo")
@@ -64,7 +64,7 @@ func main() {
 				continue
 			}
 			c.Run(run(false))
-			for _, unexpected := range []string{"git/**", ".claude/worktrees/**", "run"} {
+			for _, unexpected := range []string{"git/**", ".claude/worktrees/**", "run", "Library"} {
 				if _, err := os.Lstat(filepath.Join(home, unexpected)); !os.IsNotExist(err) {
 					c.Fatalf("activation created excluded deny parent %s: %v", unexpected, err)
 				}
