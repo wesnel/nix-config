@@ -375,6 +375,10 @@ anything else, then read it, load the skills its `SKILLS` names, and run
   one given instead.
 - A sub-agent's task names its plan and part.
 
+Read a plan with the file-reading tool; for one section, list the headings
+with `grep -n '^\*' PLAN` and read that range of lines. Claude Code refuses
+a `sed` with a pattern address, such as `sed -n '/A/,/B/p'`, on a plan.
+
 After a compaction the hooks also add the plan's brief: its goal,
 decisions, ready steps and parts, questions for the operator, steps done but not
 verified, open follow-ups, and a line on any structure drift, which "The
