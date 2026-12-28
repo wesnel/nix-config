@@ -937,9 +937,12 @@ confirmation policy. Reviewers get reads alone, and tools absent from a
 listed server's inventory are denied until reviewed.
 Every tool of a server it does not list asks you first in Claude
 Code, and is denied in Codex and to reviewers, but for `agent_ops`
-(`agent-ops mcp`): the guard delegates approvals to Codex, which preapproves
-the approval catalogue's read and routine tools, plus enabled agent spawning and scoped staging, and
-prompts for other calls outside a Codex review-loop session. For `git_stage`
+(`agent-ops mcp`): the guard leaves a main session's call to its harness's
+permission rules, which preapprove the approval catalogue's tools for that
+harness, plus enabled agent spawning and Codex's scoped staging, and prompt
+for other calls outside a review-loop session. The guard holds `agent_spawn`,
+`git_task_worktree` and `trash_scratch` to the directory the session runs
+in, and checks `trash_scratch`'s paths as the `trash-scratch` command's. For `git_stage`
 the guard answers `allow` with the call's grant added after checking task-worktree
 ownership. Each
 refusal says what to do instead. Each reviewer agent, defined in `modules/home-manager/claude/agents`

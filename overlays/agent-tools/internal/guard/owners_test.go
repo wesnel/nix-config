@@ -391,6 +391,12 @@ func TestOwners(t *testing.T) {
 		{"owner's trash-scratch in main", true, `{"tool_name":"Bash","agent_id":"a1","cwd":"MAIN","tool_input":{"command":"trash-scratch new"}}`, nil},
 		{"owner's trash-scratch sibling", true, `{"tool_name":"Bash","agent_id":"a1","cwd":"LINKED","tool_input":{"command":"trash-scratch SIBLING/new"}}`, nil},
 		{"owner's trash-scratch own file", false, `{"tool_name":"Bash","agent_id":"a1","cwd":"LINKED","tool_input":{"command":"trash-scratch new"}}`, nil},
+		// The trash_scratch tool's paths are fenced as the command's are.
+		{"owner's trash_scratch tool in main", true, `{"tool_name":"mcp__agent_ops__trash_scratch","agent_id":"a1","cwd":"MAIN","tool_input":{"worktree":"MAIN","paths":["new"]}}`, nil},
+		{"owner's trash_scratch tool on a sibling's file", true, `{"tool_name":"mcp__agent_ops__trash_scratch","agent_id":"a1","cwd":"LINKED","tool_input":{"worktree":"LINKED","paths":["new","SIBLING/new"]}}`, nil},
+		// One path, whatever quotes it holds: read as words, it would name
+		// the sibling's file.
+		{"owner's trash_scratch tool on its own file", false, `{"tool_name":"mcp__agent_ops__trash_scratch","agent_id":"a1","cwd":"LINKED","tool_input":{"worktree":"LINKED","paths":["new","x' SIBLING/new '"]}}`, nil},
 		{"owner's rm in the main checkout", true, `{"tool_name":"Bash","agent_id":"a1","cwd":"LINKED","tool_input":{"command":"rm -f MAIN/a.go"}}`, nil},
 		{"owner's dd into the main checkout", true, `{"tool_name":"Bash","agent_id":"a1","cwd":"LINKED","tool_input":{"command":"dd if=/dev/zero of=MAIN/a.go count=1"}}`, []string{"LINKED"}},
 		{"owner's tee into the main checkout", true, `{"tool_name":"Bash","agent_id":"a1","cwd":"LINKED","tool_input":{"command":"echo x | tee MAIN/a.go"}}`, []string{"LINKED"}},

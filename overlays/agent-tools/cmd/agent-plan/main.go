@@ -462,8 +462,9 @@ have (see status) is refused and writes nothing.
                      window statusline recorded is at or above N percent,
                      its reset ahead and seen in the last 5 minutes, denies
                      every call but Read, Grep, Glob, ToolSearch, Skill,
-                     AskUserQuestion, TaskStop, SubagentHandback, agent-plan
-                     alone on a Bash line, and a ScheduleWakeup, or a
+                     AskUserQuestion, TaskStop, SubagentHandback, agent_ops'
+                     agent_plan tools, agent-plan alone on a Bash line,
+                     and a ScheduleWakeup, or a
                      CronCreate pinned to one minute ("M H DoM Mon *"),
                      that fires after the reset, naming the window, its
                      share and its reset (the window that resets last, with
@@ -474,7 +475,8 @@ have (see status) is refused and writes nothing.
                      the same as Codex's PreToolUse hook, from the windows
                      codex-usage recorded: denies every call but
                      update_plan, request_user_input, wait_agent,
-                     close_agent and agent-plan alone on a Bash line, and
+                     close_agent, agent_ops' agent_plan tools and
+                     agent-plan alone on a Bash line, and
                      tells the session to end its turn for the operator to
                      resume, Codex having no tool to schedule that; exits 2
                      where Claude Code's exits 1

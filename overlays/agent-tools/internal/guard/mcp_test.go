@@ -12,8 +12,10 @@ import (
 
 // TestMCPTools covers MCP tools as each harness's hook sends their calls:
 // on a server the guard lists, reads pass, confirmed writes ask where the
-// harness can ask, and every other tool is refused; on any other server,
-// every tool asks in a main session that can ask and is refused elsewhere.
+// harness can ask, and every other tool is refused; on agent-ops mcp, a
+// main session's call gets no decision once it names the session's
+// directory where the tool acts on it; on any other server, every tool
+// asks in a main session that can ask and is refused elsewhere.
 func TestMCPTools(t *testing.T) {
 	t.Parallel()
 	config := filepath.Join(t.TempDir(), "config.json")
@@ -110,18 +112,41 @@ func TestMCPTools(t *testing.T) {
 		{"unlisted plugin server asks", []string{"--baseline"}, claude("mcp__plugin_x_files__write_file"), ask, "mcp.json"},
 		{"unlisted server from Codex", []string{"--baseline"}, codex("mcp__somewhere__get_thing"), deny, "mcp.json"},
 		{"unlisted server from a reviewer", []string{"--reviewer"}, claude("mcp__somewhere__get_thing"), deny, "mcp.json"},
-		// agent-ops mcp delegates confirmation to Codex's per-tool policy.
+		// agent-ops mcp's approvals are each harness's own permission rules.
 		{"ops tool from Codex", []string{"--baseline"}, codex("mcp__agent_ops__agent_pr_push"), "", ""},
-		{"ops tool asks in Claude Code", []string{"--baseline"}, claude("mcp__agent_ops__agent_pr_push"), ask, "confirms each call"},
+		{"ops tool from Claude Code", []string{"--baseline"}, claude("mcp__agent_ops__agent_pr_push"), "", ""},
+		// Another server, which a project could name, is not agent-ops mcp.
+		{"tool on a server named in another case", []string{"--baseline"}, claude("mcp__Agent_Ops__agent_pr_push"), ask, "confirms each call"},
 		{"ops tool from a reviewer", []string{"--reviewer"}, codex("mcp__agent_ops__agent_pr_threads"), deny, "reviewer only reads"},
-		// agent_spawn takes the session's directory as its caller's, so the
-		// worktree it is given must be the one the session runs in.
+		{"ops tool from a Claude Code reviewer", []string{"--reviewer"}, claude("mcp__agent_ops__agent_pr_threads"), deny, "reviewer only reads"},
+		// agent_spawn, git_task_worktree and trash_scratch act on the
+		// directory they run in as the caller's, so the worktree each is
+		// given must be the one the session runs in.
 		{"agent_spawn from the session's directory", []string{"--baseline"},
 			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{"worktree":"/w/repo/"}}`, "", ""},
 		{"agent_spawn naming another worktree", []string{"--baseline"},
 			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{"worktree":"/w/other"}}`, deny, "agent_spawn"},
 		{"agent_spawn naming no worktree", []string{"--baseline"},
 			`{"tool_name":"mcp__agent_ops__agent_spawn","turn_id":"t","cwd":"/w/repo","tool_input":{}}`, deny, "agent_spawn"},
+		{"git_task_worktree from the session's directory", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__git_task_worktree","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","branch":"b","base":"origin/main"}}`, "", ""},
+		{"git_task_worktree naming another worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__git_task_worktree","cwd":"/w/repo","tool_input":{"worktree":"/w/other","branch":"b","base":"origin/main"}}`, deny, "git_task_worktree"},
+		{"git_task_worktree naming another worktree from Codex", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__git_task_worktree","turn_id":"t","cwd":"/w/repo","tool_input":{"worktree":"/w/other","branch":"b","base":"origin/main"}}`, deny, "git_task_worktree"},
+		{"git_task_worktree naming no worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__git_task_worktree","cwd":"/w/repo","tool_input":{"branch":"b","base":"origin/main"}}`, deny, "git_task_worktree"},
+		{"trash_scratch naming another worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/other","paths":["new"]}}`, deny, "trash_scratch"},
+		{"trash_scratch naming no worktree", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"paths":["new"]}}`, deny, "trash_scratch"},
+		// trash_scratch's paths are read as the trash-scratch command's.
+		{"trash_scratch of the Nix store", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":["new","/nix/store"]}}`, deny, "destroy"},
+		{"trash-scratch of the Nix store", []string{"--baseline"},
+			`{"tool_name":"Bash","cwd":"/w/repo","tool_input":{"command":"trash-scratch new /nix/store"}}`, deny, "destroy"},
+		{"trash_scratch of paths it cannot read", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":"new"}}`, deny, "cannot read this call's input"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

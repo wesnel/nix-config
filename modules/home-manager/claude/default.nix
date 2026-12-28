@@ -787,8 +787,9 @@ in {
         recorded in the last five minutes, and that has not reset, is at or
         above it, the PreToolUse hook `agent-plan quota-stop` refuses
         starting sub-agents and every tool call but reading, asking the
-        operator, stopping sub-agents, handing back, `agent-plan` alone on
-        its line, and a ScheduleWakeup or CronCreate that fires after the
+        operator, stopping sub-agents, handing back, the `agent_ops`
+        server's `agent_plan` tools, `agent-plan` alone on its line, and a
+        ScheduleWakeup or CronCreate that fires after the
         reset; its refusal gives the main session the exact call that
         schedules its resume. `agent-review` meanwhile starts no headless
         Claude reviewer, whose settings carry no hooks. Nothing in a session

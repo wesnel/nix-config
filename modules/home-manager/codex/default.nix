@@ -300,7 +300,8 @@ in {
         the last five minutes, and not yet reset, is at or above this share,
         the PreToolUse hook `agent-plan quota-stop --harness codex` refuses
         every tool call but `update_plan`, `request_user_input`,
-        `wait_agent`, `close_agent` and `agent-plan` alone on its line, and
+        `wait_agent`, `close_agent`, the `agent_ops` server's `agent_plan`
+        tools and `agent-plan` alone on its line, and
         tells the session to end its turn for the operator to resume after
         the reset. Codex trusts the hook only once it is approved with
         /hooks, again after this value changes. Nothing in a session lifts

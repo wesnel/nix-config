@@ -125,7 +125,7 @@ func mainIn(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		reason, updatedInput = judgeCall(ctx, in, who)
 		return reason
 	})
-	if in.TurnID != "" && who == baseline && (reason == opsCall || nativeMCPApproval(ctx, in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
+	if in.TurnID != "" && who == baseline && (nativeMCPApproval(ctx, in.ToolName, reason) || in.AgentID == "" && codexTaskOperation(in.ToolName, reason)) {
 		// Proxy calls use native approvals; built-in task operations are allowed.
 		reason = ""
 	}
@@ -201,9 +201,7 @@ func judgeInput(ctx context.Context, in input, who role) string {
 			return reason
 		}
 	}
-	// Codex's git_stage is judged by its worktree's owner, as an edit,
-	// rather than by the approval every other agent_ops call gets.
-	if reason := check(ctx, in.ToolName, in.ToolInput, who, in.Cwd); reason != "" && (reason != opsCall || !codexGitStage(in)) {
+	if reason := check(ctx, in.ToolName, in.ToolInput, who, in.Cwd); reason != "" {
 		return reason
 	}
 	if claudeShell {
@@ -245,25 +243,41 @@ func judgeEdits(ctx context.Context, in input, who role) string {
 	return checkPlanReview(ctx, in, edits, runs, conf)
 }
 
-// agentSpawnTool is agent_ops' agent_spawn, which starts a session in a
-// directory of its caller's repository (internal/agentspawn). It takes its
-// worktree argument as the caller's directory, so that must be the
-// directory the session itself runs in, which the hook is told.
-const agentSpawnTool = "mcp__" + OpsServer + "__agent_spawn"
+// sessionDirTools are agent_ops' tools that take their worktree argument
+// as the caller's own directory, so it must be the directory the session
+// itself runs in, which the hook is told. Each has the rest of its
+// refusal: why, and what to pass.
+var sessionDirTools = map[string]string{
+	// Starts a session in a directory of its caller's repository
+	// (internal/agentspawn).
+	"agent_spawn": "agent-spawn takes it for the caller's. Pass `worktree` as that directory and the new session's directory as `dir`.",
+	// Makes a worktree of its caller's repository (internal/taskworktree).
+	"git_task_worktree": "the new worktree is made in that directory's repository. Pass `worktree` as that directory.",
+	// Trashes untracked files of its caller's worktree (cmd/trash-scratch).
+	"trash_scratch": "trash-scratch takes that directory's untracked files for this session's scratch. " +
+		"Pass `worktree` as that directory, and each path absolute or relative to it.",
+}
 
-// checkAgentSpawn returns why an agent_spawn call whose session runs in
-// dir may not run, or "".
-func checkAgentSpawn(toolInput json.RawMessage, dir string) string {
+// checkSessionDir returns why a call of agent_ops' tool name whose session
+// runs in dir may not run, or "".
+func checkSessionDir(name string, toolInput json.RawMessage, dir string) string {
+	advice, held := sessionDirTools[name]
+	if !held {
+		return ""
+	}
 	var args struct {
 		Worktree string `json:"worktree"`
 	}
 	if json.Unmarshal(toolInput, &args) != nil || args.Worktree == "" || dir == "" ||
 		physical(args.Worktree) != physical(dir) {
-		return fmt.Sprintf("agent_spawn's worktree must be the directory this session runs in, %s, since agent-spawn "+
-			"takes it for the caller's. Pass `worktree` as that directory and the new session's directory as `dir`.", dir)
+		return fmt.Sprintf("%s's worktree must be the directory this session runs in, %s, since %s", name, dir, advice)
 	}
 	return ""
 }
+
+// trashScratchTool is agent_ops' trash_scratch, which the guard reads as
+// the trash-scratch command line it runs (shellCommand).
+const trashScratchTool = "mcp__" + OpsServer + "__trash_scratch"
 
 // gitStageTool is agent_ops' git_stage, which stages files in a worktree
 // only with a grant this hook issues (gitgrant).
@@ -333,13 +347,8 @@ func check(ctx context.Context, tool string, toolInput json.RawMessage, who role
 		}
 		return ""
 	}
-	if tool == agentSpawnTool {
-		if reason := checkAgentSpawn(toolInput, dir); reason != "" {
-			return reason
-		}
-	}
-	if service, name, mcp := mcpTool(tool); mcp {
-		return checkMCP(ctx, service, name, who)
+	if reason := checkMCPCall(ctx, tool, toolInput, who, dir); reason != "" {
+		return reason
 	}
 	checkout := dir // the hook's directory, wherever a command then runs
 	if line, ok, err := shellCommand(tool, toolInput, dir); ok {
@@ -364,6 +373,22 @@ func check(ctx context.Context, tool string, toolInput json.RawMessage, who role
 	return ""
 }
 
+// checkMCPCall returns why a call of tool is refused as an MCP tool's, or
+// "" for another tool and for a call the MCP rules pass: agent-ops mcp's
+// held to the session's directory (checkSessionDir), then checkMCP.
+func checkMCPCall(ctx context.Context, tool string, toolInput json.RawMessage, who role, dir string) string {
+	server, name, mcp := mcpTool(tool)
+	if !mcp {
+		return ""
+	}
+	if server.name == OpsServer {
+		if reason := checkSessionDir(name, toolInput, dir); reason != "" {
+			return reason
+		}
+	}
+	return checkMCP(ctx, server, name, who)
+}
+
 // shellLine is the command line a shell tool's call runs: text, run in dir,
 // in the background when background is set. typed marks text written into
 // a running session (write_stdin), which may be a shell anywhere: dir is
@@ -378,7 +403,8 @@ type shellLine struct {
 // background with run_in_background, and Monitor, which runs a command as
 // Bash does in the background; Codex's exec_command, local_shell
 // (localShellLine), and write_stdin, which types chars into a session
-// exec_command started, where a sleep holds nothing. ok is false for
+// exec_command started, where a sleep holds nothing; and agent_ops'
+// trash_scratch (trashScratchLine). ok is false for
 // another tool; err says the input could not be read.
 func shellCommand(tool string, toolInput json.RawMessage, dir string) (line shellLine, ok bool, err error) {
 	switch tool {
@@ -397,6 +423,9 @@ func shellCommand(tool string, toolInput json.RawMessage, dir string) (line shel
 		return shellLine{text: args.Command, dir: dir, background: true}, true, err
 	case "local_shell":
 		line, err = localShellLine(toolInput, dir)
+		return line, true, err
+	case trashScratchTool:
+		line, err = trashScratchLine(toolInput, dir)
 		return line, true, err
 	case "write_stdin":
 		var args struct {
@@ -428,11 +457,33 @@ func localShellLine(toolInput json.RawMessage, dir string) (shellLine, error) {
 		err := json.Unmarshal(args.Command, &text)
 		return shellLine{text: text, dir: dir}, err
 	}
+	return shellLine{text: quotedLine(argv), dir: dir}, nil
+}
+
+// trashScratchLine is the command line agent_ops' trash_scratch runs:
+// trash-scratch with its paths as its arguments, in its worktree.
+func trashScratchLine(toolInput json.RawMessage, dir string) (shellLine, error) {
+	var args struct {
+		Worktree string   `json:"worktree"`
+		Paths    []string `json:"paths"`
+	}
+	if err := json.Unmarshal(toolInput, &args); err != nil {
+		return shellLine{}, err
+	}
+	if filepath.IsAbs(args.Worktree) {
+		dir = args.Worktree
+	}
+	return shellLine{text: quotedLine(append([]string{"trash-scratch"}, args.Paths...)), dir: dir}, nil
+}
+
+// quotedLine is the command line that runs argv, each argument quoted
+// whole.
+func quotedLine(argv []string) string {
 	quoted := make([]string, len(argv))
 	for i, a := range argv {
 		quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
-	return shellLine{text: strings.Join(quoted, " "), dir: dir}, nil
+	return strings.Join(quoted, " ")
 }
 
 // typed prefixes the reason a command line typed into a running session is
