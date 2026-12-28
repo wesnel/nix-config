@@ -317,8 +317,8 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   Acknowledgement derives the item, executes no command and leaves its
   execution state unchanged. A retry returns the existing acknowledgement;
   it never settles a newer command. A sandbox cannot name a hand-back.
-- `agent-plan audit --json` reads every host's local plans without syncing
-  or writing. Its diagnostics separate supported legacy form, invalid
+- `agent-plan audit --json` reads every host's local plans and writes
+  nothing. Its diagnostics separate supported legacy form, invalid
   historical reference summaries, real drift and unreadable plans. Of
   this host's plans it also warns on a working or planning plan once
   every branch has its own pull request or hand-back and all are merged
@@ -522,11 +522,9 @@ hand-back names each disposition and any approval or filing still pending.
 
 ## Other hosts
 
-Plans reach every host through the notes repository around the plans
-directory: a watcher outside the session commits and pushes this host's
-files a few seconds after one changes, and `find`, `status` and `new` pull
-first. Never commit, push or pull there yourself; `agent-plan sync` is the
-watcher's, and the guard denies it.
+The plans directory sits in the operator's notes repository, which the
+operator alone commits, pushes and pulls: another host's plans are as old
+here as that clone's last pull. Never commit, push or pull there yourself.
 
 ## Spikes
 

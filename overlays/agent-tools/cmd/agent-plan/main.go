@@ -123,7 +123,7 @@ have (see status) is refused and writes nothing.
                      deriving its item from EVENT. Executes nothing and
                      leaves step keywords unchanged. A retry returns the
                      existing acknowledgement; an obsolete handoff is refused
-  audit [--json]     read all hosts' local plans without syncing or writing.
+  audit [--json]     read all hosts' local plans without writing.
                      Typed diagnostics distinguish informational legacy form,
                      invalid historical references, drift and unreadable plans.
                      It names a log's done after verified on the same item
@@ -364,11 +364,7 @@ have (see status) is refused and writes nothing.
                      approved QID (DECIDED by decide, not ask --answer,
                      which a brag item refuses). An entry for the same pull
                      request again writes nothing, and is refused where it
-                     differs.
-                     Any host writes them, and its sync sends them; a
-                     digest or brag file changed on two hosts at once
-                     leaves sync behind origin, saying so, rather than
-                     send either over the other
+                     differs
   reference PLAN URL [--note TEXT]
                      keep URL under References, or set its note: what it was
                      used for and which decisions (Q IDs) it fed; log it as
@@ -488,29 +484,8 @@ have (see status) is refused and writes nothing.
                      one is logged. --wait first waits for one, for at most
                      --timeout (default 24h), and exits 1 if none comes:
                      a session's waiter, run in the background
-  init               clone the plans' repository where it is missing and
-                     "plans.remote" names it, and point its origin at
-                     "plans.remote"; then make the plans directory, with a
-                     .gitignore for the lock files, as new does
-  sync [--pull] [--settle DURATION]
-                     take the other hosts' plans by fast-forwarding the
-                     checked-out branch; then, if HEAD holds the remote's
-                     branch, commit this
-                     host's plan files and workstreams
-                     and nothing else
-                     onto it, authored by the git user.name and user.email
-                     (agent-plan sync <agent-plan@HOST.invalid> where there
-                     is no user.email) and committed by agent-plan sync
-                     <agent-plan@HOST.invalid>, and push that commit; --pull only takes them. It never
-                     rebases or commits on the checked-out branch, and leaves
-                     it where it is when it cannot fast-forward, unless the
-                     remote is ahead only by this host's plan files, with
-                     nothing staged: then it moves the branch and the index
-                     to the remote's and keeps the working tree. The watcher
-                     runs it, never an agent
-
-find, status, new and workstream first take the other hosts' plans, quietly,
-if they can.
+  init               make the plans directory, with a .gitignore for the lock
+                     files, as new does
 
 Values are single lines but --text and --context, which may span lines as
 section says; list values hold no whitespace. --text-file FILE gives --text,
@@ -768,13 +743,11 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		format   = flags.String("format", "org", "")
 		hook     = flags.Bool("hook", false, "")
 		chosen   = flags.Bool("chosen", false, "")
-		pull     = flags.Bool("pull", false, "")
 		all      = flags.Bool("all", false, "")
 		asJSON   = flags.Bool("json", false, "")
 		count    = flags.Bool("count", false, "")
 		waiting  = flags.Bool("waiting", false, "")
 		answer   = flags.String("answer", "", "")
-		settle   = flags.Duration("settle", 0, "")
 		question = flags.String("question", "", "")
 		context  = flags.String("context", "", "")
 		advice   = flags.String("recommendation", "", "")
@@ -874,9 +847,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		}
 		return p, true
 	}
-	if command == "new" || command == "status" || command == "workstream" || (command == "find" && !*hook) {
-		c.Pull(ctx)
-	}
 	switch command {
 	case "workstream":
 		return runWorkstream(ctx, *title, *summary, *asJSON, c, positional, stdout, stderr, report)
@@ -943,9 +913,7 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 	case "postpone":
 		return runPostpone(*until, *unset, c, positional, stderr, report)
 	case "init":
-		return runInit(ctx, c, stderr, report)
-	case "sync":
-		return runSync(ctx, *pull, *settle, c, positional, stderr, report)
+		return report(c.Init())
 	case "own":
 		return runOwn(*agent, worktree, report, wantPlan)
 	case "set":
@@ -1047,9 +1015,6 @@ func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional 
 		}
 	}
 	made, err := c.New(ctx, o, time.Now())
-	if made.Note != "" {
-		fmt.Fprintf(stderr, "agent-plan: %s\n", made.Note)
-	}
 	if made.Unlinked != "" {
 		fmt.Fprintf(stderr, "agent-plan: linking related plans: %s\n", made.Unlinked)
 	}
@@ -1558,22 +1523,6 @@ func runPostpone(until string, unset bool, c plans.Config, positional []string, 
 		return report(nil, err)
 	}
 	return report(p.Postpone(positional[1], until, time.Now()))
-}
-
-func runInit(ctx context.Context, c plans.Config, stderr io.Writer, report func(any, error) int) int {
-	r, err := c.Init(ctx)
-	if r.Note != "" {
-		fmt.Fprintf(stderr, "agent-plan: %s\n", r.Note)
-	}
-	return report(r, err)
-}
-
-func runSync(ctx context.Context, pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 0 {
-		fmt.Fprint(stderr, commandUsage("sync"))
-		return 2
-	}
-	return report(c.Sync(ctx, plans.SyncOptions{PullOnly: pull, Settle: settle}))
 }
 
 func runOwn(agent string, worktree string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {

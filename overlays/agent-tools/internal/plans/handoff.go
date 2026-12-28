@@ -106,9 +106,9 @@ func codexFailedLines(path string, limit int) []pastedLine {
 // fileFailedLines files a retro question for each line Codex ran for the
 // operator with ! that failed since the agent last spoke, and returns the
 // context that tells the agent so, or "". The question names where the
-// rollout records the line, never the line: the plan is pushed to the
-// notes repository, and nobody reads the line before it is filed, so a
-// secret on it would go there with it.
+// rollout records the line, never the line: the plan sits in the notes
+// repository, which the operator pushes, and nobody reads the line before
+// it is filed, so a secret on it would go there with it.
 func (c Config) fileFailedLines(ctx context.Context, in hookTranscript, now time.Time) string {
 	if in.Event != "UserPromptSubmit" || in.AgentID != "" || in.Transcript == "" {
 		return ""

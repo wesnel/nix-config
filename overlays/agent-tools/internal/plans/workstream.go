@@ -18,9 +18,9 @@ import (
 
 // A workstream is a line of work that many plans, sessions and
 // repositories share, such as the agent tooling. Its file sits in the
-// plans directory as workstream-<slug>.<host>.org, so that sync sends it
-// to the other hosts as it sends this host's plans, and each host writes
-// only its own. It is an org-roam node holding only its title and the
+// plans directory as workstream-<slug>.<host>.org, named for its host as a
+// plan is, and each host writes only its own. It is an org-roam node
+// holding only its title and the
 // summary a person writes: which plans belong to it is each plan's own
 // WORKSTREAM link to it, and nothing computed from the plans is ever
 // written into it.
@@ -82,14 +82,8 @@ func (c Config) NewWorkstream(ctx context.Context, title, summary string) (Works
 		w.Existed = ok
 		return w, err
 	}
-	ready, err := c.Init(ctx)
-	if err != nil {
+	if _, err := c.Init(); err != nil {
 		return Workstream{}, err
-	}
-	if ready.Note != "" {
-		if err := c.makeDir(); err != nil {
-			return Workstream{}, err
-		}
 	}
 	id := uuid.New()
 	text := fmt.Sprintf(":PROPERTIES:\n:ID: %s\n:END:\n#+title: %s\n", id, strings.TrimSpace(title))

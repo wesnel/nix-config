@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -476,7 +478,7 @@ func testInitInRepository(t *testing.T) {
 	answerIn(ctx, t, filepath.Dir(c.Dir), gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: outer + "\n"})
 	before, _ := os.ReadFile(filepath.Join(outer, ".git", "info", "exclude"))
 	for i := 0; i < 2; i++ {
-		got, err := c.Init(ctx)
+		got, err := c.Init()
 		if err != nil || got.Dir != c.Dir {
 			t.Fatalf("Init: %+v, %v", got, err)
 		}
@@ -606,6 +608,92 @@ func TestOtherHost(t *testing.T) {
 		isRefusal(t, "a part of another host's plan", err)
 		if after, _ := os.ReadFile(p.log()); string(after) != string(before) {
 			t.Errorf("another host's log changed:\n%s", after)
+		}
+	})
+}
+
+// TestCommitted checks when another host's log last arrived in the notes
+// clone, read from the commit that touches it. The replies are git
+// 2.56.1's in a repository with one commit.
+func TestCommitted(t *testing.T) {
+	t.Parallel()
+	const (
+		name = "20261014130500-theirs.mac"
+		at   = "2026-10-14T20:05:00+02:00"
+	)
+	top := gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}}
+	head := gittest.Reply{Args: []string{"rev-parse", "-q", "--verify", "HEAD"}, Stdout: "071e02920d731de5301cac065bfd72ba29856a35\n"}
+	log := gittest.Reply{Args: []string{"log", "-1", "--format=%cI", "HEAD", "--", "agents/" + name + ".log.org"}}
+	with := func(r gittest.Reply, stdout string, code int) gittest.Reply {
+		r.Stdout, r.Code = stdout, code
+		return r
+	}
+	cases := map[string]struct {
+		// replies are the notes repository's, given its top level; nil
+		// leaves git answering as outside any repository.
+		replies func(repo string) []gittest.Reply
+		want    string
+		fails   bool
+	}{
+		"a commit touches the log": {replies: func(repo string) []gittest.Reply {
+			return []gittest.Reply{with(top, repo+"\n", 0), head, with(log, at+"\n", 0)}
+		}, want: at},
+		"no commit touches the log": {replies: func(repo string) []gittest.Reply {
+			return []gittest.Reply{with(top, repo+"\n", 0), head, log}
+		}},
+		"git cannot read the history": {replies: func(repo string) []gittest.Reply {
+			return []gittest.Reply{with(top, repo+"\n", 0), head, with(log, "", 128)}
+		}, fails: true},
+		// The replies end where Committed must stop asking.
+		"before a first commit": {replies: func(repo string) []gittest.Reply {
+			return []gittest.Reply{with(top, repo+"\n", 0), with(head, "", 1)}
+		}},
+		"a repository whose top level is above the notes": {replies: func(repo string) []gittest.Reply {
+			return []gittest.Reply{with(top, filepath.Dir(repo)+"\n", 0)}
+		}},
+		"outside a repository": {},
+	}
+	for what, tc := range cases {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			ctx, c := testCtx(t), testConfig(t)
+			if err := os.MkdirAll(c.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replies != nil {
+				answerIn(ctx, t, c.repo(), tc.replies(c.repo())...)
+			}
+			got, err := c.Committed(ctx, Plan{Name: name})
+			if (err != nil) != tc.fails {
+				t.Fatalf("Committed: %v, failing %v", err, tc.fails)
+			}
+			if tc.want == "" && !got.IsZero() || tc.want != "" && got.Format(time.RFC3339) != tc.want {
+				t.Errorf("Committed = %s, want %q", got.Format(time.RFC3339), tc.want)
+			}
+		})
+	}
+	// A partial clone fetches a missing object from its promisor remote
+	// unless git is told not to.
+	t.Run("no read fetches a missing object", func(t *testing.T) {
+		t.Parallel()
+		ctx, c := testCtx(t), testConfig(t)
+		if err := os.MkdirAll(c.Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		answerIn(ctx, t, c.repo(), with(top, c.repo()+"\n", 0), head, with(log, at+"\n", 0))
+		scripted, reads := ctx.Value(answersKey{}).(*answers).answer, 0
+		ctx = git.Fake(ctx, func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
+			reads++
+			if !slices.Contains(env, "GIT_NO_LAZY_FETCH=1") {
+				t.Errorf("git %v runs without GIT_NO_LAZY_FETCH=1", args)
+			}
+			return scripted(dir, env, stdin, args)
+		})
+		if got, err := c.Committed(ctx, Plan{Name: name}); err != nil || got.Format(time.RFC3339) != at {
+			t.Errorf("Committed = %s, %v, want %q", got.Format(time.RFC3339), err, at)
+		}
+		if reads != 3 {
+			t.Errorf("Committed ran git %d times, want its 3 reads", reads)
 		}
 	})
 }
@@ -1158,7 +1246,7 @@ func TestLoad(t *testing.T) {
 
 	// Unconfigured, plans live in the operator's notes repository, under
 	// the Env's HOME, whose root, not the directory above the plans, is
-	// the repository sync commits to.
+	// the repository that holds the notes files.
 	t.Run("without a config", func(t *testing.T) {
 		t.Parallel()
 		e := useConfig(t, "")

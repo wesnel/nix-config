@@ -18,10 +18,7 @@ let
   agentToolsConfig = pkgs.writeText "agent-tools-config.json" (builtins.toJSON {
     plans = {
       inherit (cfg.plans) dir host;
-      inherit (cfg.plans.repository) remote;
       repo = cfg.plans.repository.path;
-      sshConfig = "${config.xdg.configHome}/${notesSshConfigFile}";
-      key = notesKey;
       # The playbooks skill's, which a file of the same name in the
       # repository's templates overrides.
       templates = "${./skills/playbooks/templates}";
@@ -88,10 +85,9 @@ let
   ngrokAiSopsFile = ../../../secrets/personal.yaml;
   hasNgrokAiKey = hasInfix "\nngrok-ai-key:" ("\n" + builtins.readFile ngrokAiSopsFile);
 
-  # Its own config, through `ssh -F`, so that nothing in ~/.ssh/config, a
-  # shared master or an agent's key among them, applies, and a missing key
-  # fails rather than prompts. ~/.ssh/config includes it too, so the
-  # operator's own git in the clone reaches github-notes.
+  # The host the notes clone's origin names. ~/.ssh/config includes it, so
+  # the operator's own git in the clone reaches github-notes with the
+  # deploy key alone, and a missing key fails rather than prompts.
   notesSshConfigFile = "agent-tools/notes-ssh-config";
   notesSshConfig = ''
     Host github-notes
@@ -109,33 +105,6 @@ let
         UserKnownHostsFile ${pkgs.writeText "github-known-hosts" ''
       github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
     ''}
-  '';
-
-  # Where the sync finds git, and ssh: on macOS, the system's.
-  syncPath =
-    if pkgs.stdenv.hostPlatform.isDarwin
-    then "${pkgs.git}/bin:/usr/bin:/bin"
-    else "${pkgs.git}/bin:${pkgs.openssh}/bin:/usr/bin:/bin";
-
-  # Initializes and syncs the plans, for activation and both watchers. Its
-  # stderr is what the operator sees: the switch's output, launchd's log
-  # file, the journal. Without the deploy key, which Darwin's secret
-  # loading may not have written yet, it warns and leaves both to the
-  # watcher's next run. A failed init still syncs, and then exits with
-  # init's status.
-  planSyncRunner = pkgs.writeShellScript "agent-plan-sync" ''
-    set -euo pipefail
-    if [[ -n ${escapeShellArg cfg.plans.repository.remote} && ! -r ${escapeShellArg notesKey} ]]; then
-      echo "agent-plan-sync: plans are not synced until the deploy key is readable:" ${escapeShellArg notesKey} >&2
-      exit 0
-    fi
-    status=0
-    ${agentPlan} init || {
-      status=$?
-      echo "agent-plan-sync: agent-plan init failed (exit $status); syncing anyway" >&2
-    }
-    ${agentPlan} sync "$@" || exit
-    exit "$status"
   '';
 
   # d2 renders a PNG through a Chromium it downloads at run time, after asking
@@ -362,20 +331,10 @@ in {
           default = "${config.home.homeDirectory}/git/github.com/wesnel/notes";
 
           description = ''
-            The git repository {option}`dir` is in, which activation clones
-            when it is missing and the watcher syncs whenever a plan
-            changes: a launchd agent on macOS, a systemd path unit on Linux.
-          '';
-        };
-
-        remote = mkOption {
-          type = types.str;
-          default = "git@github-notes:wesnel/notes.git";
-
-          description = ''
-            The repository's origin. `github-notes` is a host of the ssh
-            config the sync alone uses, with the `notes-deploy-key` secret
-            as its only key.
+            The git repository {option}`dir` is in, which the operator
+            clones, commits in and pushes. Its origin names the ssh host
+            `github-notes`, whose only key is the `notes-deploy-key`
+            secret.
           '';
         };
 
@@ -624,7 +583,7 @@ in {
             "~/.zsh_history"
             "~/.zsh_sessions"
             "~/.bash_history"
-            # Only the watcher's sync pushes plans.
+            # Only the operator pushes the notes repository.
             cfg.plans.repository.key
           ];
       };
@@ -1158,37 +1117,19 @@ in {
 
     # A sandboxed session may write the plans directory and nothing around
     # it, and Linux's sandbox skips a grant whose path does not exist, so
-    # the repository is cloned and the directory made here, outside any
-    # sandbox. Neither step fails the switch: a failure is a warning, and
-    # the watcher retries initialization and sync. Each is bounded
-    # by agent-plan's own timeouts. agent-plan reads its config where the
-    # build bakes it in, under xdg.configHome, which is this generation's
-    # once linkGeneration has run. Darwin starts secret loading
-    # asynchronously, so a missing key defers both steps to the watcher.
-    home.activation.agentPlans = hm.dag.entryAfter (["linkGeneration"] ++ optional (config.sops.secrets != {}) "sops-nix") ''
-      run --quiet env PATH=${syncPath}:"$PATH" ${planSyncRunner} \
-        || warnEcho "agent-plan initialization or sync failed; the watcher tries again within 5 minutes."
+    # the directory is made here, outside any sandbox. A failure is a
+    # warning and never fails the switch. agent-plan reads its config where
+    # the build bakes it in, under xdg.configHome, which is this
+    # generation's once linkGeneration has run.
+    home.activation.agentPlans = hm.dag.entryAfter ["linkGeneration"] ''
+      run --quiet ${agentPlan} init \
+        || warnEcho "agent-plan init failed: the plans directory ${cfg.plans.dir} may be missing."
     '';
 
-    # Syncs plans a few seconds after one changes, outside every session,
-    # and every 5 minutes besides, since a watch can miss a change. launchd
-    # watches the directory's entries only, so agent-plan touches the
-    # directory after each write it makes, a digest's or a brag file's
-    # outside it included; a plan file edited in place by anything else is
-    # sent by the next run. Sync's lock keeps runs from overlapping.
-    launchd.agents.agent-plan-sync = mkIf pkgs.stdenv.hostPlatform.isDarwin {
-      enable = true;
-      config = {
-        ProgramArguments = [(toString planSyncRunner) "--settle" "5s"];
-        WatchPaths = [cfg.plans.dir];
-        StartInterval = 300;
-        ProcessType = "Background";
-        EnvironmentVariables.PATH = syncPath;
-        StandardOutPath = "/tmp/agent-plan-sync.log";
-        StandardErrorPath = "/tmp/agent-plan-sync.log";
-      };
-    };
-
+    # Refreshes the hosted plan views when a plan changes, and every 5
+    # minutes besides, since a watch can miss a change. launchd watches the
+    # directory's entries only, so agent-plan touches the directory after
+    # each write it makes, a digest's or a brag file's outside it included.
     launchd.agents.plan-mirrors = mkIf (pkgs.stdenv.hostPlatform.isDarwin && cfg.agentPlans.enable) {
       enable = true;
       config = {
@@ -1196,35 +1137,9 @@ in {
         WatchPaths = [cfg.plans.dir];
         StartInterval = 300;
         ProcessType = "Background";
-        EnvironmentVariables.PATH = "${config.home.homeDirectory}/.local/bin:${config.home.profileDirectory}/bin:${syncPath}";
+        EnvironmentVariables.PATH = "${config.home.homeDirectory}/.local/bin:${config.home.profileDirectory}/bin:${pkgs.git}/bin:/usr/bin:/bin";
         StandardOutPath = "/tmp/plan-mirrors.log";
         StandardErrorPath = "/tmp/plan-mirrors.log";
-      };
-    };
-
-    systemd.user = mkIf pkgs.stdenv.hostPlatform.isLinux {
-      paths.agent-plan-sync = {
-        Unit.Description = "Sync agents' plans when one changes";
-        Path.PathChanged = cfg.plans.dir;
-        Install.WantedBy = ["default.target"];
-      };
-
-      timers.agent-plan-sync = {
-        Unit.Description = "Sync agents' plans every 5 minutes";
-        Timer = {
-          OnActiveSec = "5min";
-          OnUnitActiveSec = "5min";
-        };
-        Install.WantedBy = ["timers.target"];
-      };
-
-      services.agent-plan-sync = {
-        Unit.Description = "Sync agents' plans with the notes repository";
-        Service = {
-          Type = "oneshot";
-          Environment = ["PATH=${syncPath}"];
-          ExecStart = "${planSyncRunner} --settle 5s";
-        };
       };
     };
 

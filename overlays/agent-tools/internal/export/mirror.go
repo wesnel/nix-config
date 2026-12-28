@@ -62,7 +62,7 @@ func aggregatePage(ctx context.Context, c plans.Config, now time.Time) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: stamp(c.SyncState(ctx).Fetched), Sources: len(all)}
+	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Sources: len(all)}
 	for _, name := range failed {
 		doc.Unreadable = append(doc.Unreadable, mirrorText(name))
 	}
@@ -85,8 +85,8 @@ func renderMirror(doc mirrorDocument) ([]byte, error) {
 }
 
 type mirrorDocument struct {
-	Title, Collected, Host, Fetched string
-	Sources                         int
+	Title, Collected, Host string
+	Sources                int
 	// More counts the open items of the plans shown by their counts alone
 	// or left out, and Omitted the plans left out.
 	More, Omitted int

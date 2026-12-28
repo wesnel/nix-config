@@ -334,12 +334,6 @@
     "allow": ["agent-plan status /p/2026-10-14-x.box.org", "agent-plan goal 2026-10-14-x.box --part P1", "grep -nE 'agent-plan\\s+log' SKILL.md"]
   },
   {
-    "why": "The watcher syncs plans.",
-    "scope": "baseline",
-    "deny": ["agent-plan sync", "agent-plan sync --pull"],
-    "allow": ["agent-plan status /p/2026-10-14-x.box.org", "grep -nE 'agent-plan\\s+sync' SKILL.md"]
-  },
-  {
     "why": "`codex queue`, which runs outside the sandbox, only queues a message: its config, profile, feature, directory, resume and remote options stay the operator's.",
     "scope": "baseline",
     "deny": ["codex queue --thread t --message m -c notify=x", "codex queue --remote ws://h:1 --thread t --message m",

@@ -44,7 +44,7 @@ type Audit struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
-// Audit reads all hosts' plans without syncing or repairing them.
+// Audit reads all hosts' plans and changes none.
 // A plan that cannot be read becomes a diagnostic; only enumeration errors
 // fail the scan. Supported legacy forms are informational. Of this host's
 // plans it also reads, with git, the clones their WORKTREES name.
