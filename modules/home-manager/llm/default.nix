@@ -820,7 +820,7 @@ in {
       '';
 
       bots = mkOption {
-        type = types.attrsOf types.attrs;
+        type = types.attrsOf (pkgs.formats.json {}).type;
 
         description = ''
           Review bots the loop requests, waits for and answers, by name.

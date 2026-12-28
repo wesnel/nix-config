@@ -799,7 +799,7 @@ in {
     };
 
     settings = mkOption {
-      type = types.attrs;
+      type = (pkgs.formats.json {}).type;
 
       description = ''
         Keys merged into ~/.claude/settings.json on every switch. The file stays

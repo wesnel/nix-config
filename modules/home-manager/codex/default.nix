@@ -306,7 +306,7 @@ in {
     };
 
     sandbox = mkOption {
-      type = types.attrs;
+      type = (pkgs.formats.json {}).type;
       internal = true;
       default = {
         default_permissions = "wgn";
