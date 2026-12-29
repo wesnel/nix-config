@@ -47,11 +47,33 @@ func api(ctx context.Context) string {
 var Outside = os.TempDir()
 
 var (
-	tokenOnce sync.Once
-	token     string
-	tokenErr  error
-	client    = &http.Client{Timeout: 2 * time.Minute}
+	kept   login
+	client = &http.Client{Timeout: 2 * time.Minute}
 )
+
+// login is what `gh auth token` printed, kept from the first call it
+// succeeds for. A failure is not kept, since a long-lived process cancels
+// calls: the next call asks gh again.
+type login struct {
+	mu    sync.Mutex
+	token string
+}
+
+// get is the login kept, or else what `gh auth token` prints with ctx's
+// Env, which it keeps.
+func (l *login) get(ctx context.Context) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.token != "" {
+		return l.token, nil
+	}
+	out, err := Command(ctx, "auth", "token").Output()
+	if err != nil {
+		return "", fmt.Errorf("no GitHub login: `gh auth token` failed: %w", err)
+	}
+	l.token = strings.TrimSpace(string(out))
+	return l.token, nil
+}
 
 // Command is gh with args, killed when ctx is done, run in Outside with the
 // variables of ctx's Env and the gh its $PATH finds.
@@ -61,9 +83,8 @@ func Command(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// Token is $GH_TOKEN or $GITHUB_TOKEN of ctx's Env, or else what `gh auth
-// token` prints, run once in this process, with the Env of the first ctx
-// that needs it.
+// Token is $GH_TOKEN or $GITHUB_TOKEN of ctx's Env, or else this process's
+// login, kept from the first call gh gives it to, with that ctx's Env.
 func Token(ctx context.Context) (string, error) {
 	e := env.From(ctx)
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
@@ -71,15 +92,7 @@ func Token(ctx context.Context) (string, error) {
 			return v, nil
 		}
 	}
-	tokenOnce.Do(func() {
-		out, err := Command(ctx, "auth", "token").Output()
-		if err != nil {
-			tokenErr = fmt.Errorf("no GitHub login: `gh auth token` failed: %w", err)
-			return
-		}
-		token = strings.TrimSpace(string(out))
-	})
-	return token, tokenErr
+	return kept.get(ctx)
 }
 
 // defaultVersion is the REST API version every call but RESTVersion's asks
