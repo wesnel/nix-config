@@ -434,6 +434,44 @@ func TestCredentialFile(t *testing.T) {
 	}
 }
 
+// A flag a skill gives an agent-plan command is the tool's argument of its
+// name, so the tool runs the command the skill names.
+func TestPlanFlags(t *testing.T) {
+	t.Parallel()
+	worktree, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+		want       []string
+	}{
+		{"a retro proposal's kind", "agent_plan_edit", map[string]any{"plan": "grow", "item": "Q3", "kind": "retro"},
+			[]string{"edit", "--kind=retro", "grow", "Q3"}},
+		{"the plan chosen for the session", "agent_plan_find", map[string]any{"chosen": true},
+			[]string{"find", "--chosen"}},
+		{"every plan of the session", "agent_plan_find", map[string]any{},
+			[]string{"find"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			i := slices.IndexFunc(mcpTools, func(tool mcpTool) bool { return tool.name == tc.tool })
+			if i < 0 {
+				t.Fatalf("no tool %s", tc.tool)
+			}
+			tc.args["worktree"] = worktree
+			args, _, err := mcpTools[i].check(t.Context(), tc.args)
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			if got := mcpTools[i].argv(args); !slices.Equal(got, tc.want) {
+				t.Errorf("argv %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A recording's tape is the one file a plan tool reads, so it lies in the
 // worktree like every other tool's file.
 func TestPlanVisualTape(t *testing.T) {
