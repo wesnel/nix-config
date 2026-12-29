@@ -5,7 +5,8 @@
   homeDirectory,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.users;
 in {
   options.wgn.nixos.users = {

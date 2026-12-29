@@ -5,7 +5,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.fish;
 in {
   options.wgn.darwin.fish = {

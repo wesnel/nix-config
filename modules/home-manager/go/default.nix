@@ -5,7 +5,8 @@
   homeDirectory,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.go;
 in {
   options.wgn.home.go = {

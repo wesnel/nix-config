@@ -5,7 +5,8 @@
   key,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.git;
   linux = pkgs.stdenv.hostPlatform.isLinux;
 

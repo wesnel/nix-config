@@ -4,7 +4,8 @@
   computerName,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.networking;
 in {
   options.wgn.darwin.networking = {

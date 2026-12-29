@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.mcp-proxy;
   darwin = pkgs.stdenv.hostPlatform.isDarwin;
 

@@ -5,7 +5,8 @@
   key,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.yubikey;
 in {
   options.wgn.home.yubikey = {

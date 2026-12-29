@@ -5,7 +5,8 @@
   key,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.gnupg;
 in {
   options.wgn.home.gnupg = {

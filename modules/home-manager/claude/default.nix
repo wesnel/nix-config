@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.claude;
 
   llm = import ../llm/lib.nix {inherit lib;};
@@ -891,9 +892,21 @@ in {
           # baseline row, refused even where the hook cannot run. Rules are
           # not a boundary: the guard reads every other spelling, and the
           # sandbox holds the credentials these need.
-          ++ map (c: "Bash(${c} *)") ["gh pr merge" "gh pr close" "gh pr reopen" "gh pr review" "gh pr comment"
-            "gh release" "gh repo delete" "git push" "sudo" "darwin-rebuild switch" "nix profile install" "npm publish"
-            "cargo publish"];
+          ++ map (c: "Bash(${c} *)") [
+            "gh pr merge"
+            "gh pr close"
+            "gh pr reopen"
+            "gh pr review"
+            "gh pr comment"
+            "gh release"
+            "gh repo delete"
+            "git push"
+            "sudo"
+            "darwin-rebuild switch"
+            "nix profile install"
+            "npm publish"
+            "cargo publish"
+          ];
 
         # The guard refuses marking a pull request ready; its --undo, back
         # to draft, asks.

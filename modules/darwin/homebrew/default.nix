@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.homebrew;
 in {
   options.wgn.darwin.homebrew = {

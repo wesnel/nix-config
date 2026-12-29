@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.hyprland;
 in {
   options.wgn.nixos.hyprland = {

@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.emacs;
 in {
   options.wgn.home.emacs = {

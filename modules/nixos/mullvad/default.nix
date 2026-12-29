@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.mullvad;
 in {
   options.wgn.nixos.mullvad = {

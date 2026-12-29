@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.aerospace;
 in {
   options.wgn.home.aerospace = {
