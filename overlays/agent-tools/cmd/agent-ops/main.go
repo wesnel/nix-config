@@ -40,18 +40,17 @@ const usage = `agent-ops: harness infrastructure.
                               in another worktree the agent-spawn that starts a
                               fresh session there. Also Claude Code's
                               PostToolUseFailure hook, where it does only that
-  mcp                         serve the GitHub and review commands an agent runs (open,
-                              stack, link, push, threads, reply --from, draft-comment, request,
-                              status, ci, logs, wait, sign-check, end; agent-review,
-                              ask, settle, show), routine agent-plan operations,
-                              and a GitHub user's name and pronouns
-                              as typed tools of a stdio MCP server for Codex, whose
-                              commands cannot reach the gh login. Tools operating on
-                              a local checkout take a worktree; github_* tools need
-                              no checkout. Codex preapproves
-                              catalogued reads, routine plan tools and enabled agent
-                              spawning and scoped staging; other
-                              calls prompt outside named review-loop approvals
+  mcp                        serve agent-pr, agent-review and agent-plan commands,
+                              GitHub reads, task-worktree creation, agent spawning,
+                              scoped staging and, where the registration names its
+                              binary, scratch trashing as typed tools of a stdio MCP
+                              server for Claude Code and Codex, whose sandboxed
+                              commands cannot run them. Tools operating on a local
+                              checkout take a worktree; github_* tools need no
+                              checkout. Each harness preapproves the tools
+                              approved-tools.json lists for it, by class, and agent
+                              spawning and scoped staging where its configuration
+                              enables them; any other call prompts
   mcp-status [--hook]         which of this host's mcp-proxy servers are not connected,
                               each with the command that connects it, probing each route
                               without credentials; nothing when all are; --hook prints it
