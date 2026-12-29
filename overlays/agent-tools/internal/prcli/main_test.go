@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/loop"
@@ -180,7 +181,9 @@ func posting(t *testing.T) (context.Context, string, string) {
 		t.Fatal(err)
 	}
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
-	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_CALLS\"\nexit 1\n"), 0o755)
+	if err := exefile.Write(filepath.Join(bin, "gh"), "#!/bin/sh\necho \"$*\" >> \"$FAKE_GH_CALLS\"\nexit 1\n"); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := os.WriteFile(calls, []byte(r.Method+" "+r.URL.Path+"\n"), 0o600); err != nil {
 			t.Error(err)
