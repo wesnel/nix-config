@@ -4,7 +4,83 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 )
+
+// A main-thread turn that ends in zellij with questions the operator can
+// answer marks its pane, through the terminalSequence Claude Code writes to
+// the terminal for a hook.
+func TestRemindMark(t *testing.T) {
+	t.Parallel()
+	const stop = `{"session_id":"abc","cwd":"/nowhere","hook_event_name":"Stop"}`
+	one := question("Q1", "Keep it?", "")
+	retro := "*** ASK Retro: fix it?\n:PROPERTIES:\n:CUSTOM_ID: Q9\n:KIND: retro\n:RECOMMENDATION: yes\n:END:\n"
+	for _, tc := range []struct {
+		name, questions, input, harness string
+		vars                            []string
+		want                            string
+	}{
+		{"one open question", one, stop, "claude", []string{"ZELLIJ=0"},
+			"\x1b]777;notify;Claude Code;1 open question · /questions\a"},
+		{"two, with one waiting and a papercut", one + question("Q2", "Rename it?", "") + question("Q3", "Move it?", "Q1") + retro,
+			stop, "claude", []string{"ZELLIJ=0"}, "\x1b]777;notify;Claude Code;2 open questions · /questions\a"},
+		{"a turn continued by a Stop hook", one, `{"session_id":"abc","hook_event_name":"Stop","stop_hook_active":true}`, "claude",
+			[]string{"ZELLIJ=0"}, "\x1b]777;notify;Claude Code;1 open question · /questions\a"},
+		{"no open question", "", stop, "claude", []string{"ZELLIJ=0"}, ""},
+		{"a papercut alone", retro, stop, "claude", []string{"ZELLIJ=0"}, ""},
+		{"outside zellij", one, stop, "claude", nil, ""},
+		{"a sub-agent's turn", one, `{"session_id":"abc","agent_id":"a","hook_event_name":"Stop"}`, "claude", []string{"ZELLIJ=0"}, ""},
+		{"another event", one, `{"session_id":"abc","hook_event_name":"SubagentStop"}`, "claude", []string{"ZELLIJ=0"}, ""},
+		{"Codex", one, stop, "codex", []string{"ZELLIJ=0"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := testConfig(t)
+			p := newPlan(t, c, "x")
+			if tc.questions != "" {
+				insertUnder(t, p.file(""), "** Questions", tc.questions)
+			}
+			ctx := env.With(testCtx(t), env.New(t.TempDir(), tc.vars...))
+			out := c.Remind(ctx, []byte(tc.input), tc.harness)
+			if tc.want == "" {
+				if len(out) != 0 {
+					t.Errorf("printed %q, want nothing", out)
+				}
+				return
+			}
+			var got map[string]string
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("output %q: %v", out, err)
+			}
+			if len(got) != 1 || got["terminalSequence"] != tc.want {
+				t.Errorf("printed %q, want only the terminalSequence %q", got, tc.want)
+			}
+		})
+	}
+
+	// As in a session started afresh in the worktree, which the plan does not name.
+	t.Run("a session in the plan's worktree alone", func(t *testing.T) {
+		t.Parallel()
+		c := testConfig(t)
+		p := newPlan(t, c, "x")
+		insertUnder(t, p.file(""), "** Questions", one)
+		top := t.TempDir()
+		if err := p.SetProperty("", "WORKTREES", []string{top}, day); err != nil {
+			t.Fatal(err)
+		}
+		ctx := env.With(testCtx(t), env.New(t.TempDir(), "ZELLIJ=0"))
+		answerIn(ctx, t, top, gittest.Reply{Args: []string{"rev-parse", "--show-toplevel"}, Stdout: top + "\n"},
+			gittest.Reply{Args: []string{"rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"},
+				Stdout: "/w/.git/worktrees/loop\n/w/.git\n"})
+		input, _ := json.Marshal(map[string]string{"session_id": "fresh", "cwd": top, "hook_event_name": "Stop"})
+		out := string(c.Remind(ctx, input, "claude"))
+		if !strings.Contains(out, "1 open question") {
+			t.Errorf("printed %q, want the mark", out)
+		}
+	})
+}
 
 // The coordinator is asked to check a finished sub-agent's report and
 // record its part, and a compaction to carry what the plan lacks, in each

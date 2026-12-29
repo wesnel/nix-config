@@ -19,6 +19,20 @@ in {
       # interactive shell, which nests sessions inside an existing one.
       enableBashIntegration = false;
       enableFishIntegration = false;
+
+      # The preset starts locked, so its other keys wait for Ctrl g and the
+      # programs in a pane keep theirs. Alt a visits the next pane that needs
+      # the operator, in any tab or session, such as a Claude Code session
+      # whose plan has open questions (agent-plan remind marks it); Alt A
+      # lists them. A terminal Emacs in a pane never sees either key.
+      extraConfig = ''
+        keybinds preset="unlock-first" {
+            shared_among "normal" "locked" {
+                bind "Alt a" { GoToNextAttention; }
+                bind "Alt Shift a" { ToggleSessionCard; }
+            }
+        }
+      '';
     };
   };
 }

@@ -236,16 +236,22 @@ func planHeading(file string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	text := string(data)
+	return headingProps(string(data)), nil
+}
+
+// headingProps is the properties of the Plan heading of text, a plan's
+// file, or none. It parses the whole text only where that heading is not
+// first.
+func headingProps(text string) map[string]string {
 	if hs := parseOrg(firstHeading(text)); len(hs) > 0 && hs[0].Level == 1 && sectionTitle(hs[0]) == "Plan" {
-		return hs[0].Props, nil
+		return hs[0].Props
 	}
 	for _, h := range parseOrg(text) {
 		if h.Level == 1 && sectionTitle(h) == "Plan" {
-			return h.Props, nil
+			return h.Props
 		}
 	}
-	return map[string]string{}, nil
+	return map[string]string{}
 }
 
 // firstHeading is text up to its second heading line, or "" where a block

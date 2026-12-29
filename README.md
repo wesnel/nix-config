@@ -1194,7 +1194,14 @@ ssh devbox 'systemctl --user is-active sops-nix'
 working, because the socket it reaches is ngrok's restricted one.
 
 `devz` on the ngrok Mac opens, or reattaches to, the zellij session `main` on
-the devbox.
+the devbox. When a Claude Code turn ends there and its plan has open
+questions, zellij marks the pane as needing you: `Alt a` goes to the next
+marked pane, in any tab or session, then to panes whose turn has ended, and
+`Alt Shift a` lists them. Visiting a pane, or previewing it in the list,
+clears its mark; the next turn's end sets it again while questions stay open.
+`Alt a` skips a pane that was on screen when its turn ended, even once you
+move to another tab: the pane you are in gets no mark, and one beside it is
+marked on its frame alone.
 
 To keep the devbox awake with nobody connected, run `devbox-awake` there: it
 holds the idle shutdown off for 4 hours, or for a duration such as `30m` or

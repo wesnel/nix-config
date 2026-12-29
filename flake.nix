@@ -1332,6 +1332,22 @@
             touch $out
           '';
 
+      # Claude Code waits for its Stop hooks at each turn's end, and each run
+      # of `agent-plan remind` marks the zellij pane: the devbox, which has
+      # zellij, runs it once, and the ngrok Mac has no Stop hook.
+      checks.zellij-stop-hook = let
+        commands = home: builtins.concatMap (group: map (hook: hook.command) group.hooks) (home.wgn.home.claude.settings.hooks.Stop or []);
+        devbox = commands self.homeConfigurations.devbox.config;
+        ngrok = commands self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
+      in
+        assert pkgs.lib.assertMsg (builtins.length devbox == 1 && pkgs.lib.hasSuffix "/agent-plan remind" (builtins.head devbox))
+        "devbox's Stop hooks must be one agent-plan remind, not ${builtins.toJSON (map builtins.unsafeDiscardStringContext devbox)}";
+        assert pkgs.lib.assertMsg (ngrok == [])
+        "the ngrok Mac, without zellij, must have no Stop hook, not ${builtins.toJSON (map builtins.unsafeDiscardStringContext ngrok)}";
+          pkgs.runCommand "zellij-stop-hook" {} ''
+            touch $out
+          '';
+
       # Linux's sandbox cannot bind a path that does not exist, so a write
       # grant for one does nothing. On the ngrok Mac and the devbox, the
       # sandboxWritePaths activation block, run alone, makes every directory

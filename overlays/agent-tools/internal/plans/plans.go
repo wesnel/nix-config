@@ -72,13 +72,10 @@ var (
 // starts a note's.
 const nameTimeLayout = "20060102150405"
 
-// newerName reports whether the plan named a sorts before the plan named
-// b, the newer first: by their names with an older plan's YYYY-MM-DD read
-// as YYYYMMDD, as wgn/agent-plans--newer-p in emacs-config orders them.
-func newerName(a, b string) bool {
-	key := func(name string) string { return oldDate.ReplaceAllString(name, "$1$2$3-") }
-	return key(a) > key(b)
-}
+// nameKey is what plans sort by, the greater the newer: a plan's name with
+// an older plan's YYYY-MM-DD read as YYYYMMDD, as wgn/agent-plans--newer-p
+// in emacs-config orders them.
+func nameKey(name string) string { return oldDate.ReplaceAllString(name, "$1$2$3-") }
 
 // IsLog reports whether name is the file name of a plan's log, or of the
 // lock file that records the log's state.
@@ -606,8 +603,18 @@ func (p Plan) files() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return p.filesIn(entries), nil
+}
+
+// filesIn is files of entries, a listing of the plan's directory: a caller
+// going through every plan lists it once.
+func (p Plan) filesIn(entries []os.DirEntry) []string {
+	prefix := p.Name + "."
 	var parts []int
 	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
 		if m := planFile.FindStringSubmatch(e.Name()); m != nil && m[1] == p.Name && partPattern.MatchString(m[3]) &&
 			e.Type().IsRegular() {
 			n, _ := strconv.Atoi(m[3][1:])
@@ -619,7 +626,7 @@ func (p Plan) files() ([]string, error) {
 	for _, n := range parts {
 		files = append(files, p.file(fmt.Sprintf("P%d", n)))
 	}
-	return files, nil
+	return files
 }
 
 // partOf is the part whose file f is, or "" for the plan's own.
@@ -798,21 +805,22 @@ func (c Config) plans(keep func(host string) bool) (out []Plan, failed []string,
 	if err != nil {
 		return nil, nil, err
 	}
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
-		switch {
-		case newerName(a.Name(), b.Name()):
-			return -1
-		case newerName(b.Name(), a.Name()):
-			return 1
-		}
-		return 0
-	})
-	root, rootErr := filepath.EvalSymlinks(c.Dir)
+	type plan struct {
+		key   string
+		match []string
+	}
+	var kept []plan
 	for _, e := range entries {
 		m := planFile.FindStringSubmatch(e.Name())
 		if m == nil || !keep(m[2]) || m[3] != "" || !e.Type().IsRegular() {
 			continue
 		}
+		kept = append(kept, plan{nameKey(e.Name()), m})
+	}
+	slices.SortFunc(kept, func(a, b plan) int { return strings.Compare(b.key, a.key) })
+	root, rootErr := filepath.EvalSymlinks(c.Dir)
+	for _, k := range kept {
+		m := k.match
 		if p, ok := c.planAt(root, m); rootErr == nil && ok {
 			out = append(out, p)
 		} else {
@@ -928,12 +936,15 @@ func (c Config) Find(o FindOptions) ([]Found, error) {
 		return nil, err
 	}
 	found := []Found{}
+	if len(own) == 0 {
+		return found, nil
+	}
+	entries, err := os.ReadDir(c.Dir)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range own {
-		files, err := p.files()
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
+		for _, f := range p.filesIn(entries) {
 			if f, ok := p.findFile(f, o, worktree); ok {
 				found = append(found, f)
 			}
@@ -1042,19 +1053,13 @@ func (p Plan) findFile(f string, o FindOptions, worktree string) (Found, bool) {
 	if err != nil {
 		return Found{}, false
 	}
-	var top heading
-	for _, h := range parseOrg(string(data)) {
-		if h.Level == 1 && sectionTitle(h) == "Plan" {
-			top = h
-			break
-		}
-	}
-	matched := matchPlan(top.Props, o, worktree)
+	props := headingProps(string(data))
+	matched := matchPlan(props, o, worktree)
 	if len(matched) == 0 {
 		return Found{}, false
 	}
 	found := Found{Plan: p.file(""), File: f, Part: partOf(f), Title: orgTitle(string(data)),
-		State: top.Props["STATUS"], Matched: matched, Drawer: newDrawer(top.Props)}
+		State: props["STATUS"], Matched: matched, Drawer: newDrawer(props)}
 	found.PlanDrawer = found.Drawer
 	if found.Plan != f {
 		parent, _ := planHeading(found.Plan)
