@@ -113,6 +113,21 @@ func TestShellTools(t *testing.T) {
 		}
 	})
 
+	t.Run("agent_review_ask refuses a credential among its paths", func(t *testing.T) {
+		t.Parallel()
+		f := newMCPFixture(t)
+		for name, text := range map[string]string{"question.md": "Is three lines enough?\n", ".env": "TOKEN=made-up\n"} {
+			if err := os.WriteFile(filepath.Join(f.repo, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := f.start(t).tool(t, "agent_review_ask", map[string]any{"worktree": f.repo, "question": "question.md",
+			"paths": []string{"code.txt", ".env"}, "reviewer": "codex", "print_prompt": true})
+		if !r.isError || !strings.Contains(r.text, "credential") || strings.Contains(r.text, "made-up") {
+			t.Errorf("result %+v, want a refusal naming a credential and nothing of .env", r)
+		}
+	})
+
 	t.Run("git_task_worktree", func(t *testing.T) {
 		t.Parallel()
 		const commit = "4720fbbbf96e074ced04a6161ea07e42e5515691"
