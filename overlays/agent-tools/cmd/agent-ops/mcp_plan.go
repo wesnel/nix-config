@@ -63,7 +63,7 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 	makeTool := func(command string, positional []string, params ...mcpParam) mcpTool {
 		return mcpTool{
 			name:   "agent_plan_" + strings.NewReplacer("-", "_", " ", "_").Replace(command),
-			desc:   "agent-plan " + command + ": use the configured plans directory and the CLI's validation; inline text only.",
+			desc:   "agent-plan " + command + ": use the configured plans directory and the CLI's validation; text is given inline.",
 			params: params,
 			argv: func(a mcpArgs) []string {
 				return planToolArgs(command, positional, params, a)
@@ -118,10 +118,11 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 		makeTool("after", []string{"plan", "item", "after"}, plan, item, after, boolFlag("clear", "clear dependencies")),
 		makeTool("section", []string{"plan", "section"}, plan, enum("section", true, "Goal", "Verification"),
 			p("text", literal, true, "inline section text; a Goal holds lines starting Builds on:, Qualities: and Likely next changes:"), part),
-		// A tape's source is read from a file, which these tools never take.
+		// A tape's source is the one file these tools take.
 		makeTool("visual", []string{"plan", "entry"}, plan, p("entry", text, false, "the visual's ID, as V1, to give it url alone"),
 			flag("branch"), p("range", text, false, "the reviewed range BASE..TIP, resolved in the worktree, with diagram"),
 			p("diagram", text, false, "the review record's diagram ID, as D1"), prose("caption"),
+			p("tape", file, false, "a VHS tape's source, a file in the worktree"),
 			p("url", text, false, "an https GitHub attachment URL")),
 		makeTool("digest", nil, p("date", text, true, "the last day of the digest's range, which names it, YYYY-MM-DD"),
 			p("text", literal, true, "the digest's Org text: a level-1 heading per change, its drawer holding PLAN, an id: link, and PR, OWNER/NAME#N")),

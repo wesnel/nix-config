@@ -341,3 +341,52 @@ func TestReviewPromptArgv(t *testing.T) {
 		})
 	}
 }
+
+// A recording's tape is the one file a plan tool reads, so it lies in the
+// worktree like every other tool's file.
+func TestPlanVisualTape(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(mcpTools, func(tool mcpTool) bool { return tool.name == "agent_plan_visual" })
+	if i < 0 {
+		t.Fatal("no tool agent_plan_visual")
+	}
+	visual := mcpTools[i]
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(root, "worktree")
+	if err := os.Mkdir(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{filepath.Join(worktree, "demo.tape"), filepath.Join(root, "outside.tape")} {
+		if err := os.WriteFile(file, []byte("Type \"agent-pr status\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("passes a tape in the worktree to agent-plan", func(t *testing.T) {
+		t.Parallel()
+		args, _, err := visual.check(map[string]any{
+			"worktree": worktree, "plan": "grow", "branch": "feature", "caption": "The status table", "tape": "demo.tape",
+		})
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		want := []string{"visual", "--branch=feature", "--caption=The status table", "--tape=" + filepath.Join(worktree, "demo.tape"), "grow"}
+		if got := visual.argv(args); !slices.Equal(got, want) {
+			t.Errorf("argv %q, want %q", got, want)
+		}
+	})
+
+	t.Run("refuses a tape outside the worktree", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := visual.check(map[string]any{
+			"worktree": worktree, "plan": "grow", "branch": "feature", "caption": "The status table",
+			"tape": filepath.Join(root, "outside.tape"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "outside the worktree") {
+			t.Errorf("check: %v, want a refusal of a file outside the worktree", err)
+		}
+	})
+}
