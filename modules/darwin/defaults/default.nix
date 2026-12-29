@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.defaults;
 in {
   options.wgn.darwin.defaults = {

@@ -5,7 +5,8 @@
   homeDirectory,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.users;
 in {
   options.wgn.darwin.users = {

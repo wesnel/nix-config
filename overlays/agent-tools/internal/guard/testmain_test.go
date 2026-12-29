@@ -37,6 +37,10 @@ func TestMain(m *testing.M) {
 	if err := os.Mkdir(testBin, 0o700); err != nil {
 		panic(err)
 	}
+	testHome = filepath.Join(dir, "home")
+	if err := os.Mkdir(testHome, 0o700); err != nil {
+		panic(err)
+	}
 	for _, name := range []string{"ssh", "sleep"} {
 		if path, err := exec.LookPath(name); err == nil {
 			if err := os.Symlink(path, filepath.Join(testBin, name)); err != nil {
@@ -60,11 +64,17 @@ var testBin string
 // settings of the guard's.
 var testConfig string
 
+// testHome is the HOME every test shares unless it names its own in its
+// Env. It is empty, and no test writes there.
+var testHome string
+
 // guardEnv is the Env a test runs the guard under: this process's, with
-// PATH testBin alone, AGENT_TOOLS_CONFIG testConfig, and no
+// PATH testBin alone, AGENT_TOOLS_CONFIG testConfig, HOME testHome, and no
 // ReviewCheckoutVar, which a headless reviewer running these tests has set.
+// A sandbox may mask the credentials under the real HOME with /dev/null,
+// which the guard would then refuse as the same file.
 func guardEnv() env.Env {
-	return env.Process().Without(ReviewCheckoutVar).Set("PATH="+testBin, "AGENT_TOOLS_CONFIG="+testConfig)
+	return env.Process().Without(ReviewCheckoutVar).Set("PATH="+testBin, "AGENT_TOOLS_CONFIG="+testConfig, "HOME="+testHome)
 }
 
 // guardCtx is t's context, carrying guardEnv, with git answering as it does

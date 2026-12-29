@@ -4,7 +4,8 @@
   username,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.virtualisation;
 in {
   options.wgn.home.virtualisation = {

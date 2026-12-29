@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.codex;
 
   llm = import ../llm/lib.nix {inherit lib;};
@@ -622,11 +623,12 @@ in {
       home.activation.codexSandboxParents = let
         home = config.home.homeDirectory;
         filesystem = cfg.sandbox.permissions.wgn.filesystem;
-        paths = map (p:
-          if hasPrefix "~/" p
-          then "${home}/${removePrefix "~/" p}"
-          else p)
-        (attrNames (filterAttrs (p: access: access == "deny" && match ".*[][*?{}].*" p == null) filesystem));
+        paths =
+          map (p:
+            if hasPrefix "~/" p
+            then "${home}/${removePrefix "~/" p}"
+            else p)
+          (attrNames (filterAttrs (p: access: access == "deny" && match ".*[][*?{}].*" p == null) filesystem));
         parents = unique (map (p: builtins.dirOf (removePrefix "${home}/" p)) (filter (hasPrefix "${home}/") paths));
         shellPath = p:
           if hasPrefix "${home}/" p
@@ -840,17 +842,18 @@ in {
         service = pkgs.agent-tools.mcpTools.${name} or {};
       in
         genAttrs ((service.reads or []) ++ (service.preapprovedWrites or [])) (_: {approval_mode = "approve";});
-      servers = mapAttrs (name: path:
-        {
-          url = mcpProxy.url + path;
-          http_headers_helper = mcpProxy.headersHelper;
-          default_tools_approval_mode = "prompt";
-          tools = approvals name;
-        }
-        // optionalAttrs (elem name ["parallels" "lima" "debug"]) {
-          tool_timeout_sec = 370;
-        })
-      mcpProxy.endpoints;
+      servers =
+        mapAttrs (name: path:
+          {
+            url = mcpProxy.url + path;
+            http_headers_helper = mcpProxy.headersHelper;
+            default_tools_approval_mode = "prompt";
+            tools = approvals name;
+          }
+          // optionalAttrs (elem name ["parallels" "lima" "debug"]) {
+            tool_timeout_sec = 370;
+          })
+        mcpProxy.endpoints;
       payload = escapeShellArg (builtins.toJSON servers);
     in {
       home.activation.codexMcpServers = lib.hm.dag.entryAfter ["writeBoundary" "mcpProxyToken"] ''
@@ -862,13 +865,14 @@ in {
 
       assertions = [
         {
-          assertion = all (name:
-            servers.${name}.default_tools_approval_mode
-            == "prompt"
-            && servers.${name}.tools == approvals name
-            && hasInfix (unsafeDiscardStringContext payload)
-            (unsafeDiscardStringContext config.home.activation.codexMcpServers.data))
-          (attrNames servers);
+          assertion =
+            all (name:
+              servers.${name}.default_tools_approval_mode
+              == "prompt"
+              && servers.${name}.tools == approvals name
+              && hasInfix (unsafeDiscardStringContext payload)
+              (unsafeDiscardStringContext config.home.activation.codexMcpServers.data))
+            (attrNames servers);
           message = "wgn.home.codex: native MCP approval must preapprove exactly catalogued reads and explicitly authorized writes, with a prompt default";
         }
       ];

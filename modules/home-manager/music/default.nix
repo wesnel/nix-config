@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.music;
 in {
   options.wgn.home.music = {

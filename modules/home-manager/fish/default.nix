@@ -5,7 +5,8 @@
   homeDirectory,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.fish;
 in {
   options.wgn.home.fish = {

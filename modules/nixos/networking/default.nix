@@ -4,7 +4,8 @@
   computerName,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.networking;
 in {
   options.wgn.nixos.networking = {

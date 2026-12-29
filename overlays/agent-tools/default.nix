@@ -22,8 +22,7 @@
   hostLdflags = lib.concatLists (lib.mapAttrsToList (
       var: dir:
         lib.optionals (dir != "") (
-          assert lib.assertMsg (!lib.hasInfix " " dir) "agent-tools: ${var} ${dir} holds a space, which -ldflags cannot pass";
-            ["-X" "github.com/wesnel/agent-tools/internal/hostpaths.${var}=${dir}"]
+          assert lib.assertMsg (!lib.hasInfix " " dir) "agent-tools: ${var} ${dir} holds a space, which -ldflags cannot pass"; ["-X" "github.com/wesnel/agent-tools/internal/hostpaths.${var}=${dir}"]
         )
     ) {
       builtConfigHome = configHome;

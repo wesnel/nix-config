@@ -169,16 +169,16 @@ func TestAudit(t *testing.T) {
 				}
 			}
 		}
-		finished := auditPlan(ctx, t,c, "finished", []string{"main..merged"}, at, true, false, "working")
-		handed := auditPlan(ctx, t,c, "handed", []string{"merged"}, at, false, true, "")
-		parted := auditPlan(ctx, t,c, "parted", nil, nil, true, false, "working")
+		finished := auditPlan(ctx, t, c, "finished", []string{"main..merged"}, at, true, false, "working")
+		handed := auditPlan(ctx, t, c, "handed", []string{"merged"}, at, false, true, "")
+		parted := auditPlan(ctx, t, c, "parted", nil, nil, true, false, "working")
 		part(parted, "merged", true)
-		partBack := auditPlan(ctx, t,c, "part-back", nil, nil, false, false, "working")
+		partBack := auditPlan(ctx, t, c, "part-back", nil, nil, false, false, "working")
 		part(partBack, "merged", false)
 		if _, err := partBack.Log(Event{Kind: "handed-back", Item: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
-		both := auditPlan(ctx, t,c, "both", []string{"merged", "fresh"}, at, false, false, "working")
+		both := auditPlan(ctx, t, c, "both", []string{"merged", "fresh"}, at, false, false, "working")
 		opened(both, "merged", "fresh")
 		// None of these is flagged: a fresh branch, an unmerged one, a
 		// plan already handed back or halted, another host's plan, a
@@ -186,44 +186,44 @@ func TestAudit(t *testing.T) {
 		// request or hand-back of its own, which may be freshly cut: a
 		// part's beside its parent's, or one of several a single pull
 		// request names.
-		auditPlan(ctx, t,c, "fresh", []string{"fresh"}, at, false, false, "working")
-		opened(auditPlan(ctx, t,c, "unmerged", []string{"merged", "unmerged"}, at, false, false, "working"), "merged", "unmerged")
-		auditPlan(ctx, t,c, "back", []string{"merged"}, at, true, true, "handed-back")
-		auditPlan(ctx, t,c, "halted", []string{"merged"}, at, true, false, "halted")
-		auditPlan(ctx, t,c, "branchless", nil, at, true, false, "working")
-		auditPlan(ctx, t,Config{Dir: c.Dir, Host: "mac"}, "theirs", []string{"merged"}, at, true, false, "working")
-		part(auditPlan(ctx, t,c, "parent-pr", []string{"merged"}, at, true, false, "working"), "fresh", false)
-		part(auditPlan(ctx, t,c, "parent-back", []string{"merged"}, at, false, true, "working"), "fresh", false)
-		auditPlan(ctx, t,c, "mixed", []string{"merged", "fresh"}, at, true, false, "working")
-		opened(auditPlan(ctx, t,c, "one-opened", []string{"merged", "fresh"}, at, false, false, "working"), "merged")
+		auditPlan(ctx, t, c, "fresh", []string{"fresh"}, at, false, false, "working")
+		opened(auditPlan(ctx, t, c, "unmerged", []string{"merged", "unmerged"}, at, false, false, "working"), "merged", "unmerged")
+		auditPlan(ctx, t, c, "back", []string{"merged"}, at, true, true, "handed-back")
+		auditPlan(ctx, t, c, "halted", []string{"merged"}, at, true, false, "halted")
+		auditPlan(ctx, t, c, "branchless", nil, at, true, false, "working")
+		auditPlan(ctx, t, Config{Dir: c.Dir, Host: "mac"}, "theirs", []string{"merged"}, at, true, false, "working")
+		part(auditPlan(ctx, t, c, "parent-pr", []string{"merged"}, at, true, false, "working"), "fresh", false)
+		part(auditPlan(ctx, t, c, "parent-back", []string{"merged"}, at, false, true, "working"), "fresh", false)
+		auditPlan(ctx, t, c, "mixed", []string{"merged", "fresh"}, at, true, false, "working")
+		opened(auditPlan(ctx, t, c, "one-opened", []string{"merged", "fresh"}, at, false, false, "working"), "merged")
 		// A hand-back naming another branch is not this branch's own.
-		backOther := auditPlan(ctx, t,c, "back-other", []string{"merged"}, at, false, false, "working")
+		backOther := auditPlan(ctx, t, c, "back-other", []string{"merged"}, at, false, false, "working")
 		if _, err := backOther.Log(Event{Kind: "handed-back", Item: backOther.Name, Branch: "elsewhere"}, day); err != nil {
 			t.Fatal(err)
 		}
 		// A pull request unfiled from PULL_REQUESTS no longer counts.
-		unfiled := auditPlan(ctx, t,c, "unfiled", []string{"merged", "fresh"}, at, false, false, "working")
+		unfiled := auditPlan(ctx, t, c, "unfiled", []string{"merged", "fresh"}, at, false, false, "working")
 		opened(unfiled, "merged", "fresh")
 		if err := unfiled.RemoveFromProperty("", "PULL_REQUESTS", openedURL, "filed in error", day); err != nil {
 			t.Fatal(err)
 		}
 		// Each branch is judged in a worktree that has it.
-		twoClones := auditPlan(ctx, t,c, "two-clones", []string{"merged", "only2"}, []string{clone, clone2}, false, false, "working")
+		twoClones := auditPlan(ctx, t, c, "two-clones", []string{"merged", "only2"}, []string{clone, clone2}, false, false, "working")
 		opened(twoClones, "merged", "only2")
 		// These cannot be judged, so each is undetermined, even beside an
 		// unmerged branch.
-		noClone := auditPlan(ctx, t,c, "no-clone", []string{"merged"}, []string{filepath.Join(clone, "gone")}, true, false, "working")
-		noRef := auditPlan(ctx, t,c, "no-ref", []string{"merged"}, []string{noOrigin}, true, false, "working")
-		noBranch := auditPlan(ctx, t,c, "no-branch", []string{"merged", "deleted"}, at, false, false, "working")
+		noClone := auditPlan(ctx, t, c, "no-clone", []string{"merged"}, []string{filepath.Join(clone, "gone")}, true, false, "working")
+		noRef := auditPlan(ctx, t, c, "no-ref", []string{"merged"}, []string{noOrigin}, true, false, "working")
+		noBranch := auditPlan(ctx, t, c, "no-branch", []string{"merged", "deleted"}, at, false, false, "working")
 		opened(noBranch, "merged", "deleted")
-		missingUnmerged := auditPlan(ctx, t,c, "missing-unmerged", []string{"unmerged", "deleted"}, at, false, false, "working")
+		missingUnmerged := auditPlan(ctx, t, c, "missing-unmerged", []string{"unmerged", "deleted"}, at, false, false, "working")
 		opened(missingUnmerged, "unmerged", "deleted")
-		broken := auditPlan(ctx, t,c, "broken", []string{"broken", "merged"}, []string{clone2}, false, false, "working")
+		broken := auditPlan(ctx, t, c, "broken", []string{"broken", "merged"}, []string{clone2}, false, false, "working")
 		opened(broken, "broken", "merged")
 		// A branch whose own worktree is no clone with origin/HEAD is not
 		// judged in another file's clone that happens to have a branch of
 		// that name.
-		ownNoRef := auditPlan(ctx, t,c, "own-no-ref", nil, at, true, false, "working")
+		ownNoRef := auditPlan(ctx, t, c, "own-no-ref", nil, at, true, false, "working")
 		addItems(t, ownNoRef.file(""), "** Distribution", "P1")
 		if _, err := c.New(ctx, NewOptions{Title: "Part", Parent: ownNoRef.file(""), Part: "P1",
 			Branches: []string{"merged"}, Worktrees: []string{noOrigin}}, day); err != nil {
@@ -240,7 +240,7 @@ func TestAudit(t *testing.T) {
 		}
 		// git's own words for why it could not tell follow this.
 		brokenPrefix := "merge-undetermined info " + broken.Name + " : could not tell whether branch broken is in origin/HEAD of " + clone2 + ": "
-		got := auditOf(ctx, t,c, FinishedOpen, MergeUndetermined)
+		got := auditOf(ctx, t, c, FinishedOpen, MergeUndetermined)
 		for i, d := range got {
 			if strings.HasPrefix(d, brokenPrefix) && len(d) > len(brokenPrefix) {
 				got[i] = brokenPrefix
@@ -273,7 +273,7 @@ func TestAudit(t *testing.T) {
 		c.Dir = filepath.Join(filepath.Dir(c.Dir), "the operator's plans")
 		p := newPlan(t, c, "retro")
 		addItems(t, p.file(""), "** Distribution", "P1")
-		if _, err := c.New(ctx,NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
+		if _, err := c.New(ctx, NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
 		insertUnder(t, p.file(""), "** Questions",
@@ -288,7 +288,7 @@ func TestAudit(t *testing.T) {
 		mark := func(qid string) string {
 			return "; mark it a retro with `agent-plan edit '" + strings.ReplaceAll(p.File(), "'", `'\''`) + "' " + qid + " --kind retro`"
 		}
-		got := auditOf(ctx, t,c, UnmarkedRetro)
+		got := auditOf(ctx, t, c, UnmarkedRetro)
 		want := []string{
 			"unmarked-retro warning " + p.Name + " P1.Q1: \"Add a review check for flags?\" has no KIND" + mark("P1.Q1"),
 			"unmarked-retro warning " + p.Name + " Q1: \"Retro: deny git add -A?\" has no KIND" + mark("Q1"),
@@ -302,7 +302,7 @@ func TestAudit(t *testing.T) {
 				t.Fatalf("mark %s: %v", qid, err)
 			}
 		}
-		if got := auditOf(ctx, t,c, UnmarkedRetro); len(got) != 0 {
+		if got := auditOf(ctx, t, c, UnmarkedRetro); len(got) != 0 {
 			t.Errorf("after marking: %s", strings.Join(got, "\n"))
 		}
 		qs, err := p.Questions(true)
@@ -388,7 +388,7 @@ func TestAudit(t *testing.T) {
 		insertUnder(t, p.file(""), "** Questions",
 			"*** ASK Retro: deny git add -A?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: a guard rule\n:END:\n"+
 				"*** DECIDED Add a review check for stale help? :ARCHIVE:\nCLOSED: [2026-10-13 Tue 10:00]\n:PROPERTIES:\n:ID: Q2\n:RECOMMENDATION: yes\n:ANSWER: yes\n:END:\n")
-		got, err := c.Carry(ctx,p.File(), CarryOptions{}, later)
+		got, err := c.Carry(ctx, p.File(), CarryOptions{}, later)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +397,7 @@ func TestAudit(t *testing.T) {
 			t.Fatal(err)
 		}
 		var ids []string
-		for _, d := range auditOf(ctx, t,c, UnmarkedRetro) {
+		for _, d := range auditOf(ctx, t, c, UnmarkedRetro) {
 			if !strings.HasPrefix(d, "unmarked-retro warning "+n.Name+" ") {
 				t.Errorf("flagged in the carried plan or elsewhere: %s", d)
 				continue

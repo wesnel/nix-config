@@ -804,13 +804,14 @@
         agentFiles =
           pkgs.lib.filterAttrs (name: kind: kind == "regular" && pkgs.lib.hasSuffix ".md" name && name != "subagent.md")
           (builtins.readDir ./modules/home-manager/claude/agents);
-        fileNames = pkgs.lib.mapAttrsToList (file: _: let
-          lines = pkgs.lib.splitString "\n" (builtins.readFile (./modules/home-manager/claude/agents + "/${file}"));
-          named = builtins.filter (pkgs.lib.hasPrefix "name: ") lines;
-        in
-          assert pkgs.lib.assertMsg (named != []) "agent-names: ${file} has no name: line";
-            pkgs.lib.removePrefix "name: " (builtins.head named))
-        agentFiles;
+        fileNames =
+          pkgs.lib.mapAttrsToList (file: _: let
+            lines = pkgs.lib.splitString "\n" (builtins.readFile (./modules/home-manager/claude/agents + "/${file}"));
+            named = builtins.filter (pkgs.lib.hasPrefix "name: ") lines;
+          in
+            assert pkgs.lib.assertMsg (named != []) "agent-names: ${file} has no name: line";
+              pkgs.lib.removePrefix "name: " (builtins.head named))
+          agentFiles;
         defined = fileNames ++ ["Explore" "general-purpose" "Plan"];
         src = pkgs.lib.fileset.toSource {
           root = ./.;
@@ -1411,11 +1412,11 @@
       checks.launchd-agents = let
         inherit (pkgs) lib;
         limited = lib.concatLists (lib.mapAttrsToList (machine: system:
-          lib.concatLists (lib.mapAttrsToList (user: home:
-            map (agent: "${machine}/${user}/${agent}") (builtins.attrNames
-              (lib.filterAttrs (_: a: a.enable && a.config.LimitLoadToSessionType != null) home.launchd.agents)))
-          system.config.home-manager.users))
-        self.darwinConfigurations);
+            lib.concatLists (lib.mapAttrsToList (user: home:
+                map (agent: "${machine}/${user}/${agent}") (builtins.attrNames
+                  (lib.filterAttrs (_: a: a.enable && a.config.LimitLoadToSessionType != null) home.launchd.agents)))
+              system.config.home-manager.users))
+          self.darwinConfigurations);
       in
         pkgs.runCommand "launchd-agents" {
           limited = builtins.concatStringsSep " " limited;
@@ -1674,31 +1675,31 @@
           export HOME=$TMPDIR
           failed=
           ${pkgs.lib.concatStrings (pkgs.lib.mapAttrsToList (name: case:
-            if case.expect == "error"
-            then ''
-              status=0
-              ${disablesModelInvocation} ${case.file} 2>/dev/null || status=$?
-              if [ "$status" != 2 ]; then
-                echo "pstack-skills: the ${name} SKILL.md is read with status $status, not 2 for frontmatter that is not plain" >&2
-                failed=1
-              fi
-            ''
-            else let
-              skill = pstackSkill "create-formal-verification-skill" ''
-                cat ${case.file} > SKILL.md
-              '';
-            in ''
-              if [ -e ${skill}/agents/openai.yaml ]; then
-                got=disabled
-              else
-                got=not-disabled
-              fi
-              if [ "$got" != ${case.expect} ]; then
-                echo "pstack-skills: pstackSkill makes the ${name} SKILL.md $got, not ${case.expect}" >&2
-                failed=1
-              fi
-            '')
-          frontmatter)}
+              if case.expect == "error"
+              then ''
+                status=0
+                ${disablesModelInvocation} ${case.file} 2>/dev/null || status=$?
+                if [ "$status" != 2 ]; then
+                  echo "pstack-skills: the ${name} SKILL.md is read with status $status, not 2 for frontmatter that is not plain" >&2
+                  failed=1
+                fi
+              ''
+              else let
+                skill = pstackSkill "create-formal-verification-skill" ''
+                  cat ${case.file} > SKILL.md
+                '';
+              in ''
+                if [ -e ${skill}/agents/openai.yaml ]; then
+                  got=disabled
+                else
+                  got=not-disabled
+                fi
+                if [ "$got" != ${case.expect} ]; then
+                  echo "pstack-skills: pstackSkill makes the ${name} SKILL.md $got, not ${case.expect}" >&2
+                  failed=1
+                fi
+              '')
+            frontmatter)}
           status=0
           ${disablesModelInvocation} "$TMPDIR/missing/SKILL.md" 2>/dev/null || status=$?
           if [ "$status" != 2 ]; then
@@ -1869,23 +1870,24 @@
             ngrok.username
           };
         rootFailures = map (a: a.message) (builtins.filter (a: !a.assertion) probe.assertions);
-        contextChecks = assert pkgs.lib.assertMsg ((settingsFor "none").env.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null == "200000")
-        "subscription: auto-compact window is not 200000";
-        assert pkgs.lib.assertMsg ((settingsFor "ngrok-ai").env.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null == "200000")
-        "gateway: auto-compact window is not 200000";
-        assert pkgs.lib.assertMsg ((settingsFor "none").env.CLAUDE_CODE_MAX_CONTEXT_TOKENS or null == null)
-        "subscription overrides the model context window";
-        assert pkgs.lib.assertMsg ((settingsFor "ngrok-ai").env.CLAUDE_CODE_MAX_CONTEXT_TOKENS or null == "200000")
-        "gateway model context window is not 200000";
-        assert pkgs.lib.assertMsg (customSubscription.wgn.home.claude.settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW == "300000")
-        "subscription: configured auto-compact window is ignored";
-        assert pkgs.lib.assertMsg (customGateway.wgn.home.claude.settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
-          == "300000"
-          && customGateway.wgn.home.claude.settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS == "300000")
-        "gateway: configured context window is ignored";
-        assert pkgs.lib.assertMsg (!(customSubscription.home.activation ? codexGateway)
-          && pkgs.lib.hasInfix ''"model_context_window":300000'' customGateway.home.activation.codexGateway.data)
-        "Codex context window must follow the configured value only through the gateway"; true;
+        contextChecks =
+          assert pkgs.lib.assertMsg ((settingsFor "none").env.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null == "200000")
+          "subscription: auto-compact window is not 200000";
+          assert pkgs.lib.assertMsg ((settingsFor "ngrok-ai").env.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null == "200000")
+          "gateway: auto-compact window is not 200000";
+          assert pkgs.lib.assertMsg ((settingsFor "none").env.CLAUDE_CODE_MAX_CONTEXT_TOKENS or null == null)
+          "subscription overrides the model context window";
+          assert pkgs.lib.assertMsg ((settingsFor "ngrok-ai").env.CLAUDE_CODE_MAX_CONTEXT_TOKENS or null == "200000")
+          "gateway model context window is not 200000";
+          assert pkgs.lib.assertMsg (customSubscription.wgn.home.claude.settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW == "300000")
+          "subscription: configured auto-compact window is ignored";
+          assert pkgs.lib.assertMsg (customGateway.wgn.home.claude.settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+            == "300000"
+            && customGateway.wgn.home.claude.settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS == "300000")
+          "gateway: configured context window is ignored";
+          assert pkgs.lib.assertMsg (!(customSubscription.home.activation ? codexGateway)
+            && pkgs.lib.hasInfix ''"model_context_window":300000'' customGateway.home.activation.codexGateway.data)
+          "Codex context window must follow the configured value only through the gateway"; true;
       in
         pkgs.runCommand "claude-settings" {
           nativeBuildInputs = [pkgs.jq];
@@ -2410,18 +2412,18 @@
       checks.${darwinOnly "check-systems"} = let
         listed =
           pkgs.lib.concatLists (pkgs.lib.mapAttrsToList (checkSystem: checks:
-            pkgs.lib.concatLists (pkgs.lib.mapAttrsToList (name: check: let
-              drvPath = builtins.tryEval check.drvPath;
-            in
-              pkgs.lib.optional drvPath.success {
-                inherit checkSystem name;
-                # The .drv file alone, whose closure of .drv files and sources
-                # the build can read: its drvPath would also make every output
-                # in its closure an input, whatever system builds it, as would
-                # exportReferencesGraph.
-                drv = builtins.unsafeDiscardOutputDependency drvPath.value;
-              }) (builtins.removeAttrs checks ["check-systems"])))
-          self.checks)
+              pkgs.lib.concatLists (pkgs.lib.mapAttrsToList (name: check: let
+                drvPath = builtins.tryEval check.drvPath;
+              in
+                pkgs.lib.optional drvPath.success {
+                  inherit checkSystem name;
+                  # The .drv file alone, whose closure of .drv files and sources
+                  # the build can read: its drvPath would also make every output
+                  # in its closure an input, whatever system builds it, as would
+                  # exportReferencesGraph.
+                  drv = builtins.unsafeDiscardOutputDependency drvPath.value;
+                }) (builtins.removeAttrs checks ["check-systems"])))
+            self.checks)
           ++ [
             {
               # A derivation with no input derivation, as a check built by

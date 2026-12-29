@@ -9,7 +9,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.llm;
 
   pstackSkill = import ./pstack-skill.nix {inherit cursor-plugins pkgs;};
@@ -790,8 +791,9 @@ in {
       allowedSockets = mkOption {
         # macOS links /var, /tmp and /etc into /private, and the sandbox
         # never matches a path through the link.
-        type = types.listOf (types.addCheck (types.strMatching "/.*") (p: !(any (d: hasPrefix d p) ["/var/" "/tmp/" "/etc/"]))
-          // {description = "absolute path not under /var, /tmp or /etc";});
+        type =
+          types.listOf (types.addCheck (types.strMatching "/.*") (p: !(any (d: hasPrefix d p) ["/var/" "/tmp/" "/etc/"]))
+            // {description = "absolute path not under /var, /tmp or /etc";});
         default = [];
 
         description = ''

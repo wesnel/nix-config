@@ -1,12 +1,15 @@
 # The two managed guests share transport and confinement. Their homes,
 # outboxes and provisioning are separate; only development has private dial.
-{debug ? false}: {
+{
+  debug ? false,
+}: {
   config,
   lib,
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   option =
     if debug
     then "limaDebug"
@@ -38,11 +41,12 @@ with lib; let
       limaHome = cfg.home;
       inherit (cfg) instance;
       qemu = "${pkgs.qemu}/bin/qemu-system-aarch64";
-      deniedReads = map (p:
-        if hasPrefix "~/" p
-        then "${config.home.homeDirectory}/${removePrefix "~/" p}"
-        else p)
-      llm.sandbox.deniedReads;
+      deniedReads =
+        map (p:
+          if hasPrefix "~/" p
+          then "${config.home.homeDirectory}/${removePrefix "~/" p}"
+          else p)
+        llm.sandbox.deniedReads;
       inherit connect;
     }
     // optionalAttrs (!debug) {inherit quic;};

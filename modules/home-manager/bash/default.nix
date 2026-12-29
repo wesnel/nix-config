@@ -4,7 +4,8 @@
   homeDirectory,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.home.bash;
 in {
   options.wgn.home.bash = {

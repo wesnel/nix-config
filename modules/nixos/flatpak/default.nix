@@ -3,7 +3,8 @@
   lib,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.flatpak;
 in {
   options.wgn.nixos.flatpak = {

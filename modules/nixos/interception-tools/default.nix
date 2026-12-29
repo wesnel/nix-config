@@ -4,7 +4,8 @@
   pkgs,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.nixos.interception-tools;
 in {
   options.wgn.nixos.interception-tools = {

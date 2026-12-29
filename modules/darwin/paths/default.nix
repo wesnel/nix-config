@@ -5,7 +5,8 @@
   username,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.paths;
 in {
   options.wgn.darwin.paths = {

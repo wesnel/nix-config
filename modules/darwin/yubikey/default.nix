@@ -5,7 +5,8 @@
   key,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.yubikey;
 in {
   options.wgn.darwin.yubikey = {

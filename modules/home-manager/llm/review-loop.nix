@@ -106,7 +106,9 @@
     '';
   };
 
-  mkReviewLoop = {postBuild ? ""}:
+  mkReviewLoop = {
+    postBuild ? "",
+  }:
     pkgs.symlinkJoin {
       name = "review-loop";
       paths = [launcher];

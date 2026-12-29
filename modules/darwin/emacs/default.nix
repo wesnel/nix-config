@@ -6,7 +6,8 @@
   username,
   ...
 }:
-with lib; let
+with lib;
+let
   cfg = config.wgn.darwin.emacs;
 
   openNewEmacsAppScriptName = "open-new-emacs-app";
