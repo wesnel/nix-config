@@ -141,6 +141,7 @@ func main() {
 		expect(ok, "egress.allow holds %v, not a host", host)
 		expect(strings.TrimPrefix(h, "*.") != "connect-endpoint.ngrok.com" && !strings.HasSuffix(h, ".connect-endpoint.ngrok.com"),
 			"the egress allows the connect endpoint %s, which the guard must deny", h)
+		expect(h != "mcp.ngrok.com", "the egress allows %s, which only the host's sandboxes need", h)
 	}
 
 	// An import checks bundles with the store's git, from an outbox outside
