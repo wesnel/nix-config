@@ -25,6 +25,8 @@ const (
 	FinishedOpen      DiagnosticKind = "finished-open"
 	MergeUndetermined DiagnosticKind = "merge-undetermined"
 	UnmarkedRetro     DiagnosticKind = "unmarked-retro"
+	DoneAfterVerified DiagnosticKind = "done-after-verified"
+	EarlyHandBack     DiagnosticKind = "early-hand-back"
 )
 
 type Diagnostic struct {
@@ -62,7 +64,7 @@ func (c Config) Audit(ctx context.Context) (Audit, error) {
 		}
 	}
 	for _, p := range plans {
-		diagnostics, err := p.audit()
+		diagnostics, err := p.audit(p.Host == c.Host)
 		if err == nil && p.Host == c.Host {
 			var more []Diagnostic
 			if more, err = p.auditOwn(ctx); err == nil {
@@ -81,11 +83,15 @@ func (c Config) Audit(ctx context.Context) (Audit, error) {
 	return result, nil
 }
 
-func (p Plan) audit() ([]Diagnostic, error) {
+// audit is the diagnostics of p any host can make; own says p is this
+// host's, whose fixes are this host's to run.
+func (p Plan) audit(own bool) ([]Diagnostic, error) {
 	var out []Diagnostic
 	add := func(d Diagnostic) {
 		d.Plan = p.File()
-		d.Severity = "warning"
+		if d.Severity == "" {
+			d.Severity = "warning"
+		}
 		if d.Kind == LegacyForm {
 			d.Severity = "info"
 		}
@@ -94,6 +100,9 @@ func (p Plan) audit() ([]Diagnostic, error) {
 	events, err := p.Events()
 	if err != nil {
 		return out, err
+	}
+	for _, d := range p.auditSequence(events, own) {
+		add(d)
 	}
 	valid := make([]Event, 0, len(events))
 	for _, e := range events {
@@ -130,6 +139,54 @@ func (p Plan) audit() ([]Diagnostic, error) {
 		add(Diagnostic{Kind: DanglingLink, Message: link + " names no file in the plans repository"})
 	}
 	return out, nil
+}
+
+// auditSequence names the events of a log written before log refused them
+// (checkSequence): a done on a verified item, and a hand-back of a step
+// still TODO. Each is a warning while its item is still in the state the
+// event left, with the command that settles it if own (log refuses
+// another host's plan), and information once a later event moved it on.
+func (p Plan) auditSequence(events []Event, own bool) []Diagnostic {
+	var out []Diagnostic
+	states := map[string]string{}
+	state := func(id string) string {
+		if s, ok := states[id]; ok {
+			return s
+		}
+		return kwTodo
+	}
+	// left is the state each flagged event left its item in.
+	var left []string
+	for _, e := range events {
+		before := state(e.Item)
+		switch {
+		case e.Kind == "done" && before == kwVerified:
+			out = append(out, Diagnostic{Kind: DoneAfterVerified, File: p.log(), Item: e.Item, Event: e.ID,
+				Message: fmt.Sprintf("done follows verified, which put %s back to DONE", e.Item)})
+			left = append(left, kwDone)
+		case e.Kind == handedBack && stepPattern.MatchString(e.Item) && before == kwTodo:
+			out = append(out, Diagnostic{Kind: EarlyHandBack, File: p.log(), Item: e.Item, Event: e.ID,
+				Message: fmt.Sprintf("handed-back while %s was TODO", e.Item)})
+			left = append(left, kwTodo)
+		}
+		states[e.Item] = nextState(before, e.Kind)
+	}
+	for i := range out {
+		d := &out[i]
+		now := state(d.Item)
+		switch {
+		case now != left[i]:
+			d.Severity = "info"
+			d.Message += fmt.Sprintf("; %s is %s now", d.Item, now)
+		case !own:
+		case d.Kind == DoneAfterVerified:
+			d.Message += fmt.Sprintf("; verify the new commit with `agent-plan log %s --item %s --kind verified --evidence TEXT --revision REF`",
+				shellWord(p.File()), d.Item)
+		default:
+			d.Message += fmt.Sprintf("; log its work with `agent-plan log %s --item %s --kind done --summary TEXT`", shellWord(p.File()), d.Item)
+		}
+	}
+	return out
 }
 
 // retroTitles start the titles of questions the retro skill proposes.

@@ -2,6 +2,7 @@ package plans
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -311,6 +312,68 @@ func TestAudit(t *testing.T) {
 		for _, q := range qs {
 			if q.ID == "Q1" && q.Kind != "retro" {
 				t.Errorf("Q1 kind %q", q.Kind)
+			}
+		}
+	})
+	// Logs written before log refused them still hold a done after verified
+	// and a hand-back of a TODO step. Each is a warning, with the command
+	// that settles it, while the step is still in that state, and
+	// information once a later event settled it.
+	t.Run("log history", func(t *testing.T) {
+		t.Parallel()
+		ctx := testCtx(t)
+		c := testConfig(t)
+		c.Dir = filepath.Join(filepath.Dir(c.Dir), "the operator's plans")
+		p := newPlan(t, c, "history")
+		addItems(t, p.file(""), "** Steps", "S1", "S2", "S3", "S4", "S5")
+		ids := map[string]string{}
+		// record is the tool path, which writes what Log now refuses, as
+		// an older agent-plan did.
+		for i, e := range []Event{
+			{Kind: "verified", Item: "S1"}, {Kind: "done", Item: "S1"},
+			{Kind: "verified", Item: "S2"}, {Kind: "done", Item: "S2"}, {Kind: "verified", Item: "S2"},
+			{Kind: "handed-back", Item: "S3"},
+			{Kind: "handed-back", Item: "S4"}, {Kind: "done", Item: "S4"},
+			{Kind: "done", Item: "S5"}, {Kind: "started", Item: "S5"}, {Kind: "handed-back", Item: "S5"},
+		} {
+			got, err := p.record(e, day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids[fmt.Sprint(i)] = got.ID
+		}
+		// Another host's plan is named with no command, which log would
+		// refuse here.
+		theirs := newPlan(t, Config{Dir: c.Dir, Host: "mac"}, "theirs")
+		addItems(t, theirs.file(""), "** Steps", "S1")
+		for _, kind := range []string{"verified", "done"} {
+			if _, err := theirs.record(Event{Kind: kind, Item: "S1"}, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file := shellWord(p.File())
+		got := auditOf(ctx, t, c, DoneAfterVerified, EarlyHandBack)
+		want := []string{
+			"done-after-verified warning " + theirs.Name + " S1: done follows verified, which put S1 back to DONE",
+			"done-after-verified warning " + p.Name + " S1: done follows verified, which put S1 back to DONE; " +
+				"verify the new commit with `agent-plan log " + file + " --item S1 --kind verified --evidence TEXT --revision REF`",
+			"done-after-verified info " + p.Name + " S2: done follows verified, which put S2 back to DONE; S2 is VERIFIED now",
+			"early-hand-back warning " + p.Name + " S3: handed-back while S3 was TODO; " +
+				"log its work with `agent-plan log " + file + " --item S3 --kind done --summary TEXT`",
+			"early-hand-back info " + p.Name + " S4: handed-back while S4 was TODO; S4 is DONE now",
+		}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		a, err := c.Audit(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range a.Diagnostics {
+			if d.Kind == DoneAfterVerified && d.Plan == p.File() && d.Item == "S1" && d.Event != ids["1"] {
+				t.Errorf("S1's diagnostic names event %q, want the done %q", d.Event, ids["1"])
 			}
 		}
 	})
