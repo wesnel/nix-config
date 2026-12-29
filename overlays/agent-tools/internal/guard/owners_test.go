@@ -66,7 +66,7 @@ func TestSessionEdits(t *testing.T) {
 		{name: "reclaimed worktree", session: "s1", reclaim: true},
 		{name: "main owner is not every session", session: "s2", reclaim: true, deny: true},
 		{name: "main checkout", session: "s1", target: "MAIN", deny: true},
-		{name: "default branch", session: "s1", branch: "main", deny: true},
+		{name: "default branch", session: "s1", branch: "main", deny: true, reason: "Create a task worktree with the `agent_ops` server's `git_task_worktree` tool", without: "git task-worktree"},
 		{name: "remote default branch", session: "s1", branch: "trunk", deny: true},
 		{name: "detached head", session: "s1", branch: "detached", deny: true},
 		{name: "conflicted file mid-rebase of a task branch", session: "s1", rebase: "merge"},
@@ -107,7 +107,7 @@ func TestSessionEdits(t *testing.T) {
 		// it, so it still refuses; the refusal names the form it accepts.
 		{name: "commit after cd into own worktree and a substitution points at git -C", session: "s1", target: "MAIN", association: "LINKED", command: `cd LINKED && before=$(git rev-parse HEAD) && git -c commit.gpgsign=false commit --allow-empty -m x`, deny: true, reason: "`git -C 'LINKED' ...`", without: "Create a task worktree"},
 		{name: "commit after cd into the main checkout and a substitution keeps the worktree advice", session: "s1", command: `cd MAIN && before=$(git rev-parse HEAD) && git commit --allow-empty -m x`, deny: true, reason: "This edits the repository's main checkout. Create a task worktree", without: "git -C"},
-		{name: "commit in the main checkout keeps the worktree advice", session: "s1", target: "MAIN", association: "LINKED", command: "git commit --allow-empty -m x", deny: true, reason: "This edits the repository's main checkout. Create a task worktree with `git task-worktree BRANCH origin/HEAD`", without: "git -C"},
+		{name: "commit in the main checkout keeps the worktree advice", session: "s1", target: "MAIN", association: "LINKED", command: "git commit --allow-empty -m x", deny: true, reason: "This edits the repository's main checkout. Create a task worktree with the `agent_ops` server's `git_task_worktree` tool", without: "git -C"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.mcp {

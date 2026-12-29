@@ -204,11 +204,6 @@ func judgeInput(ctx context.Context, in input, who role) string {
 	if reason := check(ctx, in.ToolName, in.ToolInput, who, in.Cwd); reason != "" {
 		return reason
 	}
-	if claudeShell {
-		if reason := checkPlainGh(ctx, shell.text); reason != "" {
-			return reason
-		}
-	}
 	// Codex alone keeps a command's terminal for write_stdin.
 	if in.TurnID != "" && (in.ToolName == "Bash" || in.ToolName == "exec_command") && terminalReader(ctx, shell.text) {
 		return readsTerminal

@@ -134,6 +134,26 @@ func (t *tests) install() {
 	}
 }
 
+// wantPromptRules returns, sorted, the rules that make Codex ask before a
+// shell command: the commands an approved run completes outside its
+// sandbox, and no command that agent-ops mcp's tools run instead.
+func wantPromptRules() []string {
+	rules := []string{
+		`prefix_rule(pattern=["codex","queue"], decision="prompt")`,
+		`prefix_rule(pattern=["git","task-worktree"], decision="prompt")`,
+		`prefix_rule(pattern=["git-task-worktree"], decision="prompt")`,
+	}
+	for _, write := range []string{
+		"after", "ask", "brag", "carry", "decide", "digest", "edit", "followup", "link", "log", "new", "own",
+		"part", "pickup", "postpone", "reference", "section", "set", "sign-id", "sign-result", "step", "unfile",
+		"visual", "withdraw",
+	} {
+		rules = append(rules, `prefix_rule(pattern=["agent-plan","`+write+`"], decision="prompt")`)
+	}
+	slices.Sort(rules)
+	return rules
+}
+
 // installed checks the nix.rules the activation installed over one that
 // was state.
 func (t *tests) installed(state string) {
@@ -143,14 +163,20 @@ func (t *tests) installed(state string) {
 		c.Fatalf("over a %s nix.rules: Codex skips symlinked rule files; activation must install a regular nix.rules", state)
 	}
 	text := c.ReadFile(t.target)
-	if !strings.Contains(text, `pattern=["agent-plan","log"], decision="prompt"`) {
-		c.Fatalf("over a %s nix.rules: nix.rules does not prompt for agent-plan log:\n%s", state, text)
-	}
-	var mirrorRules []string
+	var promptRules, mirrorRules []string
 	for line := range strings.Lines(text) {
-		if strings.Contains(line, `pattern=["plan-dash"`) {
-			mirrorRules = append(mirrorRules, strings.TrimSuffix(line, "\n"))
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case strings.Contains(line, `pattern=["plan-dash"`):
+			mirrorRules = append(mirrorRules, line)
+		case strings.HasSuffix(line, `decision="prompt")`):
+			promptRules = append(promptRules, line)
 		}
+	}
+	slices.Sort(promptRules)
+	if !slices.Equal(promptRules, wantPromptRules()) {
+		c.Fatalf("over a %s nix.rules: nix.rules must prompt for a task worktree, codex queue and each agent-plan write, and nothing else: %q",
+			state, promptRules)
 	}
 	slices.Sort(mirrorRules)
 	want := []string{

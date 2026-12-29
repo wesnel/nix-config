@@ -17,10 +17,10 @@
   # there.
   claudeSettings = builtins.toJSON {
     env.PR_LOOP_SESSION = "1";
-    permissions.allow = ["Bash(agent-pr *)"] ++ map (tool: "mcp__agent_ops__${tool}") loopTools;
+    permissions.allow = map (tool: "mcp__agent_ops__${tool}") loopTools;
     autoMode.environment = [
       "$defaults"
-      "This is the operator's review-loop session over the pull requests it was started for. Its GitHub writes go through `agent-pr`; pushing requires the loop's explicit permission, PR_LOOP_PUSH."
+      "This is the operator's review-loop session over the pull requests it was started for. Its GitHub writes go through the `agent_ops` server's `agent_pr` tools; pushing requires the loop's explicit permission, PR_LOOP_PUSH."
     ];
   };
 
@@ -118,7 +118,7 @@
         [[ "$(sed -n 1,3p <<<"$out_")" == $'1\n0\n--settings' ]]
         [[ ! -e gh-calls ]]
         jq -e '.env == {PR_LOOP_SESSION: "1", PR_LOOP_PUSH: "0"}
-          and .permissions.allow == ["Bash(agent-pr *)",
+          and .permissions.allow == [
             "mcp__agent_ops__agent_pr_open", "mcp__agent_ops__agent_pr_push", "mcp__agent_ops__agent_pr_link",
             "mcp__agent_ops__agent_pr_request", "mcp__agent_ops__agent_pr_reply", "mcp__agent_ops__agent_pr_resolve",
             "mcp__agent_ops__agent_pr_draft_comment", "mcp__agent_ops__agent_pr_sign_check", "mcp__agent_ops__agent_pr_end"]

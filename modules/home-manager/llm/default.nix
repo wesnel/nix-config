@@ -286,9 +286,9 @@ in {
     agentSpawn = {
       enable = mkEnableOption ''
         agent-spawn, with which a Claude Code or Codex session starts another
-        in a terminal buffer of this host's Emacs server: Claude Code runs
-        the command outside its sandbox, Codex calls agent-ops' agent_spawn
-        tool, both without asking, and the agent-spawn skill is installed.
+        in a terminal buffer of this host's Emacs server: each calls
+        agent-ops' agent_spawn tool without asking, and the agent-spawn
+        skill is installed.
         Enable it only where an Emacs daemon runs whose socket
         EMACS_SOCKET_NAME names, as emacs-config's module sets it'';
 

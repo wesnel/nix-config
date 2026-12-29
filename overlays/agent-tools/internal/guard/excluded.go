@@ -10,112 +10,19 @@ import (
 
 // excludedNotAlone is why a command line is refused that names a command
 // Claude Code's sandbox excludes anywhere but as the whole line, with %s
-// the command and then its inPlaceOfCd.
+// the command.
 const excludedNotAlone = "`%[1]s` is sure to run outside the sandbox only as a command line of its own: piped, chained, " +
 	"redirected, after cd or an assignment, or inside another command, it may run sandboxed, where it fails as if " +
 	"it were missing. " +
 	"Run `%[1]s` bare, as a command of its own in a call of its own, with absolute paths and its own arguments " +
-	"in place of cd%[2]s."
-
-// inPlaceOfCd is, for each excluded program or subcommand with them, the
-// arguments that name what a cd before it would; excludedNotAlone gives
-// others none, since their arguments differ. gh-read's are gh 2.102's, as
-// mkGhRead in the Claude Code module lists which of its subcommands take
-// -R.
-var inPlaceOfCd = map[string]string{
-	"gh-read pr view":     ghPR,
-	"gh-read pr diff":     ghPR,
-	"gh-read pr checks":   ghPR,
-	"gh-read pr list":     ghRepo,
-	"gh-read pr status":   ghRepo,
-	"gh-read run view":    ghRun,
-	"gh-read run watch":   ghRun,
-	"gh-read run list":    ghRepo,
-	"gh-read repo view":   ": the repository as `OWNER/NAME` after `repo view`",
-	"gh-read api graphql": ": the pronoun query names no repository, so it needs none",
-	"agent-review":        ": a pull request as `OWNER/NAME#N`, or the range, which it resolves from any worktree of the repository",
-}
-
-const (
-	ghRepo = ": `-R OWNER/NAME`"
-	ghPR   = ghRepo + " and the pull request's number or branch"
-	ghRun  = ghRepo + " and the run's ID"
-)
-
-// cdAdvice is inPlaceOfCd's entry for the longest of the command words'
-// first three, the program first, that it holds, or none.
-func cdAdvice(words []string) string {
-	for n := min(3, len(words)); n > 0; n-- {
-		if advice, ok := inPlaceOfCd[strings.Join(words[:n], " ")]; ok {
-			return advice
-		}
-	}
-	return ""
-}
-
-// bareForms is, for an excluded program or subcommand, its form that does
-// bare what a line does with it, when the line does that: logs several
-// events, or keeps a review prompt out of the caller's context. A
-// subcommand with no such form has no does: agent-review's others take
-// no --out.
-var bareForms = map[string]struct {
-	does   func(l level) bool
-	advice string
-}{
-	"agent-plan log": {logsSeveral, " To log several events in one call, write them to a file under $TMPDIR, one JSON " +
-		"object of log's flags a line, and run `agent-plan log PLAN --events-file FILE`."},
-	"agent-review": {pipedOrRedirected, " To keep a review prompt out of your context, run " +
-		"`agent-review --print-prompt --out FILE` with FILE under /tmp, which prints only FILE's path, and give " +
-		"the sub-agent FILE to read."},
-	"agent-review ask":          {},
-	"agent-review availability": {},
-	"agent-review settle":       {},
-	"agent-review show":         {},
-}
-
-// bareForm is bareForms' advice for the longest of the command words'
-// first three that it holds, if one of in does what that form does bare.
-// in are the whole line and the script of each shell between it and the
-// command, any of which may pipe or redirect the shell inside it.
-func bareForm(in []level, words []string) string {
-	for n := min(3, len(words)); n > 0; n-- {
-		form, ok := bareForms[strings.Join(words[:n], " ")]
-		if !ok {
-			continue
-		}
-		if form.does != nil && slices.ContainsFunc(in, form.does) {
-			return form.advice
-		}
-		return ""
-	}
-	return ""
-}
-
-// logsSeveral reports whether l's text runs agent-plan log more than once.
-func logsSeveral(l level) bool {
-	logs := 0
-	for _, segment := range segments(l.text) {
-		if words, _ := split(segment); len(words) > 1 && base(words[0]) == "agent-plan" && words[1] == "log" {
-			logs++
-		}
-	}
-	return logs > 1
-}
-
-// pipedOrRedirected reports whether the segment of l's text holding the
-// command pipes its output or redirects it.
-func pipedOrRedirected(l level) bool {
-	segments, _, ends, _ := backgroundSegments(l.text)
-	return ends[l.at] == "|" || unquoted(segments[l.at], "<>")
-}
+	"in place of cd."
 
 // excludedSandboxed is why a line naming an excluded command is refused
 // for holding sandboxedSyntax, with %s the command and then the syntax
 // found.
-const excludedSandboxed = "`%s` runs outside the sandbox only when Claude Code reads its line as that command alone, " +
-	"and it reads a line holding %s as more, even inside quotes, so the line may run sandboxed, where it fails as if " +
-	"it were missing. Where the value has a file form, as agent-plan's `--text-file FILE` takes the place of --text " +
-	"and --context, put it in a file under $TMPDIR and pass that; otherwise word the value without that syntax."
+const excludedSandboxed = "`%[1]s` runs outside the sandbox only when Claude Code reads its line as that command alone, " +
+	"and it reads a line holding %[2]s as more, even inside quotes, so the line may run sandboxed, where it fails as if " +
+	"it were missing. Run `%[1]s` again once you word the value without that syntax."
 
 // sandboxedSyntax is the syntax Claude Code was seen to read as more than
 // one command even inside quotes, which sends an excluded command alone on
@@ -162,18 +69,7 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 	if len(patterns) == 0 {
 		return ""
 	}
-	// The named call's words, its program by base name and the
-	// redirections before its first argument left out, as the shell takes
-	// `agent-review > FILE ask` for `agent-review ask`.
-	var words []string
-	named, in := firstCallIn(ctx, text, 0, func(c call) []string {
-		pattern := excludedCall(c, patterns)
-		if pattern != nil {
-			args := c.words[1:]
-			words = append([]string{base(c.words[0])}, args[leadingRedirections(args):]...)
-		}
-		return pattern
-	})
+	named := firstCall(ctx, text, 0, func(c call) []string { return excludedCall(c, patterns) })
 	if named == nil {
 		return ""
 	}
@@ -181,7 +77,7 @@ func checkExcludedAlone(ctx context.Context, text string) string {
 		return fmt.Sprintf(excludedSandboxed, strings.Join(named, " "), strings.Join(found, ", "))
 	}
 	if !ExcludedAlone(text, named) {
-		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "), cdAdvice(words)) + bareForm(in, words)
+		return fmt.Sprintf(excludedNotAlone, strings.Join(named, " "))
 	}
 	if slices.Equal(named, []string{"codex", "queue"}) && (unquoted(text, "${*?[") || dollarOutsideSingleQuotes(text)) {
 		return codexQueueExpands
@@ -262,65 +158,13 @@ func excludedPatterns(ctx context.Context) [][]string {
 	return patterns
 }
 
-// plainGh is why a Claude Code command line running one of gh's reads is
-// refused where the sandbox excludes gh-read: gh there cannot read its
-// login, and fails with an error that reads as if there were no gh at all.
-const plainGh = "`gh` runs in the sandbox, which hides its login, so it cannot reach GitHub from here. " +
-	"Run `gh-read` with the same arguments, as a command of its own; it runs gh's reads of pull requests, runs " +
-	"and repositories and the pull-requests skill's pronoun query, and says which when it refuses one. " +
-	"Make changes on GitHub with `agent-pr`, or put them in your report for the operator."
-
-// ghReadRuns is what gh-read runs: the case at the top of mkGhRead in
-// modules/home-manager/claude/default.nix. Change the two together; a
-// read only one names is sent to a gh-read that refuses it, or left to
-// fail in the sandbox while gh-read could run it.
-var ghReadRuns = map[string]bool{"pr view": true, "pr list": true, "pr diff": true, "pr checks": true,
-	"pr status": true, "run view": true, "run list": true, "run watch": true, "repo view": true,
-	"api graphql": true}
-
-// checkPlainGh refuses a Claude Code command line that runs one of the
-// reads gh-read runs (ghReadRuns), where the sandbox excludes gh-read.
-// Any other gh read is left to fail, or not, as it would. It runs after
-// the other rules, so a gh write meets its own refusal first.
-func checkPlainGh(ctx context.Context, text string) string {
-	if !slices.ContainsFunc(excludedPatterns(ctx), func(p []string) bool { return slices.Equal(p, []string{"gh-read"}) }) {
-		return ""
-	}
-	gh := firstCall(ctx, text, 0, func(c call) []string {
-		if len(c.words) < 3 || c.expands[0] || base(c.words[0]) != "gh" || !ghReadRuns[c.words[1]+" "+c.words[2]] {
-			return nil
-		}
-		return c.words[:1]
-	})
-	if gh == nil {
-		return ""
-	}
-	return plainGh
-}
-
 // firstCall is what match says of the first command in text it names,
 // once wrappers, assignments and shells are taken off, or nil.
 func firstCall(ctx context.Context, text string, depth int, match func(c call) []string) []string {
-	named, _ := firstCallIn(ctx, text, depth, match)
-	return named
-}
-
-// level is a script a command is inside and the index, among its
-// segments, of the one holding the command.
-type level struct {
-	text string
-	at   int
-}
-
-// firstCallIn is firstCall's answer and the scripts that command is
-// inside: text, then the script of each shell between it and the command,
-// as `bash -c SCRIPT`, the one the command is a line of last.
-func firstCallIn(ctx context.Context, text string, depth int, match func(c call) []string) ([]string, []level) {
 	if depth > maxDepth {
-		return nil, nil
+		return nil
 	}
 	var named []string
-	var in []level
 	var v visitor
 	v = visitor{
 		call: func(c call) string {
@@ -334,18 +178,18 @@ func firstCallIn(ctx context.Context, text string, depth int, match func(c call)
 			return ""
 		},
 		script: func(script string) string {
-			if named, in = firstCallIn(ctx, script, depth+1, match); named != nil {
+			if named = firstCall(ctx, script, depth+1, match); named != nil {
 				return "named"
 			}
 			return ""
 		},
 	}
-	for i, segment := range segments(text) {
+	for _, segment := range segments(text) {
 		if words, expands := split(segment); len(words) > 0 && unwrap(ctx, call{words: words, expands: expands}, v) != "" {
-			return named, append([]level{{text, i}}, in...)
+			return named
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // leadingRedirections is how many of words, from the first, are

@@ -1,8 +1,7 @@
 // Command agent-spawn starts a claude or codex session, with a prompt, in a
 // terminal buffer of the operator's running Emacs (internal/agentspawn).
-// Claude Code's sandbox excludes it, so it reaches the Emacs server when
-// it is a command line of its own; Codex reaches the same code through
-// agent-ops' agent_spawn tool.
+// It reaches the Emacs server only outside a sandbox: an agent runs the
+// same code there through agent-ops' agent_spawn tool.
 package main
 
 import (

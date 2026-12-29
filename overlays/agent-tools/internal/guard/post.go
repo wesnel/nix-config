@@ -153,9 +153,9 @@ func worktreeRefusal(text, cwd string) string {
 		if own := linkedWorktreeAdmin(cwd); own != "" && own != gitDir {
 			return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
 				"git directory only once it has entered that worktree, and a session working in another worktree "+
-				"cannot enter it. Leave that task to a fresh session: write its prompt to a file under $TMPDIR, then run "+
-				"`agent-spawn --harness claude --dir %s --prompt-file FILE` alone on its command line, as the "+
-				"agent-spawn skill says; do not hand the commit to the operator.", gitDir, shellQuote(worktree))
+				"cannot enter it. Leave that task to a fresh session: call the `agent_ops` server's "+
+				"`agent_spawn` tool with `harness` claude, `dir` %s and the task as `prompt`, as the "+
+				"agent-spawn skill says; do not hand the commit to the operator.", gitDir, worktree)
 		}
 		return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
 			"git directory only once it has entered that worktree. Run `cd %s` as a command of its own, then "+

@@ -546,6 +546,23 @@ func TestGitState(t *testing.T) {
 			}
 		})
 	}
+	// A refusal that sends the work to a task worktree names the tool that
+	// makes one, which both harnesses have.
+	for _, c := range []struct{ dir, command string }{
+		{main, "git reset --hard"},
+		{main, "git add -A"},
+		{main, "git switch pushed"},
+		{linked, "git switch --ignore-other-worktrees main"},
+		{linked, "git worktree add --force ../x"},
+	} {
+		t.Run("names the worktree tool/"+caseName(true, filepath.Base(c.dir)+": "+c.command), func(t *testing.T) {
+			t.Parallel()
+			reason := judge(ctx, c.dir, c.command)
+			if !strings.Contains(reason, "`git_task_worktree` tool") || strings.Contains(reason, "git task-worktree") {
+				t.Errorf("%q: reason %q", c.command, reason)
+			}
+		})
+	}
 }
 
 // TestExitWorktree covers Claude Code's ExitWorktree, which with

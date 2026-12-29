@@ -231,24 +231,50 @@ let
   in
     match (go (stringToCharacters expanded) + optionalString (!glob) "(/.*)?") path != null;
 
-  # The excluded commands an approved run can complete in Codex, as Codex
-  # rule prefixes: "agent-plan new *" is ["agent-plan" "new"]. gh-read,
-  # agent-pr and agent-review need the gh login or the reviewers'
-  # credentials, which no command in the profile can read, approved or
-  # not, so asking before them would only ask for a failure; agent-pr's
-  # and agent-review's run as agent-ops mcp's tools instead. agent-spawn
-  # reaches the Emacs server, which Codex's sandbox denies too; it runs as
-  # agent-ops mcp's agent_spawn.
+  # The shell commands Codex asks before running outside its sandbox, as
+  # Codex rule prefixes: each writes what the sandbox denies (the
+  # repository's .git/worktrees, Codex's own state, the plans directory)
+  # and an approved run completes. agent-plan's are its subcommands that
+  # write a plan's files, its log or its lock, or a digest or brag file;
+  # never sync, init or reseal: sync pushes and init clones with the notes
+  # deploy key, and reseal is the operator's. agent-pr, agent-review and
+  # agent-spawn are left out: they need the gh login, the reviewers'
+  # credentials or the Emacs server, which no command in the profile
+  # reaches, approved or not, so they run as agent-ops mcp's tools.
   mirrorPrefixes = map (command: ["plan-dash" command]) llm.planMirrorCommands;
-  excludedPrefixes = filter (p: !(elem p mirrorPrefixes)) (map (c: splitString " " (removeSuffix " *" c)) (
-    filter (c: !(any (p: hasPrefix p c) ["gh-read " "agent-review " "agent-pr " "agent-spawn "]))
-    config.wgn.home.llm.guard.excludedCommands
-  ));
+  promptPrefixes =
+    [["git" "task-worktree"] ["git-task-worktree"] ["codex" "queue"]]
+    ++ map (write: ["agent-plan" write]) [
+      "new"
+      "log"
+      "link"
+      "carry"
+      "pickup"
+      "withdraw"
+      "ask"
+      "decide"
+      "followup"
+      "reference"
+      "postpone"
+      "set"
+      "unfile"
+      "own"
+      "sign-id"
+      "sign-result"
+      "step"
+      "part"
+      "edit"
+      "after"
+      "section"
+      "visual"
+      "digest"
+      "brag"
+    ];
   promptRules =
     concatMapStrings (p: ''
       prefix_rule(pattern=${builtins.toJSON p}, decision="prompt")
     '')
-    excludedPrefixes
+    promptPrefixes
     + concatMapStrings (p: ''
       prefix_rule(pattern=${builtins.toJSON p}, decision="allow")
     '')
@@ -685,7 +711,7 @@ in {
             && (cfg.sandbox.approvals_reviewer or null) == "user"
             && elem "linkGeneration" config.home.activation.codexRules.after
             && hasInfix (builtins.unsafeDiscardStringContext "${promptRulesFile}") config.home.activation.codexRules.data
-            && all (p: hasInfix (builtins.toJSON p) promptRules) excludedPrefixes
+            && hasInfix ''pattern=["agent-plan","log"], decision="prompt"'' promptRules
             && hasInfix (escapeShellArg (builtins.toJSON cfg.sandbox)) config.home.activation.codexSandbox.data;
           message = "wgn.home.codex: shell agent-plan writes must retain prompt rules in ~/.codex/rules/nix.rules";
         }

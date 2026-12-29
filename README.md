@@ -260,59 +260,54 @@ one outside it. Hooks, MCP servers and the file tools run outside it.
   `allowLocalBinding` in `modules/home-manager/claude/default.nix` lists
   each, and whether a token closes it.
 
-So in a session `git push`, `gh` writes and SSH fail rather than ask. The
-way to GitHub is `agent-pr`: `agent-pr open` for a new pull request, `agent-pr
-push`, `agent-pr reply`.
-
-A few commands run outside the sandbox, as the operator, after the usual
-permission check, and only when the whole call is that one command, with no
-redirection, `cd` or command substitution, and none of the syntax the
-guard's `sandboxedSyntax` lists, even inside quotes; the guard's refusal
-names what it found:
-
-- `gh-read`, a `gh` that runs only pull request, workflow run and
-  repository reads, and the `pull-requests` skill's GraphQL query for one
-  person's name and pronouns, and refuses `--web`, which opens a browser.
-- `agent-review`, whose Codex sandbox cannot start inside this one, which
-  fetches pull requests with your login and writes the review records the
-  sandbox denies. Every one of its subcommands is one an agent may run.
-- `agent-pr`'s GitHub commands (`list`, `publication-status`, `merge-preview`,
-  `open`, `stack`, `link`, `push`, `threads`,
-  `reply`, `resolve`, `draft-comment`, `request`, `status`, `ci`, `logs`,
-  `wait`, `sign-check`, `end`).
-- `agent-plan`'s writes (`new`, `log`, `link`, `carry`, `pickup`,
-  `withdraw`, `ask`, `decide`, `followup`, `reference`, `postpone`, `set`,
-  `unfile`, `own`, `sign-id`, `sign-result`, `step`, `part`, `edit`,
-  `after`, `section`, `visual`, `digest`, `brag`): the
-  sandbox denies the plans directory, and the notes repository's `digests`
-  and `brag` directories, to every other command, so a plan, a demo digest
-  or a brag file changes only through them.
-  `agent-plan sync`, `init` and `reseal` stay sandboxed.
-
-They are safe to run as the operator because none runs a program its
-arguments name, and `gh-read` only reads. The guard refuses a file argument
-that names a credential, and `agent-pr` refuses to post text that holds a
-secret's shape. In Claude Code, the read-only ones and `agent-plan`'s
-writes are allowed without a prompt.
-
-Codex's sandbox hides the gh login and the reviewers' logins from every
-command, approved or not, so in Codex `agent-pr`'s GitHub commands and
-`agent-review` run as the tools of `agent-ops mcp`, an MCP server Codex
-starts as a process of its own outside that sandbox, registered as
-`agent_ops`. Its tools take typed arguments. Tools operating on a checkout
-take a worktree; `github_*` reads take repository or profile inputs instead.
-`agent-plan` tools use inline text and the CLI's plan-directory checks.
-Ownership reassignment (`agent-plan own`) remains an approved shell command
-because it changes the edit guard's worktree boundary. The approval
-catalogue, `overlays/agent-tools/cmd/agent-ops/approved-tools.json`, gives
-each tool that runs without a prompt a class: Codex preapproves its `read`
+So in a session `git push`, `gh` and SSH fail rather than ask. The way to
+GitHub, the plans directory, the review records and the repository's
+`.git/worktrees` is `agent-ops mcp`, an MCP server each harness starts as a
+process of its own outside its sandbox, registered as `agent_ops`. Its
+tools run `agent-pr`'s GitHub commands, `agent-review`, `agent-plan`'s
+writes, GitHub reads, task-worktree creation and agent spawning, and in
+Claude Code `trash-scratch`. `modules/home-manager/llm/AGENTS.md` names the
+tool for each command. They take typed arguments in place of a command
+line: tools operating on a checkout take a worktree, `github_*` reads take
+repository or profile inputs instead, and `agent-plan` tools use inline
+text and the CLI's plan-directory checks. `agent-pr` refuses to post text
+that holds a secret's shape. The approval catalogue,
+`overlays/agent-tools/cmd/agent-ops/approved-tools.json`, gives each tool
+that runs without a prompt a class: both harnesses preapprove its `read`
 and `routine` tools (the audited reads, the plan tools, reviews, a pull
-request's status and wait, and task-worktree creation), plus agent spawning
-and scoped staging where enabled, and a review loop preapproves its `loop`
+request's status and wait, and task-worktree creation), Claude Code its
+`claude` tools too, each harness agent spawning where enabled and Codex
+scoped staging where enabled, and a review loop preapproves its `loop`
 tools for that session. Other server tools prompt, with file inputs
-confined to the worktree. Shell plan writes also prompt.
-Its `git_stage` tool stages literal paths in a task worktree the caller
-owns without giving commands write access to the shared Git metadata: the
+confined to the worktree.
+
+In Claude Code a few shell commands run outside the sandbox, as the
+operator and without a prompt, and only when the whole call is that one
+command, with no redirection, `cd` or command substitution, and none of the
+syntax the guard's `sandboxedSyntax` lists, even inside quotes; the guard's
+refusal names what it found:
+
+- `agent-pr wait` and `agent-plan sign-result`, which a session leaves
+  running in the background and is woken by.
+- `agent-plan own`, which records in the plan's file the thread that may
+  edit a worktree.
+- `codex queue`, which queues a message for a Codex session.
+- `plan-dash snapshot`, `claim` and `release`, which write a plan mirror's
+  state.
+
+None runs a program its arguments name, and the guard refuses a file
+argument that names a credential. Every other command runs in the sandbox,
+`agent-plan sync`, `init` and `reseal` among them.
+
+In Codex a shell command that writes what its sandbox denies asks first:
+task-worktree creation, `codex queue` and `agent-plan`'s writes, `own`
+among them, which has no tool because it changes the edit guard's worktree
+boundary. `plan-dash`'s three mirror commands run there once escalated,
+without asking.
+
+In Codex the server's `git_stage` tool stages literal paths in a task
+worktree the caller owns without giving commands write access to the
+shared Git metadata: the
 guard's hook adds a one-use grant to the call, the server checks it and
 the worktree's ownership again, rejects credential paths and aliases,
 stages in a private index and object

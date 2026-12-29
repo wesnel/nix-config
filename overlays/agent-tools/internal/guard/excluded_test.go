@@ -18,7 +18,7 @@ func TestExcludedAlone(t *testing.T) {
 	t.Parallel()
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"guard": {"excludedCommands": `+
-		`["gh-read *", "agent-review *", "agent-pr wait *", "agent-plan log *", "codex queue *"]}}`), 0o600)
+		`["agent-pr wait *", "agent-plan own *", "agent-plan sign-result *", "codex queue *"]}}`), 0o600)
 	ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config)
 	work := t.TempDir()
 	// hook runs the baseline hook on a shell call, as Claude Code makes it
@@ -72,134 +72,56 @@ func TestExcludedAlone(t *testing.T) {
 			return `"` + program + `" ` + rest
 		},
 	}
-	for _, c := range []struct {
-		cmd       string
-		aloneDeny bool   // refused even alone
-		says      string // what the reason holds
-	}{
-		{"agent-plan log /p.org --item S1 --kind started --summary '> a | b'", false, "may run sandboxed"},
-		{"agent-review --plan /p/2026-10-14-x.box.org main..topic", false, "may run sandboxed"},
-		{"gh-read pr view 5 -R o/r", false, "may run sandboxed"},
-		{"agent-pr wait ci 5", false, "may run sandboxed"},
-		// gh cannot read its login in the sandbox, in any form.
-		{"gh pr view 5 -R o/r", true, "`gh-read`"},
-		{"gh run watch 5 -R o/r", true, "`gh-read`"},
-		// gh-read runs the pull-requests skill's pronoun query.
-		{`gh api graphql -f query='query{user(login:"octocat"){name pronouns}}'`, true, "`gh-read`"},
+	for _, cmd := range []string{
+		"agent-pr wait ci 5",
+		"agent-plan own /p.org --worktree /w --agent main",
+		"agent-plan sign-result 5f3a --wait",
 	} {
 		for i, form := range forms {
-			line, deny := form(c.cmd), i > 0 || c.aloneDeny
+			line, deny := form(cmd), i > 0
 			t.Run(caseName(deny, line), func(t *testing.T) {
 				t.Parallel()
 				decision, reason := hook(t, line, false)
 				if (decision == "deny") != deny {
 					t.Fatalf("decision %q, reason %q", decision, reason)
 				}
-				if deny && (!strings.Contains(reason, c.says) || !saysInstead(reason)) {
-					t.Errorf("reason %q does not hold %q", reason, c.says)
+				if deny && (!strings.Contains(reason, "may run sandboxed") || !saysInstead(reason)) {
+					t.Errorf("reason %q does not hold %q", reason, "may run sandboxed")
 				}
 			})
 		}
-	}
-	// After cd, the reason names the refused command's own arguments that
-	// take cd's place, and none of another command's: gh-read's differ by
-	// subcommand, as gh 2.102's do (`repo view` takes no -R).
-	for _, c := range []struct{ cmd, says, not string }{
-		{"gh-read pr view 5", "`-R OWNER/NAME` and the pull request's number or branch", "agent-review"},
-		{"gh-read pr list", "`-R OWNER/NAME`", "number or branch"},
-		{"gh-read run view 5", "`-R OWNER/NAME` and the run's ID", "number or branch"},
-		{"gh-read repo view", "`OWNER/NAME` after `repo view`", "-R"},
-		{`gh-read api graphql -f query='query{user(login:"octo"){name pronouns}}'`, "names no repository", "OWNER/NAME"},
-		{"agent-review main..topic", "OWNER/NAME#N", "`-R OWNER/NAME`"},
-		{"agent-plan log /p.org --item S1 --kind done", "absolute paths", "`-R OWNER/NAME`"},
-		{"agent-pr wait ci 5", "absolute paths", "agent-review"},
-	} {
-		line := "cd " + work + " && " + c.cmd
-		t.Run(caseName(true, line), func(t *testing.T) {
+		// After cd, the reason names what takes cd's place.
+		line := "cd " + work + " && " + cmd
+		t.Run("absolute paths after "+caseName(true, line), func(t *testing.T) {
 			t.Parallel()
-			decision, reason := hook(t, line, false)
-			if decision != "deny" || !strings.Contains(reason, c.says) || strings.Contains(reason, c.not) {
+			if decision, reason := hook(t, line, false); decision != "deny" || !strings.Contains(reason, "absolute paths") {
 				t.Errorf("decision %q, reason %q", decision, reason)
-			}
-		})
-	}
-	// A line chaining agent-plan logs, as one logging several events does,
-	// is told log's batch form; one piping or redirecting agent-review, as
-	// one keeping a prompt out of the context does, its --out form. Each
-	// line is still refused, and neither form is named where it does not
-	// fit.
-	for _, c := range []struct{ line, says, not string }{
-		{"agent-plan log /p.org --item S1 --kind started && agent-plan log /p.org --item S1 --kind done",
-			"`agent-plan log PLAN --events-file FILE`", "--out"},
-		{"agent-plan log /p.org --item S1 --kind done; agent-plan log /p.org --item S2 --kind started",
-			"`agent-plan log PLAN --events-file FILE`", "--out"},
-		{"agent-plan log /p.org --item S1 --kind done | cat", "may run sandboxed", "--events-file"},
-		{"cd " + work + " && agent-plan log /p.org --item S1 --kind done", "absolute paths", "--events-file"},
-		{"agent-plan log /p.org --item S1 --kind done > out.json", "may run sandboxed", "--events-file"},
-		{"agent-review --print-prompt --plan /p.org main..topic > prompt.md", "`agent-review --print-prompt --out FILE`",
-			"--events-file"},
-		{"agent-review --plan /p.org main..topic | tail -5", "`agent-review --print-prompt --out FILE`", "--events-file"},
-		{"agent-review --plan /p.org main..topic 2>&1", "`agent-review --print-prompt --out FILE`", "--events-file"},
-		{"true && agent-review --plan /p.org main..topic", "may run sandboxed", "--out"},
-		// Inside a shell's script, the script and each shell's around it are
-		// judged.
-		{"bash -c 'agent-review --print-prompt --plan /p.org main..topic > prompt.md'",
-			"`agent-review --print-prompt --out FILE`", "--events-file"},
-		{`bash -c 'bash -c "agent-review --print-prompt --plan /p.org main..topic" | cat'`,
-			"`agent-review --print-prompt --out FILE`", "--events-file"},
-		{"bash -c 'agent-plan log /p.org --item S1 --kind started && agent-plan log /p.org --item S1 --kind done'",
-			"`agent-plan log PLAN --events-file FILE`", "--out"},
-		// Only the command holding the review, at each level, is judged: a
-		// pipe elsewhere does not keep its prompt out of the context.
-		{"echo x | cat; agent-review --plan /p.org main..topic", "may run sandboxed", "--out"},
-		{`bash -c 'echo x | cat; bash -c "agent-review --plan /p.org main..topic"'`, "may run sandboxed", "--out"},
-		// Only the review itself takes --out.
-		{"agent-review ask --print-prompt --question /tmp/q.md code.txt > prompt.md", "may run sandboxed", "--out"},
-		{"agent-review > /tmp/p.md ask --print-prompt --question q.md f", "may run sandboxed", "--out"},
-		{"agent-review >& /tmp/p.md ask --print-prompt --question q.md f", "may run sandboxed", "--out"},
-		{"agent-review show owner/repo#12 | head -5", "may run sandboxed", "--out"},
-		{"agent-pr wait ci 5 && agent-pr wait ci 6", "may run sandboxed", "--events-file"},
-	} {
-		t.Run(caseName(true, c.line), func(t *testing.T) {
-			t.Parallel()
-			decision, reason := hook(t, c.line, false)
-			if decision != "deny" || !strings.Contains(reason, c.says) || strings.Contains(reason, c.not) ||
-				!saysInstead(reason) {
-				t.Errorf("decision %q, reason %q, want deny holding %q and not %q", decision, reason, c.says, c.not)
 			}
 		})
 	}
 	// Syntax Claude Code reads as more than one command even inside quotes,
 	// each beside a line it was seen running outside the sandbox, so a
 	// refusal is the syntax's and not the line's.
+	const queue = "codex queue --remote unix:// --thread t --message "
 	for _, c := range []struct{ refused, allowed, says string }{
-		{"agent-plan log /p.org --item S1 --kind started --summary 'run `make`'",
-			"agent-plan log /p.org --item S1 --kind started --summary 'run make'", "a backtick"},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'run $(make)'",
-			"agent-plan log /p.org --item S1 --kind started --summary 'run $make and ${make}'", "$("},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'diff <(a) b'",
-			"agent-plan log /p.org --item S1 --kind started --summary 'diff <a> b'", "<("},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'tee >(a) b'",
-			"agent-plan log /p.org --item S1 --kind started --summary 'tee > a b'", ">("},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'see =code='",
-			"agent-plan log /p.org --item S1 --kind started --summary 'see key=value'", "a word starting with ="},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'see =code='",
-			"agent-plan log /p.org --item S1 --kind started --summary 'checks a == b'", "a word starting with ="},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'see =code='",
-			"agent-plan log /p.org --item S1 --kind started --summary 'see (=code=)'", "a word starting with ="},
-		{"agent-plan log /p.org --item S1 --kind started --summary 'see =code='",
-			"agent-plan log /p.org --item S1 --kind started --summary '=word first'", "a word starting with ="},
-		{`agent-plan log /p.org --item S1 --kind started --summary "run $(make)"`,
-			`agent-plan log /p.org --item S1 --kind started --summary "run $make"`, "$("},
-		{"agent-review --goal goal.txt main..topic --items 'a `b`'",
-			"agent-review --goal goal.txt main..topic --items 'a b'", "a backtick"},
+		{queue + "'run `make`'", queue + "'run make'", "a backtick"},
+		{queue + "'run $(make)'", queue + "'run $make and ${make}'", "$("},
+		{queue + "'diff <(a) b'", queue + "'diff <a> b'", "<("},
+		{queue + "'tee >(a) b'", queue + "'tee > a b'", ">("},
+		{queue + "'see =code='", queue + "'see key=value'", "a word starting with ="},
+		{queue + "'see =code='", queue + "'checks a == b'", "a word starting with ="},
+		{queue + "'see =code='", queue + "'see (=code=)'", "a word starting with ="},
+		{queue + "'see =code='", queue + "'=word first'", "a word starting with ="},
+		{`agent-pr wait ci "$(cat pr)"`, `agent-pr wait ci "$pr"`, "$("},
+		{"agent-plan own /p.org --worktree /w --agent 'a `b`'", "agent-plan own /p.org --worktree /w --agent 'a b'", "a backtick"},
 	} {
 		t.Run(caseName(true, c.refused), func(t *testing.T) {
 			t.Parallel()
 			decision, reason := hook(t, c.refused, false)
-			// Most flags have no file form, so the reason offers rewording too.
-			if decision != "deny" || !strings.Contains(reason, c.says) || !strings.Contains(reason, "--text-file") ||
-				!strings.Contains(reason, "word the value") || strings.Contains(reason, "~verbatim~") || !saysInstead(reason) {
+			// No kept exclusion takes its value from a file, so the reason
+			// offers rewording alone.
+			if decision != "deny" || !strings.Contains(reason, c.says) || strings.Contains(reason, "--text-file") ||
+				!strings.Contains(reason, "word the value") || !saysInstead(reason) {
 				t.Errorf("decision %q, reason %q", decision, reason)
 			}
 		})
@@ -242,15 +164,20 @@ func TestExcludedAlone(t *testing.T) {
 	}
 	// Lines the shell reads otherwise than as the command alone: a
 	// redirection after a # that is no comment's, a program named in a
-	// quoting form, and a command after a comment line.
+	// quoting form, a command after a comment line, two excluded commands
+	// chained, and the command inside a shell's script, however deep.
 	for _, line := range []string{
-		`gh-read pr view $'\' #' > /tmp/zq49`,
-		`gh-read pr view ${x:- #} > /tmp/zq49`,
-		`gh-read pr view $"x #" > /tmp/zq49`,
-		`gh-read pr view a\ # > /tmp/zq49`,
-		`$'gh-read' pr view 1`,
-		`$"gh-read" pr view 1`,
-		"# c\ngh-read pr view 1",
+		`agent-pr wait ci $'\' #' > /tmp/zq49`,
+		`agent-pr wait ci ${x:- #} > /tmp/zq49`,
+		`agent-pr wait ci $"x #" > /tmp/zq49`,
+		`agent-pr wait ci a\ # > /tmp/zq49`,
+		`$'agent-pr' wait ci 1`,
+		`$"agent-pr" wait ci 1`,
+		"# c\nagent-pr wait ci 1",
+		"agent-pr wait ci 5 && agent-pr wait ci 6",
+		"echo x | cat; agent-pr wait ci 5",
+		`bash -c 'bash -c "agent-pr wait ci 5" | cat'`,
+		`bash -c 'echo x | cat; bash -c "agent-pr wait ci 5"'`,
 	} {
 		t.Run(caseName(true, line), func(t *testing.T) {
 			t.Parallel()
@@ -260,32 +187,34 @@ func TestExcludedAlone(t *testing.T) {
 		})
 	}
 	// A headless reviewer's sandbox excludes nothing, so its hook leaves
-	// these lines to whatever else it checks.
-	for _, line := range []string{"true && gh-read pr view 5 -R o/r", "gh pr view 5 -R o/r | cat"} {
-		data, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": work, "tool_input": map[string]string{"command": line}})
-		var out bytes.Buffer
-		mainIn(ctx, []string{"--reviewer"}, bytes.NewReader(data), &out, io.Discard)
-		if strings.Contains(out.String(), "may run sandboxed") || strings.Contains(out.String(), "runs in the sandbox") {
-			t.Errorf("a reviewer's %q: %s", line, out.String())
-		}
+	// this line to whatever else it checks.
+	data, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": work,
+		"tool_input": map[string]string{"command": "true && agent-pr wait ci 5"}})
+	var out bytes.Buffer
+	mainIn(ctx, []string{"--reviewer"}, bytes.NewReader(data), &out, io.Discard)
+	if strings.Contains(out.String(), "may run sandboxed") {
+		t.Errorf("a reviewer's chained wait: %s", out.String())
 	}
 	decision, reason := hook(t, "git -C "+work+" delegate --plan /p/2026-10-14-x.box.org main..topic", false)
 	if decision != "deny" || !strings.Contains(reason, "obsolete") {
 		t.Errorf("git -C DIR delegate: %q, %q", decision, reason)
 	}
-	// A subcommand left in the sandbox runs there in any line, and Codex,
-	// whose sandbox excludes nothing, runs any line as it is.
+	// A command left in the sandbox runs there in any line, to fail, or
+	// not, as it would; and Codex, whose sandbox excludes nothing, runs any
+	// line as it is.
 	for _, c := range []struct {
 		line  string
 		codex bool
 	}{
 		{"agent-plan status /p.org | head", false},
+		{"agent-plan log /p.org --item S1 --kind started --summary 'run `make`' | cat", false},
 		// A comment's > is no redirection.
 		{"agent-pr wait ci 5 # comment > x", false},
 		{"gh --version", false},
-		// Not a read gh-read runs: it is left to fail, or not, as it would.
 		{"gh api repos/o/r", false},
-		{"gh issue view 5 -R o/r", false},
+		{"gh pr view 5 -R o/r", false},
+		{"gh run watch 5 -R o/r", false},
+		{`gh api graphql -f query='query{user(login:"octocat"){name pronouns}}'`, false},
 		{"gh issue list -R o/r", false},
 		{"gh auth status", false},
 		{"cd " + work + " && agent-pr wait ci 5", true},

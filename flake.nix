@@ -2039,35 +2039,20 @@
             | "deny entry is not a claude.ai connector name: \(tojson)"'
           check '.deniedMcpServers as $d | ["claude.ai Claude Docs", "claude.ai ngrok Debug (prod)", "claude.ai ngrok Deploys"][]
             | select(. as $n | $d | any(.serverName == $n)) | "kept connector is denied: \(.)"'
-          check 'if (.sandbox.excludedCommands | index("agent-plan link *")) != null then empty
-            else "agent-plan link is not excluded from the sandbox" end'
-          check '.sandbox.excludedCommands[] | select(. == "agent-pr ready *" or . == "agent-pr merge *")
-            | "operator command is excluded from the sandbox: \(.)"'
-          check 'if (.permissions.allow | index("Bash(agent-plan link *)")) != null then empty
-            else "agent-plan link is not allowed" end'
-          # git task-worktree writes the .git/worktrees the sandbox denies,
-          # so it runs outside it, under either name, without a prompt.
-          check '. as $s | ("git task-worktree *", "git-task-worktree *")
-            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
-              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
-          # agent-spawn reaches the Emacs server, which the sandbox keeps from
-          # every other command, so it runs outside it without a prompt;
-          # emacsclient, which sends the server whatever Lisp it is given,
-          # stays inside under every name.
-          check '. as $s | "agent-spawn *"
-            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
-              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
-          # codex queue reaches Codex's state, which the sandbox denies, so
-          # it runs outside it without a prompt, and only it: no other
-          # codex command escapes.
-          check '. as $s | "codex queue *"
-            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
-              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
-          # gh-read runs gh's reads of github.com outside the sandbox without
-          # a prompt; its own tests hold it to that host.
-          check '. as $s | "gh-read *"
-            | (select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null) | "not excluded from the sandbox: \(.)"),
-              ("Bash(\(.))" | select(. as $r | $s.permissions.allow | index([$r]) == null) | "not allowed: \(.)")'
+          # The shell commands that run outside the sandbox, each without a
+          # prompt, are these and no other: the waits a session leaves in
+          # the background, agent-plan own, codex queue and plan-dash's
+          # mirror commands. Whatever else needs the operator's login, the
+          # plans directory, .git/worktrees or the Emacs server is an
+          # agent_ops tool.
+          check '["agent-plan own *", "agent-plan sign-result *", "agent-pr wait *", "codex queue *",
+              "plan-dash claim *", "plan-dash release *", "plan-dash snapshot *"] as $want
+            | .sandbox.excludedCommands as $excluded
+            | [.permissions.allow[] | select(startswith("Bash(")) | ltrimstr("Bash(") | rtrimstr(")")] as $allowed
+            | (($want - $excluded)[] | "not excluded from the sandbox: \(.)"),
+              (($excluded - $want)[] | "excluded from the sandbox beyond the commands that stay: \(.)"),
+              (($want - $allowed)[] | "not allowed: \(.)"),
+              (($allowed - $want)[] | "allowed without a prompt beyond the commands that stay: \(.)")'
           # The agent_ops tools that run without a prompt are the approval
           # catalogue's read, routine and claude classes and agent_spawn:
           # a review loop's tools, and every other, prompt.
@@ -2086,8 +2071,7 @@
             | "emacsclient escapes the sandbox: \(.)"'
           # Demo digests and brag files are agent-plan's alone to write, as
           # plans are: the sandbox denies shell writes to their directories
-          # and a deny rule the file tools' writes, and the commands that
-          # write them run outside the sandbox.
+          # and a deny rule the file tools' writes.
           check --arg notes "$notes" --arg home "$homeDirectory" '. as $s | ($notes + "/digests", $notes + "/brag")
             | (select(. as $d | $s.sandbox.filesystem.denyWrite | index([$d]) == null) | "shell writes not denied: \(.)"),
               ("Edit(~" + ltrimstr($home) + "/**)" | select(. as $r | $s.permissions.deny | index([$r]) == null) | "file tool writes not denied: \(.)")'
@@ -2097,8 +2081,6 @@
               failed=1
             fi
           done
-          check '. as $s | ("agent-plan digest *", "agent-plan brag *") | select(. as $c | $s.sandbox.excludedCommands | index([$c]) == null)
-            | "not excluded from the sandbox: \(.)"'
           check '.permissions.deny as $d | ["Bash(gh pr merge *)", "Bash(git push *)"][]
             | select(. as $t | $d | index([$t]) == null) | "not denied: \(.)"'
           check --slurpfile mcp "$mcpPath" '. as $s | $mcp[0][] | .servers[] as $server
@@ -2249,8 +2231,7 @@
       # judged by the guard as a Claude Code Bash call with the ngrok Mac's excluded
       # commands: none is refused for naming an excluded command anywhere
       # but alone, or with syntax that sends it sandboxed even inside
-      # quotes, or for running a read of gh's that gh-read runs, so no
-      # instruction hands an agent a line its sandbox fails. A
+      # quotes, so no instruction hands an agent a line its sandbox fails. A
       # <PLACEHOLDER> is read as a word, not a redirection.
       checks.skill-commands = let
         ngrok = darwinSystems.ngrok;
@@ -2377,8 +2358,7 @@
             reason=$(jq -cn --arg c "$line" '{tool_name: "Bash", cwd: "/", tool_input: {command: $c}}' |
               agent-ops guard --baseline | jq -r '.hookSpecificOutput.permissionDecisionReason // empty')
             case "$reason" in
-              *"only as a command line of its own"* | *"only when Claude Code reads its line as that command alone"* | \
-              '`gh` runs in the sandbox'*)
+              *"only as a command line of its own"* | *"only when Claude Code reads its line as that command alone"*)
                 printf '%s: %s\n  %s\n' "$where" "$line" "$reason" >&2
                 failed=1
                 ;;
@@ -2388,15 +2368,23 @@
           touch $out
         '';
 
-      # The ngrok Mac's trash-scratch, whose build runs its tests
-      # (overlays/agent-tools/cmd/trash-scratch). devbox's Linux
-      # trash-scratch needs a builder this Mac lacks.
+      # The trash-scratch the ngrok Mac's agent_ops registration names, whose
+      # build runs its tests (overlays/agent-tools/cmd/trash-scratch).
+      # devbox's Linux trash-scratch needs a builder this Mac lacks.
       checks.${darwinOnly "trash-scratch"} = let
         home = self.darwinConfigurations.ngrok.config.home-manager.users.${darwinSystems.ngrok.username};
       in
-        pkgs.lib.findFirst (p: (p.pname or "") == "trash-scratch")
-        (throw "trash-scratch: not in the ngrok Mac's home.packages")
-        home.home.packages;
+        pkgs.runCommand "trash-scratch" {
+          activation = home.home.activation.claudeMcpServers.data;
+          passAsFile = ["activation"];
+        } ''
+          binary=$(grep -o '/nix/store/[^"\\]*/bin/trash-scratch' "$activationPath" | head -n 1) || binary=
+          if ! [ -x "$binary" ]; then
+            echo "trash-scratch: the agent_ops registration names no trash-scratch executable" >&2
+            exit 1
+          fi
+          touch $out
+        '';
 
       # The agent-tools config.json the ngrok Mac's home configuration writes
       # holds what agent-plan and emacs-config's plan views read from it:
