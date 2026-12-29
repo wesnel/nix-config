@@ -1,7 +1,6 @@
 ---
 name: questions
 description: Present the open questions of a plan to the operator and record their answers as decisions. Use when the operator asks for the questions, and in Codex when a question becomes askable and a native question tool is offered.
-disable-model-invocation: true
 ---
 
 # Questions

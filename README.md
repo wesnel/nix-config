@@ -278,11 +278,12 @@ names what it found:
   sandbox denies. Every one of its subcommands is one an agent may run.
 - `agent-pr`'s GitHub commands (`list`, `publication-status`, `merge-preview`,
   `open`, `stack`, `link`, `push`, `threads`,
-  `reply`, `resolve`, `draft`, `post`, `request`, `status`, `ci`, `logs`,
+  `reply`, `resolve`, `draft-comment`, `request`, `status`, `ci`, `logs`,
   `wait`, `sign-check`, `end`).
-- `agent-plan`'s writes (`new`, `log`, `ask`, `decide`, `followup`,
-  `reference`, `postpone`, `set`, `own`, `sign-id`, `sign-result`, `step`,
-  `part`, `edit`, `after`, `section`, `visual`, `digest`, `brag`): the
+- `agent-plan`'s writes (`new`, `log`, `link`, `carry`, `pickup`,
+  `withdraw`, `ask`, `decide`, `followup`, `reference`, `postpone`, `set`,
+  `unfile`, `own`, `sign-id`, `sign-result`, `step`, `part`, `edit`,
+  `after`, `section`, `visual`, `digest`, `brag`): the
   sandbox denies the plans directory, and the notes repository's `digests`
   and `brag` directories, to every other command, so a plan, a demo digest
   or a brag file changes only through them.
