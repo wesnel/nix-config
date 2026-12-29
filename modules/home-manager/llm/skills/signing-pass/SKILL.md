@@ -20,11 +20,10 @@ the signing to one pass at the end, which the operator runs.
   behaviour they test. Once the pull request is open, its fixups stay,
   signed, until the squash after approval, and reviewers read each as a
   chunk. Outside a review loop, whose fixups are one per review item,
-  regroup the session's unpushed fixups before handing over into themed
-  chunks, one per review concern or implementation step, each aimed at the
-  commit that owns its code, in the order a reviewer should read them;
-  scattered fixups of one theme become one. Give each a body, as "Chunks
-  for review" says: what it changes, why, and where to start reading;
+  regroup the session's unpushed fixups before handing over into chunks,
+  one per theme for each commit that owns its code, in the order a
+  reviewer should read them. Give each a body saying what it changes, why,
+  and where to start reading, and ending as "Chunks for review" says;
   `agent-pr publication-status`'s sign step warns of a fixup the pass
   will sign without one. A regrouped fixup keeps the trailers of every
   item it answers, as the `review-change` skill's Answering says.
@@ -227,10 +226,11 @@ rebase progress, only when a command fails (`--no-brief` shows it all). So
 a `!` run will not flood the context.
 
 Aim a fixup at the commit that introduced the code. If a later commit changed
-the same lines, aim it there instead, or the squash will conflict. To change
-an earlier commit's message, use `--fixup=reword:<commit>` (or `amend:` with
-changes), whose message after the `amend!` line becomes that commit's whole
-message.
+the same lines, aim it there instead, or the squash will conflict. Where
+either is itself a `fixup!` chunk, aim at the commit the chunk names. To
+change an earlier commit's message, use `--fixup=reword:<commit>` (or
+`amend:` with changes), whose message after the `amend!` line becomes that
+commit's whole message.
 
 During a review loop (the `review-loop` skill), the commits are also
 fixups, which this pass signs as they are, once `agent-pr sign-check` has
