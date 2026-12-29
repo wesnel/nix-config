@@ -122,8 +122,10 @@ var Builtin = []Rule{
 			`finalImageTag)\s*=`},
 		Changed: pinscan.NixPinned, Why: "Nix version pins changed"},
 	{Route: "upgrade", Paths: []string{".github/workflows/**", ".github/actions/**", "**/action.yml", "**/action.yaml"},
-		// As upgrade's actionsUnread: any form an action may be named in.
-		Lines: []string{`uses|docker://|[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@`}, Why: "the versions of the actions CI runs changed"},
+		// pinscan.WorkflowPinned reads the forms its workflowPin comment
+		// names, not YAML complex keys, which upgrade's actionsUnread
+		// does read; an edit of other inputs routes nowhere.
+		Changed: pinscan.WorkflowPinned, Why: "the versions of the actions CI runs changed"},
 	// A flake's inputs move only with its flake.lock, which CI holds to
 	// flake.nix (--no-update-lock-file) and the lock files' rule routes;
 	// a flake.nix is also a Nix file, routed above. What remains is
