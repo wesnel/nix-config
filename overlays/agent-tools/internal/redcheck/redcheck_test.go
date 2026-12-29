@@ -319,17 +319,18 @@ func TestSubject(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			diff := []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", parent, commit}
-			// The filtered diff comes first: Script answers with the first
-			// reply whose args begin the command's, and the unfiltered
-			// diff's args begin the filtered one's.
+			diff := []string{"-C", "/repo", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
+			// The diff of the test files comes before that of every file:
+			// Script answers with the first reply whose args begin the
+			// command's, and the second's args begin the first's.
 			ctx := git.Fake(env.With(t.Context(), env.New(t.TempDir())), gittest.Script(t,
 				gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--show-toplevel"}, Stdout: "/repo\n"},
 				gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--path-format=absolute", "--git-common-dir"}, Stdout: "/repo/.git\n"},
 				gittest.Reply{Args: []string{"-C", "/repo", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"}, Stdout: commit + "\n"},
 				gittest.Reply{Args: []string{"-C", "/repo", "log", "-1", "--format=%P%n%s", commit}, Stdout: parent + "\n" + c.subject + "\n"},
-				gittest.Reply{Args: append(slices.Clone(diff), "--", ":(glob)**/*_test.go")},
-				gittest.Reply{Args: diff, Stdout: "parser.go\x00"},
+				gittest.Reply{Args: append(slices.Clone(diff), "--diff-filter=D", parent, commit, "--", ":(glob)**/*_test.go")},
+				gittest.Reply{Args: append(slices.Clone(diff), parent, commit, "--", ":(glob)**/*_test.go")},
+				gittest.Reply{Args: append(slices.Clone(diff), parent, commit), Stdout: "parser.go\x00"},
 			))
 			r, err := Do(ctx, "HEAD", Options{Dir: "/repo", Suites: goSuite("")})
 			if err != nil {
