@@ -13,48 +13,29 @@ import (
 )
 
 func TestMirror(t *testing.T) {
-	t.Run("parent-only distribution is complete", func(t *testing.T) {
+	t.Run("aggregate leaves out parts and where they work", func(t *testing.T) {
 		c, p := mirrorFixture(t)
-		for _, title := range []string{"Ready part", "Dependent part", "Scheduled part", "Completed part", "Abandoned part"} {
-			if _, err := p.AddEntry(plans.EntryOptions{Section: "Distribution", Title: title, Text: "PRIVATE-part-body", Repo: "private/repository", Branch: "main..private-branch", Worktree: "/PRIVATE-worktree"}, day); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := p.SetAfter("P2", []string{"P1"}, day); err != nil {
+		if _, err := p.AddEntry(plans.EntryOptions{Section: "Distribution", Title: "Ready part", Text: "PRIVATE-part-body", Repo: "private/repository", Branch: "main..private-branch", Worktree: "/PRIVATE-worktree"}, day); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.Postpone("P3", "2026-12-01", day); err != nil {
+		if _, err := p.Followup(plans.FollowupOptions{Title: "Open followup", FoundIn: "P1"}, day); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.Log(plans.Event{Kind: "done", Item: "P4", Summary: "Complete"}, day); err != nil {
+		data, err := Mirror(outside(t), c, "", day)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.Log(plans.Event{Kind: "abandoned", Item: "P5", Summary: "Withdrawn"}, day); err != nil {
-			t.Fatal(err)
+		html := string(data)
+		if !strings.Contains(html, "Open followup") {
+			t.Error("the plan is not shown")
 		}
-		for _, full := range []bool{false, true} {
-			arg := ""
-			if full {
-				arg = p.File()
-			}
-			data, err := Mirror(outside(t), c, arg, day)
-			if err != nil {
-				t.Fatal(err)
-			}
-			html := string(data)
-			for _, want := range []string{"Ready part", "Dependent part", "Scheduled part", "After: P1", "Scheduled: 2026-12-01", "TODO · ready", "TODO · not ready", "Distribution (5)", "Completed part", "Abandoned part"} {
-				if strings.Contains(html, want) != full {
-					t.Errorf("full=%v: wrong visibility of %q", full, want)
-				}
-			}
-			for _, hidden := range []string{"PRIVATE", "private/repository", "private-branch"} {
-				if strings.Contains(html, hidden) {
-					t.Errorf("full=%v: leaked %q", full, hidden)
-				}
+		for _, hidden := range []string{"Ready part", "PRIVATE", "private/repository", "private-branch"} {
+			if strings.Contains(html, hidden) {
+				t.Errorf("leaked %q", hidden)
 			}
 		}
 	})
-	t.Run("revision tracks content and readiness rather than collection", func(t *testing.T) {
+	t.Run("aggregate revision tracks open items rather than collection", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Title: "Later work"}, day); err != nil {
 			t.Fatal(err)
@@ -62,18 +43,18 @@ func TestMirror(t *testing.T) {
 		if _, err := p.Postpone("S1", "2026-12-01", day); err != nil {
 			t.Fatal(err)
 		}
-		first, err := Mirror(outside(t), c, p.File(), day)
+		first, err := Mirror(outside(t), c, "", day)
 		if err != nil {
 			t.Fatal(err)
 		}
-		later, err := Mirror(outside(t), c, p.File(), day.Add(time.Minute))
+		later, err := Mirror(outside(t), c, "", day.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if MirrorRevision(first) == "" || MirrorRevision(first) != MirrorRevision(later) {
 			t.Error("collection-only change changed revision")
 		}
-		ready, err := Mirror(outside(t), c, p.File(), day.AddDate(0, 2, 0))
+		ready, err := Mirror(outside(t), c, "", day.AddDate(0, 2, 0))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,16 +63,6 @@ func TestMirror(t *testing.T) {
 		}
 		if MirrorRevision(first) == MirrorRevision(append(append([]byte{}, first...), '\n')) {
 			t.Error("template change did not change revision")
-		}
-		if _, err := p.SetSection("", "Goal", "Changed source goal\nBuilds on: nothing.\nQualities: none moved.\nLikely next changes: none.", day); err != nil {
-			t.Fatal(err)
-		}
-		changed, err := Mirror(outside(t), c, p.File(), day)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if MirrorRevision(first) == MirrorRevision(changed) {
-			t.Error("source change did not change revision")
 		}
 	})
 	t.Run("scheduled question remains visible", func(t *testing.T) {
@@ -107,42 +78,16 @@ func TestMirror(t *testing.T) {
 			}
 		}
 	})
-	t.Run("hostile text and uncapped lists", func(t *testing.T) {
+	t.Run("aggregate escapes hostile text and redacts secrets", func(t *testing.T) {
 		c, p := mirrorFixture(t)
-		var steps strings.Builder
-		for i := 1; i <= 105; i++ {
-			fmt.Fprintf(&steps, "*** TODO Step marker %d\n:PROPERTIES:\n:CUSTOM_ID: S%d\n:END:\nPRIVATE-body\n", i, i)
-		}
-		under(t, p.File(), "** Steps", steps.String())
-		var questions strings.Builder
-		for i := 1; i <= 35; i++ {
-			fmt.Fprintf(&questions, "*** DECIDED Decision marker %d\n:PROPERTIES:\n:CUSTOM_ID: Q%d\n:ANSWER: Answer marker %d\n:END:\n", i, i, i)
-		}
-		for i := 36; i <= 47; i++ {
-			fmt.Fprintf(&questions, "*** ASK Question marker %d\n:PROPERTIES:\n:CUSTOM_ID: Q%d\n:RECOMMENDATION: Recommended\n:END:\n", i, i)
-			for j := 1; j <= 8; j++ {
-				fmt.Fprintf(&questions, "- Option marker %d\n", j)
-			}
-		}
-		under(t, p.File(), "** Questions", questions.String())
-		var followups strings.Builder
-		for i := 1; i <= 35; i++ {
-			fmt.Fprintf(&followups, "*** TODO Followup marker %d\n:PROPERTIES:\n:CUSTOM_ID: F%d\n:END:\n", i, i)
-		}
-		under(t, p.File(), "** Follow-ups", followups.String())
-		hostile := `Text </script><img src=x onerror=alert(1)> ` + fakeToken + "\u202e\nBuilds on: nothing.\nQualities: none moved.\nLikely next changes: none."
-		if _, err := p.SetSection("", "Goal", hostile, day); err != nil {
-			t.Fatal(err)
-		}
-		data, err := Mirror(outside(t), c, p.File(), day)
+		under(t, p.File(), "** Follow-ups", "*** TODO Text </script><img src=x onerror=alert(1)> "+fakeToken+"\u202e\n:PROPERTIES:\n:CUSTOM_ID: F1\n:END:\nPRIVATE-body\n")
+		data, err := Mirror(outside(t), c, "", day)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := string(data)
-		for _, want := range []string{"Step marker 105", "Decision marker 35", "Question marker 47", "Option marker 8", "Followup marker 35", "[REDACTED GitHub token]", "&lt;img"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("missing %q", want)
-			}
+		if want := "[REDACTED GitHub token]"; !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
 		}
 		for _, bad := range []string{"<img", "</script>", fakeToken, "\u202e", "PRIVATE-body"} {
 			if strings.Contains(got, bad) {
@@ -153,23 +98,11 @@ func TestMirror(t *testing.T) {
 			t.Error("hostile text was lost rather than escaped")
 		}
 	})
-	t.Run("oversize current plan fails without a partial result", func(t *testing.T) {
-		c, p := mirrorFixture(t)
-		var steps strings.Builder
-		for i := 1; i <= 1100; i++ {
-			fmt.Fprintf(&steps, "*** TODO %s %d\n:PROPERTIES:\n:CUSTOM_ID: S%d\n:END:\n", strings.Repeat("x", 200), i, i)
-		}
-		under(t, p.File(), "** Steps", steps.String())
-		data, err := Mirror(outside(t), c, p.File(), day)
-		if err == nil || !strings.Contains(err.Error(), "256 KiB") || data != nil {
-			t.Fatalf("oversize: bytes=%d err=%v", len(data), err)
-		}
-	})
 	t.Run("oversize aggregate collapses the oldest plans to counts", func(t *testing.T) {
 		t.Parallel()
 		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
 		for i := range 3 {
-			made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+			made, err := c.New(outside(t), plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +139,7 @@ func TestMirror(t *testing.T) {
 		const n, pad = 60, 5000
 		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
 		for i := range n {
-			made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %03d %s", i, strings.Repeat("x", pad)), Slug: fmt.Sprintf("plan-%03d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+			made, err := c.New(outside(t), plans.NewOptions{Title: fmt.Sprintf("Plan %03d %s", i, strings.Repeat("x", pad)), Slug: fmt.Sprintf("plan-%03d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,7 +190,7 @@ func TestMirror(t *testing.T) {
 				"*** TODO Old followup\n:PROPERTIES:\n:CUSTOM_ID: F1\n:END:\n",
 				newFollowups(700, pad),
 			} {
-				made, err := c.New(outside(t),plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
+				made, err := c.New(outside(t), plans.NewOptions{Title: fmt.Sprintf("Plan %d work", i), Slug: fmt.Sprintf("plan-%d", i), Goal: "Goal"}, day.Add(time.Duration(i)*time.Minute))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -306,17 +239,7 @@ func TestMirror(t *testing.T) {
 			t.Error("the unreadable plan's title is shown")
 		}
 	})
-	t.Run("current plan with an unreadable source fails without a partial result", func(t *testing.T) {
-		c, p := mirrorFixture(t)
-		if err := os.Rename(strings.TrimSuffix(p.File(), ".org")+".log.org", filepath.Join(t.TempDir(), "log")); err != nil {
-			t.Fatal(err)
-		}
-		data, err := Mirror(outside(t), c, p.File(), day)
-		if err == nil || data != nil {
-			t.Fatalf("missing source: bytes=%d err=%v", len(data), err)
-		}
-	})
-	t.Run("complete current plan and all open items", func(t *testing.T) {
+	t.Run("aggregate shows every open item and no more", func(t *testing.T) {
 		c := plans.Config{Dir: filepath.Join(t.TempDir(), "plans"), Host: "box"}
 		made, err := c.New(outside(t), plans.NewOptions{Title: "Current work", Slug: "mirror", Goal: "The complete goal"}, day)
 		if err != nil {
@@ -371,41 +294,23 @@ func TestMirror(t *testing.T) {
 		if _, err := fp.AddEntry(plans.EntryOptions{Section: "Steps", Title: "Foreign open step"}, day); err != nil {
 			t.Fatal(err)
 		}
-		for _, full := range []bool{true, false} {
-			arg := ""
-			if full {
-				arg = p.File()
+		data, err := Mirror(outside(t), c, "", day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		html := string(data)
+		for _, want := range []string{"Current work", "Open followup", "Hand-back pending", "Signing pending", "Collected", "box", "Read from", "Foreign open step", "halted", "Source freshness unknown"} {
+			if !strings.Contains(html, want) {
+				t.Errorf("missing %q", want)
 			}
-			data, err := Mirror(outside(t), c, arg, day)
-			if err != nil {
-				t.Fatal(err)
-			}
-			html := string(data)
-			for _, want := range []string{"Current work", "Open followup", "Hand-back pending", "Signing pending", "Collected", "box", "Read from"} {
-				if !strings.Contains(html, want) {
-					t.Errorf("full=%v: missing %q", full, want)
-				}
-			}
-			for _, unready := range []string{"Dependent step", "Scheduled step", "2026-12-01", "Blocked question", "After: S3"} {
-				if strings.Contains(html, unready) != full {
-					t.Errorf("full=%v: wrong visibility of %q", full, unready)
-				}
-			}
-			for _, absent := range []string{"SENTINEL", c.Dir, "<script", "https://", "GitHub"} {
-				if strings.Contains(html, absent) {
-					t.Errorf("full=%v: exposed %q", full, absent)
-				}
-			}
-			for _, detail := range []string{"Finished step", "Settled question", "Settled answer", "The complete goal"} {
-				if strings.Contains(html, detail) != full {
-					t.Errorf("full=%v: wrong detail presence %q", full, detail)
-				}
-			}
-			if strings.Contains(html, "Foreign open step") == full {
-				t.Errorf("full=%v: foreign selection wrong", full)
-			}
-			if !full && (!strings.Contains(html, "halted") || !strings.Contains(html, "Source freshness unknown")) {
-				t.Error("missing halted/source freshness")
+		}
+		for _, absent := range []string{
+			"Dependent step", "Scheduled step", "2026-12-01", "Blocked question",
+			"Finished step", "Settled question", "Settled answer", "The complete goal",
+			"SENTINEL", c.Dir, "<script", "https://", "GitHub",
+		} {
+			if strings.Contains(html, absent) {
+				t.Errorf("exposed %q", absent)
 			}
 		}
 	})

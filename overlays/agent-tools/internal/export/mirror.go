@@ -18,10 +18,10 @@ import (
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// Mirror renders a self-contained, sanitized snapshot of one plan, or every
-// host's open items when planFile is empty. It reads local sources only.
-// One plan's snapshot is complete, and refused on an incomplete read or
-// over agentplans.MaxSnapshot. The aggregate names each plan Open refused
+// Mirror renders a self-contained page of one plan's file, all of it, or of
+// every host's open items when planFile is empty. It reads local sources
+// only, and redacts known secret shapes. One plan's page is refused over
+// agentplans.MaxSnapshot. The aggregate names each plan Open refused
 // in place of its items. The aggregate lists each plan's
 // Plan.OpenItems; where that is over agentplans.MaxSnapshot, the fewest
 // oldest plans that bring it within show only their counts, and a line
@@ -29,48 +29,7 @@ import (
 // Where every plan shown by its counts is still over, the fewest oldest
 // plans that bring it within are left out too, and that line says how many.
 func Mirror(ctx context.Context, c plans.Config, planFile string, now time.Time) ([]byte, error) {
-	if _, err := os.ReadDir(c.Dir); err != nil {
-		return nil, err
-	}
-	var all []plans.Plan
-	var failed []string
-	if planFile != "" {
-		p, err := c.Open(planFile)
-		if err != nil {
-			return nil, err
-		}
-		all = []plans.Plan{p}
-	} else {
-		var err error
-		if all, failed, err = c.Plans(); err != nil {
-			return nil, err
-		}
-	}
-	titles, err := c.WorkstreamTitles()
-	if err != nil {
-		return nil, err
-	}
-	sync, err := SyncOf(ctx, c, now)
-	if err != nil {
-		return nil, err
-	}
-	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: sync.Fetched, Sources: len(all), Aggregate: planFile == ""}
-	if planFile != "" {
-		doc.Title = "Current plan"
-	}
-	for _, name := range failed {
-		doc.Unreadable = append(doc.Unreadable, mirrorText(name))
-	}
-	for _, p := range all {
-		out, err := mirrorPlanOf(ctx, c, p, titles, now, planFile != "")
-		if err != nil {
-			return nil, fmt.Errorf("mirror incomplete: %w", err)
-		}
-		if planFile != "" || len(out.Items) > 0 {
-			doc.Plans = append(doc.Plans, out)
-		}
-	}
-	b, err := renderMirror(doc.fitted())
+	b, err := mirrorPage(ctx, c, planFile, now)
 	if err != nil {
 		return nil, err
 	}
@@ -80,37 +39,79 @@ func Mirror(ctx context.Context, c plans.Config, planFile string, now time.Time)
 	return b, nil
 }
 
+func mirrorPage(ctx context.Context, c plans.Config, planFile string, now time.Time) ([]byte, error) {
+	if planFile == "" {
+		return aggregatePage(ctx, c, now)
+	}
+	p, err := c.Open(planFile)
+	if err != nil {
+		return nil, err
+	}
+	return planPage(p, now)
+}
+
+func aggregatePage(ctx context.Context, c plans.Config, now time.Time) ([]byte, error) {
+	if _, err := os.ReadDir(c.Dir); err != nil {
+		return nil, err
+	}
+	all, failed, err := c.Plans()
+	if err != nil {
+		return nil, err
+	}
+	titles, err := c.WorkstreamTitles()
+	if err != nil {
+		return nil, err
+	}
+	sync, err := SyncOf(ctx, c, now)
+	if err != nil {
+		return nil, err
+	}
+	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: sync.Fetched, Sources: len(all)}
+	for _, name := range failed {
+		doc.Unreadable = append(doc.Unreadable, mirrorText(name))
+	}
+	for _, p := range all {
+		out, err := mirrorPlanOf(ctx, c, p, titles, now)
+		if err != nil {
+			return nil, fmt.Errorf("mirror incomplete: %w", err)
+		}
+		if len(out.Items) > 0 {
+			doc.Plans = append(doc.Plans, out)
+		}
+	}
+	return renderMirror(doc.fitted())
+}
+
 func renderMirror(doc mirrorDocument) ([]byte, error) {
 	var b bytes.Buffer
-	err := mirrorTemplate.Execute(&b, doc)
+	err := mirrorTemplate.ExecuteTemplate(&b, "aggregate", doc)
 	return b.Bytes(), err
 }
 
 type mirrorDocument struct {
 	Title, Collected, Host, Fetched string
 	Sources                         int
-	Aggregate                       bool
 	// More counts the open items of the plans shown by their counts alone
 	// or left out, and Omitted the plans left out.
 	More, Omitted int
-	// Unreadable names the aggregate's plans that Open refused, as
-	// agent-plan open lists them.
+	// Unreadable names the plans that Open refused, as agent-plan open
+	// lists them.
 	Unreadable []string
 	Plans      []mirrorPlan
 }
 
-// fitted is an aggregate doc with the fewest of its last plans collapsed for
-// its rendering to fit agentplans.MaxSnapshot; where collapsing every plan
+// fitted is doc with the fewest of its last plans collapsed for its
+// rendering to fit agentplans.MaxSnapshot; where collapsing every plan
 // does not fit, every plan collapsed and the fewest last left out, or all of
-// them where none fits. One plan's snapshot is returned whole. c.Plans lists
-// newest first, so the last are the oldest.
+// them where none fits. c.Plans lists newest first, so the last are the
+// oldest.
 func (doc mirrorDocument) fitted() mirrorDocument {
 	fits := func(d mirrorDocument) bool {
 		b, err := renderMirror(d)
 		return err == nil && len(b) <= agentplans.MaxSnapshot
 	}
 	n := len(doc.Plans)
-	if !doc.Aggregate || fits(doc) {
+	if fits(doc) {
 		return doc
 	}
 	// fewest is the least k of 1 to n for which fits(of(k)), else n. The
@@ -144,52 +145,31 @@ func (doc mirrorDocument) omit(k int) mirrorDocument {
 }
 
 type mirrorPlan struct {
-	ID, Title, Goal, Status, Host, Updated, Source, Workstream string
-	// Items and Counts are the aggregate's: the plan's Plan.OpenItems, and
-	// their number by kind, which a Collapsed plan shows in their place.
+	ID, Title, Status, Host, Updated, Source, Workstream string
+	// Items are the plan's Plan.OpenItems, and Counts their number by kind,
+	// which a Collapsed plan shows in their place.
 	Items     []mirrorItem
 	Counts    string
 	Collapsed bool
-	Steps     []mirrorStep
-	Parts     []mirrorStep
-	Questions []mirrorQuestion
-	Decisions []Decision
-	Followups []Followup
-	Waiting   []mirrorWait
 }
 
-type mirrorItem struct {
-	Kind, ID, Title, Part string
-	mirrorTiming
-}
+type mirrorItem struct{ Kind, ID, Title, Part, Scheduled string }
 
-type mirrorTiming struct{ After, Scheduled string }
-type mirrorStep struct {
-	Step
-	mirrorTiming
-}
-type mirrorQuestion struct {
-	Question
-	mirrorTiming
-	Ready bool
-}
-type mirrorWait struct{ ID, Title string }
+// mirrorText is visible Org text s with known secret shapes redacted, in
+// and around its code markup too.
+func mirrorText(s string) string { return hideSecrets(visible(s)) }
 
-func mirrorText(s string) string { return text(s, int(^uint(0)>>1)) }
-
-func timingOf(t plans.ItemTiming) mirrorTiming {
-	o := mirrorTiming{After: mirrorText(strings.Join(t.After, ", "))}
-	if !t.Scheduled.IsZero() {
-		layout := "2006-01-02"
-		if t.ScheduledHasTime {
-			layout += " 15:04"
-		}
-		o.Scheduled = t.Scheduled.Format(layout)
+func scheduled(t plans.ItemTiming) string {
+	switch {
+	case t.Scheduled.IsZero():
+		return ""
+	case t.ScheduledHasTime:
+		return t.Scheduled.Format("2006-01-02 15:04")
 	}
-	return o
+	return t.Scheduled.Format("2006-01-02")
 }
 
-func mirrorPlanOf(ctx context.Context, c plans.Config, p plans.Plan, titles map[string]string, now time.Time, full bool) (mirrorPlan, error) {
+func mirrorPlanOf(ctx context.Context, c plans.Config, p plans.Plan, titles map[string]string, now time.Time) (mirrorPlan, error) {
 	st, err := p.StatusAt(now)
 	if err != nil {
 		return mirrorPlan{}, err
@@ -220,36 +200,7 @@ func mirrorPlanOf(ctx context.Context, c plans.Config, p plans.Plan, titles map[
 	if err != nil {
 		return out, err
 	}
-	if !full {
-		out.Items, out.Counts = mirrorItems(items, timings)
-		return out, nil
-	}
-	steps, err := p.InSection("Steps")
-	if err != nil {
-		return out, err
-	}
-	out.Steps = mirrorSteps(st, steps, timings)
-	out.Parts, err = mirrorParts(p, st, timings)
-	if err != nil {
-		return out, err
-	}
-	qs, err := p.Questions(true)
-	if err != nil {
-		return out, err
-	}
-	out.Questions = mirrorQuestions(qs, timings, now)
-	out.Goal, out.Decisions, err = mirrorDetails(p)
-	if err != nil {
-		return out, err
-	}
-	for _, it := range items {
-		switch it.Kind {
-		case "follow-up":
-			out.Followups = append(out.Followups, Followup{ID: mirrorText(it.Item), Title: mirrorText(it.Title)})
-		case "waiting":
-			out.Waiting = append(out.Waiting, mirrorWait{ID: mirrorText(it.Item), Title: waitTitle(it)})
-		}
-	}
+	out.Items, out.Counts = mirrorItems(items, timings)
 	return out, nil
 }
 
@@ -268,11 +219,11 @@ func mirrorItems(items []plans.OpenItem, timings map[string]plans.ItemTiming) ([
 	count := map[string]int{}
 	for _, it := range items {
 		mi := mirrorItem{Kind: mirrorText(it.Kind), ID: mirrorText(it.Item), Title: mirrorText(it.Title), Part: mirrorText(it.Part)}
-		// An open item's After is met; a waiting one's timing is its item's.
+		// The schedule under a waiting item's ID is its step's, not the wait's.
 		if it.Kind == "waiting" {
 			mi.Title = waitTitle(it)
 		} else {
-			mi.Scheduled = timingOf(timings[it.Item]).Scheduled
+			mi.Scheduled = scheduled(timings[it.Item])
 		}
 		if count[mi.Kind] == 0 {
 			kinds = append(kinds, mi.Kind)
@@ -291,80 +242,10 @@ func mirrorItems(items []plans.OpenItem, timings map[string]plans.ItemTiming) ([
 	return out, fmt.Sprintf("%d open %s (%s)", len(out), noun, strings.Join(counts, " · "))
 }
 
-func mirrorSteps(st plans.Status, steps map[string]bool, timings map[string]plans.ItemTiming) []mirrorStep {
-	var out []mirrorStep
-	for _, s := range st.Steps {
-		if !steps[s.ID] {
-			continue
-		}
-		keyword := s.Keyword
-		if !keywords[keyword] {
-			keyword = "unknown"
-		}
-		out = append(out, mirrorStep{Step: Step{ID: mirrorText(s.ID), Title: mirrorText(s.Title), Keyword: keyword, Ready: slices.Contains(st.ReadySteps, s.ID)}, mirrorTiming: timingOf(timings[s.ID])})
-	}
-	return out
-}
-
-func mirrorParts(p plans.Plan, st plans.Status, timings map[string]plans.ItemTiming) ([]mirrorStep, error) {
-	parts, err := p.Distribution()
-	if err != nil {
-		return nil, err
-	}
-	var out []mirrorStep
-	for _, part := range parts {
-		out = append(out, mirrorStep{Step: Step{ID: mirrorText(part.ID), Title: mirrorText(part.Title), Keyword: part.Keyword, Ready: slices.Contains(st.Ready, part.ID)}, mirrorTiming: timingOf(timings[part.ID])})
-	}
-	return out, nil
-}
-
-func mirrorQuestions(qs []plans.Question, timings map[string]plans.ItemTiming, now time.Time) []mirrorQuestion {
-	var out []mirrorQuestion
-	for _, q := range qs {
-		mq := mirrorQuestion{Question: Question{ID: mirrorText(q.ID), Text: mirrorText(q.Question), Context: mirrorText(q.Context)}, mirrorTiming: timingOf(timings[q.ID]), Ready: len(q.Waiting) == 0}
-		if priority.MatchString(q.Priority) {
-			mq.Priority = q.Priority
-		}
-		if t := timings[q.ID]; !t.Scheduled.IsZero() {
-			cutoff := now
-			if !t.ScheduledHasTime {
-				y, m, d := now.Date()
-				cutoff = time.Date(y, m, d, 0, 0, 0, 0, now.Location())
-			}
-			mq.Ready = mq.Ready && !t.Scheduled.After(cutoff)
-		}
-		for i, a := range append([]string{q.Recommendation}, q.Alternatives...) {
-			if a == "" {
-				continue
-			}
-			label, why, _ := strings.Cut(a, " :: ")
-			mq.Options = append(mq.Options, Option{Label: mirrorText(label), Why: mirrorText(why), Recommended: i == 0})
-		}
-		out = append(out, mq)
-	}
-	return out
-}
-
-func mirrorDetails(p plans.Plan) (string, []Decision, error) {
-	goal, err := p.Goal("")
-	if err != nil {
-		return "", nil, err
-	}
-	ds, err := p.Decisions(true)
-	if err != nil {
-		return "", nil, err
-	}
-	var decisions []Decision
-	for _, d := range ds {
-		decisions = append(decisions, Decision{ID: mirrorText(d.ID), Question: mirrorText(d.Question), Answer: mirrorText(d.Answer)})
-	}
-	return mirrorText(strings.TrimSpace(goal)), decisions, nil
-}
-
 //go:embed mirror.html
 var mirrorHTML string
 
-var mirrorTemplate = template.Must(template.New("mirror").Parse(mirrorHTML))
+var mirrorTemplate = template.Must(template.New("mirror").Funcs(pageFuncs).Parse(mirrorHTML))
 
 // MirrorRevision identifies rendered content while ignoring only the marked
 // collection timestamp. Source timestamps and the template remain significant.

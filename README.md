@@ -692,8 +692,11 @@ trash "$d"
 
 Working Claude Code and Codex sessions use the shared `plan-mirrors`
 skill at plan creation, meaningful progress, settled decisions and hand-back.
-`plan-dash snapshot [PLAN]` returns a bounded plan view and its content hash,
-title and session binding. The session publishes that view with its native
+`plan-dash snapshot [PLAN]` writes the whole plan file as a web page, with known
+secret shapes redacted, and returns the page's file, content hash, title and
+session binding. A page over 256 KiB is refused. The page shows the local
+paths and session IDs the plan holds, and never its log or its parts' own
+files. The session publishes that page with its native
 Artifact or Pages tools; the post-tool hook records the native creation
 receipt. Later checkpoints update the same destination. References in the Org plan
 remain navigation links; the session binding determines where updates go.

@@ -12,13 +12,36 @@ import (
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
+// Span is a secret, text[Start:End] of the text it was found in, and the
+// marker that takes its place.
+type Span struct {
+	Start, End int
+	Marker     string
+}
+
+type shape struct {
+	re   *regexp.Regexp
+	with string
+}
+
+// find is each match of s in text, from the end of its first group where
+// s has one: every shape with a group has it before the value.
+func (s shape) find(text string) []Span {
+	var found []Span
+	for _, m := range s.re.FindAllStringSubmatchIndex(text, -1) {
+		start := m[0]
+		if len(m) > 2 && m[3] >= 0 {
+			start = m[3]
+		}
+		found = append(found, Span{start, m[1], strings.TrimPrefix(s.with, "${1}")})
+	}
+	return found
+}
+
 // shapes are the secrets replaced, in order, each with what replaces it;
 // $1 keeps what comes before a value. The rules that go by a name come
 // before the token shapes, so a token given a name is replaced once.
-var shapes = []struct {
-	re   *regexp.Regexp
-	with string
-}{
+var shapes = []shape{
 	// A private key, PEM or PGP, to its END line or, cut short, to the end
 	// of the text; then an END line whose key began before the text did.
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)`),
@@ -29,7 +52,7 @@ var shapes = []struct {
 	// A password in a URL: scheme://user:password@host.
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@`), "${1}[REDACTED]@"},
 	// curl's user and password: -u user:password, --user user:password.
-	{regexp.MustCompile(`((?:^|[ \t])(?:-u[ \t]*|--user(?:[ \t]+|=))['"]?[^\s:'"]+:)[^\s'"]+`), "${1}[REDACTED]"},
+	{regexp.MustCompile(`(?m)((?:^|[ \t])(?:-u[ \t]*|--user(?:[ \t]+|=))['"]?[^\s:'"]+:)[^\s'"]+`), "${1}[REDACTED]"},
 	// The MySQL clients' password, attached to -p.
 	{regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n;&|]*?[ \t]-p)\S+`), "${1}[REDACTED]"},
 	// A netrc password, in a line that names its machine or login or alone
@@ -72,28 +95,42 @@ var (
 	keyEnd  = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/]+={0,2}[ \t\r]*$`)
 )
 
-// keyLines is text with each line of a key's body that shows no BEGIN line,
-// as a tail cut from a key's middle does, replaced: a long line of base64
-// mixing cases and digits, and the shorter one after it.
-func keyLines(text string) string {
-	lines := strings.Split(text, "\n")
-	changed, prev := false, false
-	for i, l := range lines {
+// keyLines is each line of text from a key's body that shows no BEGIN line,
+// as a tail cut from a key's middle does: a long line of base64 mixing
+// cases and digits, and the shorter one after it.
+func keyLines(text string) []Span {
+	var found []Span
+	start, prev := 0, false
+	for l := range strings.SplitSeq(text, "\n") {
 		long := keyLine.MatchString(l) && secretShaped(l)
 		if long || prev && keyEnd.MatchString(l) {
-			lines[i], changed = "[REDACTED key line]", true
+			found = append(found, Span{start, start + len(l), "[REDACTED key line]"})
 		}
-		prev = long
+		start, prev = start+len(l)+1, long
 	}
-	if !changed {
-		return text
-	}
-	return strings.Join(lines, "\n")
+	return found
 }
 
 // awsSecret is a run of the 40 characters an AWS secret access key is made
 // of, with what borders it; secretShaped tells it from a commit hash.
 var awsSecret = regexp.MustCompile(`(^|[^A-Za-z0-9/+=])([A-Za-z0-9/+]{40})($|[^A-Za-z0-9/+=])`)
+
+// awsSecrets is each AWS secret access key in text. The search goes on from
+// a run's end, not its border's, since the next run may share that border.
+func awsSecrets(text string) []Span {
+	var found []Span
+	for from := 0; ; {
+		m := awsSecret.FindStringSubmatchIndex(text[from:])
+		if m == nil {
+			return found
+		}
+		start, end := from+m[4], from+m[5]
+		if secretShaped(text[start:end]) {
+			found = append(found, Span{start, end, "[REDACTED AWS secret key]"})
+		}
+		from = end
+	}
+}
 
 // secretShaped reports whether s mixes upper and lower case letters and
 // digits, as an AWS secret access key does and a hex commit hash or a
@@ -107,38 +144,53 @@ func secretShaped(s string) bool {
 // names its kind.
 func Secrets(text string) string { return replace(text, nil) }
 
-// replace is Secrets, leaving in place each match whose value keep, when
-// it is not nil, reports true for. A match's value is what follows its
-// first group, or the whole match in a shape with no group; every shape
-// with a group has it first.
+// replace is Secrets, leaving in place each match of a shape whose value
+// keep, when it is not nil, reports true for.
 func replace(text string, keep func(value string) bool) string {
-	text = keyLines(text)
+	text = Cut(text, keyLines(text))
 	for _, s := range shapes {
-		var b strings.Builder
-		last := 0
-		for _, m := range s.re.FindAllStringSubmatchIndex(text, -1) {
-			value := text[m[0]:m[1]]
-			if len(m) > 2 && m[3] >= 0 {
-				value = text[m[3]:m[1]]
-			}
-			b.WriteString(text[last:m[0]])
-			if keep != nil && keep(value) {
-				b.WriteString(text[m[0]:m[1]])
-			} else {
-				b.Write(s.re.ExpandString(nil, s.with, text, m))
-			}
-			last = m[1]
+		found := s.find(text)
+		if keep != nil {
+			found = slices.DeleteFunc(found, func(f Span) bool { return keep(text[f.Start:f.End]) })
 		}
-		b.WriteString(text[last:])
-		text = b.String()
+		text = Cut(text, found)
 	}
-	return awsSecret.ReplaceAllStringFunc(text, func(m string) string {
-		parts := awsSecret.FindStringSubmatch(m)
-		if !secretShaped(parts[2]) {
-			return m
+	return Cut(text, awsSecrets(text))
+}
+
+// Find is where each known secret shape stands in text. Every rule reads
+// text as given, not what the rules before it left, so spans may overlap.
+// The AWS secret key's rule also reads it with the other secrets blank, since
+// one of them may be the border of a key.
+func Find(text string) []Span {
+	found := keyLines(text)
+	for _, s := range shapes {
+		found = append(found, s.find(text)...)
+	}
+	blanked := []byte(text)
+	for _, f := range found {
+		copy(blanked[f.Start:f.End], strings.Repeat(" ", f.End-f.Start))
+	}
+	return slices.Concat(found, awsSecrets(text), awsSecrets(string(blanked)))
+}
+
+// Cut is text with each of spans replaced by its marker. Spans that overlap
+// are replaced as one, by the marker of the first to start.
+func Cut(text string, spans []Span) string {
+	spans = slices.SortedStableFunc(slices.Values(spans), func(a, b Span) int { return a.Start - b.Start })
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(spans); {
+		s := spans[i]
+		for i++; i < len(spans) && spans[i].Start < s.End; i++ {
+			s.End = max(s.End, spans[i].End)
 		}
-		return parts[1] + "[REDACTED AWS secret key]" + parts[3]
-	})
+		b.WriteString(text[last:s.Start])
+		b.WriteString(s.Marker)
+		last = s.End
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // marker is what Secrets puts in a secret's place, with the kind it names.
