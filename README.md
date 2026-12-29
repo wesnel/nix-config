@@ -109,7 +109,7 @@ next switch.
 | File | Keys set on every switch |
 | --- | --- |
 | `~/.claude/settings.json` | `wgn.home.claude.settings`: attribution off, the ngrok and reviewer hooks, and the plan hook on session resume, compaction or `/clear` (a hook list here replaces the file's own) |
-| `~/.claude.json` | `mcpServers` entries for the MCP proxy |
+| `~/.claude.json` | `mcpServers` entries for the MCP proxy, and `agent_ops` for `agent-ops mcp` |
 | `~/.codex/config.toml` | `[mcp_servers.*]` tables for the MCP proxy, and `[mcp_servers.agent_ops]` for `agent-ops mcp` |
 
 ## committing: unsigned work, one signing pass

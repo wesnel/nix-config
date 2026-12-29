@@ -78,8 +78,9 @@ taking PR targets.
    what is explicitly not this PR's job, with the lines the `plan-work`
    skill's Goal defines.
 3. Work on each PR's branch in a worktree at
-   `<main checkout>/.claude/worktrees/<branch>`, made with `git task-worktree <branch> origin/<branch>`, or
-   `git task-worktree <branch> <branch>` where a local branch of that name
+   `<main checkout>/.claude/worktrees/<branch>`, made with the
+   `git_task_worktree` tool, its `base` being `origin/<branch>`, or
+   `<branch>` where a local branch of that name
    is at another commit, with `git config --worktree
    commit.gpgsign false` in it. In each new worktree run `agent-ops setup`,
    which runs the setup command the operator configured for the repository,
@@ -147,10 +148,9 @@ next one starts at step 1.
    pending comments. Use `review-change`'s Answering to choose a public
    reply or pending draft for each thread.
    Also read each bot review submitted since the last
-   round, with `gh-read pr view <number> --json reviews`, each review's
-   `author`, `submittedAt` and `body` (plain `gh` cannot reach GitHub from
-   the sandbox; in Codex, where gh-read has no login, the `github_pr_view`
-   MCP tool with `repo` and `number`):
+   round, with the `github_pr_view` tool, each of its `reviews`' `user`,
+   `submitted_at` and `body` (plain `gh` cannot reach GitHub from the
+   sandbox):
    a review is the parent of its inline threads, and its body can hold a
    finding no thread carries, such as Copilot's "previously missed issue"
    in a later round. Decide each thread's outcome, and each finding

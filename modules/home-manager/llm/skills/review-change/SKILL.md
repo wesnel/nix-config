@@ -153,28 +153,25 @@ directory, in `settle`, `show` and every later command, since they name
 other commits once a fix lands.
 
 1. Write the items the change answers (threads, CI checks), with how each
-   was settled, to a file, if any. The goal statement is the plan's Goal,
-   or the part's.
+   was settled, to a file in the worktree, if any. The goal statement is
+   the plan's Goal, or the part's.
 2. The general review runs through `agent-review`, which selects an
    independent reviewer from the family other than the author's where
    available and falls back as Harness choice says. Where the clone's settings have test
    suites or named checks, run
    `git -C WORKTREE red-check BASE..TIP > FILE`, FILE being
-   `WORKTREE/red-check.json`, or `red-check.json` in the directory
-   `echo $TMPDIR` prints where WORKTREE is not one the sandbox can write (a
-   worktree under `/private/tmp`, in Claude Code). Spell FILE out as an
-   absolute path in every command that names it, and never as `$TMPDIR`
-   in agent-review's line: agent-review runs outside the sandbox, where
-   `$TMPDIR` is another directory. Every file you pass agent-review goes
-   the same way. Named checks run once at TIP independently of test
+   `red-check.json` in the worktree you give agent-review as `worktree`:
+   every file you pass agent-review is a path in that worktree, which may
+   be any worktree of the repository the sandbox can write. Named checks
+   run once at TIP independently of test
    suites; a completed failure is evidence to read, while an interruption
    or execution error needs another run. agent-review requires every
    configured check's complete results at the exact range and configured
    commands, and never runs checks itself. Then run
-   `agent-review --plan PLAN [--part P1] [--items ITEMS] [--red-check FILE] BASE..TIP`
-   as a command of its own, with no `cd` before it: it resolves the range
-   from any worktree of the repository. Keep FILE through focused reviews
-   and fallback prompts for this range, then remove it.
+   `agent-review --plan PLAN [--part P1] [--items ITEMS] [--red-check FILE] BASE..TIP`:
+   it resolves the range from any worktree of the repository. Keep FILE
+   through focused reviews and fallback prompts for this range, then
+   trash it.
    It runs one general review, as Harness choice says, reports focused
    review candidates, and keeps findings in the range's review record.
    Select focused reviews as Review selection says. It exits 0 with
@@ -244,9 +241,9 @@ settings apply; run anywhere else, it fetches into a clone of its own under
 `$XDG_CACHE_HOME/pr-review/OWNER/NAME/N/`, with none. It reviews
 `merge-base..head` with the same reviewers, whose headless Claude
 reviewers run its tests in their own checkouts with the host's network
-allow list; it refreshes the pull request's threads too. Run it in the
-background: a run takes minutes. Wait for it to finish before you stop or
-report. Propose comments with `agent-pr draft-comment PR --finding F
+allow list; it refreshes the pull request's threads too. A run takes
+minutes: wait for it to finish before you stop or report. Propose
+comments with `agent-pr draft-comment PR --finding F
 --body-file FILE`; the operator edits and submits them in GitHub.
 
 1. The plan's goal is ours, never the pull request's text: "review

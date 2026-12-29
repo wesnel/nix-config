@@ -5,7 +5,7 @@ description: Start another Claude Code or Codex session, with a prompt you write
 
 # Starting a session in the operator's Emacs
 
-`agent-spawn` opens a new terminal buffer in the operator's running Emacs,
+The `agent_spawn` tool opens a new terminal buffer in the operator's running Emacs,
 starts `claude` or `codex` in it with your prompt as the first message, and
 shows the buffer beside what the operator is doing without taking focus. The
 new session is interactive and the operator's: it asks them its questions,
@@ -16,7 +16,7 @@ need the result yourself.
 
 The directory must be in your own repository: your working tree or a linked
 worktree of it, by absolute path. Give independent work a worktree of its
-own first, with `git task-worktree BRANCH BASE`, and start the session
+own first, with the `git_task_worktree` tool, and start the session
 there; a session that continues your branch can start in your worktree.
 
 ## The prompt
@@ -26,19 +26,7 @@ plan to pick up, the branch and worktree, and what is not its job. For work
 carried with `agent-plan carry`, the prompt is the `prompt` line carry
 prints, word for word.
 
-## Claude Code
-
-Write the prompt to a file of its own under `$TMPDIR`, then run, alone on
-its command line:
-
-```sh
-agent-spawn --harness claude --dir /abs/worktree --prompt-file /abs/tmp/prompt.md
-```
-
-`--harness codex` starts Codex instead. The file must be a regular file in
-your working tree or the scratch area (`$TMPDIR`, `/tmp`).
-
-## Codex
+## Starting it
 
 Call agent_ops' `agent_spawn` tool with `worktree` set to the directory this
 session runs in, `harness` (`claude` or `codex`), `dir` the directory the

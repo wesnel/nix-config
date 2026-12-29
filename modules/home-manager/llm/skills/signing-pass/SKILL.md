@@ -140,11 +140,11 @@ over `git sign-pass --push --squash` for the stack's top branches, with an
 `--expect BRANCH=OID` for each branch of the stack at its approved head,
 which refuses before any touch if a branch has moved; hand it over as
 printed. Before handing it over, and again
-after it pushes, read each pull request with
-`gh-read pr view PR --json headRefOid,reviewDecision,mergeStateStatus,reviews`
-(`latestReviews` leaves each review's commit empty), and report each
-approval's author, state and commit, `reviewDecision` and
-`mergeStateStatus`, as observed: none names the rule
+after it pushes, read each pull request with the `github_pr_view` tool,
+whose `reviews` give each review's `user`, `state` and `commit_id`, and
+with `agent-pr merge-preview PR`, which gives `reviewDecision` and
+`mergeStateStatus`. Report each approval's author, state and commit,
+`reviewDecision` and `mergeStateStatus`, as observed: none names the rule
 that changed it, so give no cause.
 
 The forms of the pass:

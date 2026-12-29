@@ -67,16 +67,10 @@ A review loop over a stack, which the operator starts with
   Exit 1 means the base lacks upstream commits: update the base or restack
   before building on it. If the remote-tracking ref needs fetching with the
   operator's key, hand over that fetch rather than silently using local
-  `main`. Create the worktree with `git task-worktree`, each as a command
-  of its own; it makes a new branch without an upstream, which the signing
-  pass needs, and prints the worktree's path:
-
-  ```sh
-  git task-worktree <branch> <base>
-  git task-worktree <branch> <branch>
-  ```
-
-  The second form is for an existing branch, which is its own base.
+  `main`. Create each worktree with the `git_task_worktree` tool, given
+  `branch` and `base`; it makes a new branch without an upstream, which
+  the signing pass needs, and returns the worktree's path. An existing
+  branch is its own base.
 
   A harness's own worktree option (Claude Code's `isolation: "worktree"`)
   invents the branch name, so use it only for read-only investigation.
