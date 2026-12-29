@@ -389,7 +389,8 @@ func (t mcpTool) schema() map[string]any {
 // check returns the call's arguments as its argv takes them, the worktree
 // resolved, or why the tool cannot take them. Non-literal strings may not
 // start with -, which a command would read as a flag; a file must lie in
-// the worktree once its links are followed.
+// the worktree once its links are followed, and be no credential
+// (worktreeFile).
 func (t mcpTool) check(ctx context.Context, raw map[string]any) (mcpArgs, string, error) {
 	params := map[string]mcpParam{}
 	for _, p := range t.params {
@@ -484,13 +485,27 @@ func (p mcpParam) value(ctx context.Context, v any, worktree string) (any, error
 	return p.plain(v)
 }
 
+// worktreeFile is the file s names, absolute or in worktree, its links
+// followed. It is where an argument of kind file enters the server, whose
+// commands read it outside the caller's sandbox and send or store what it
+// holds: it refuses a file outside the worktree, and one the guard counts
+// a credential by the name given or by where its links lead, since the
+// caller chooses the worktree. It checks the name as it stands now and
+// returns a name, which the command opens afterwards: the file then read
+// is whatever that name leads to by then. A file a text argument names,
+// as agent_review_ask's paths do, is checked by its command as it opens
+// the file.
 func worktreeFile(ctx context.Context, s, worktree string) (string, error) {
 	if !filepath.IsAbs(s) {
 		s = filepath.Join(worktree, s)
 	}
+	s = filepath.Clean(s)
 	real, err := filepath.EvalSymlinks(s)
 	if err != nil {
 		return "", fmt.Errorf("no file %s in the worktree", s)
+	}
+	if guard.IsCredential(ctx, s) || guard.IsCredential(ctx, real) {
+		return "", fmt.Errorf("%s is a credential, which no tool reads", s)
 	}
 	if rel, err := filepath.Rel(worktree, real); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%s is outside the worktree %s; write the file there", s, worktree)

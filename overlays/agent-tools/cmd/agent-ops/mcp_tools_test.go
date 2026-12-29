@@ -342,6 +342,98 @@ func TestReviewPromptArgv(t *testing.T) {
 	}
 }
 
+// A tool reads its file argument outside the caller's sandbox, in a
+// worktree the caller names, so the server refuses a file the guard counts
+// a credential before the tool's command runs. The keys here are made up,
+// under a directory the test's own config names as credentials.
+func TestCredentialFile(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, keys := filepath.Join(root, "worktree"), filepath.Join(root, "worktree", "keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{
+		filepath.Join(worktree, "items.md"): "An ordinary file.\n",
+		filepath.Join(worktree, ".env"):     "TOKEN=made-up\n",
+		filepath.Join(keys, "token"):        "made-up-key\n",
+	} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{"link.md": "keys/token", "notes.md": ".env", ".env.local": "items.md"} {
+		if err := os.Symlink(filepath.Join(worktree, target), filepath.Join(worktree, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := filepath.Join(root, "config.json")
+	if err := os.WriteFile(config, []byte(`{"guard": {"credentialPaths": ["`+keys+`/"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := env.With(t.Context(), env.New(worktree, "HOME="+root, "XDG_STATE_HOME="+filepath.Join(root, "state"),
+		"AGENT_TOOLS_CONFIG="+config))
+	// text is all a call's result says, and whether it is an error.
+	text := func(r map[string]any) (string, bool) {
+		isError, _ := r["isError"].(bool)
+		return fmt.Sprint(r["content"]), isError
+	}
+
+	// probe stands for any tool with a file argument: it prints the file
+	// its command would read.
+	probe := mcpTool{name: "probe", params: []mcpParam{{name: "items", kind: file}},
+		argv: func(a mcpArgs) []string { return []string{a.str("items")} },
+		run: func(_ context.Context, argv []string, stdout, _ io.Writer) int {
+			fmt.Fprint(stdout, "read "+argv[0])
+			return 0
+		}}
+	t.Run("an ordinary file reaches the command", func(t *testing.T) {
+		t.Parallel()
+		got, isError := text(probe.call(ctx, map[string]any{"worktree": worktree, "items": "items.md"}, ""))
+		if isError || !strings.Contains(got, "read "+filepath.Join(worktree, "items.md")) {
+			t.Errorf("result %q (error %v), want the command reading items.md", got, isError)
+		}
+	})
+	for _, tc := range []struct{ name, worktree, file string }{
+		{"a file under a credential path", worktree, "keys/token"},
+		{"a link to a credential", worktree, "link.md"},
+		{"a .env file", worktree, ".env"},
+		{"an ordinary name that leads to a .env file", worktree, "notes.md"},
+		{"a .env name that leads to an ordinary file", worktree, ".env.local"},
+		{"a file in a worktree that is a credential directory", keys, "token"},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, isError := text(probe.call(ctx, map[string]any{"worktree": tc.worktree, "items": tc.file}, ""))
+			if !isError || !strings.Contains(got, "credential") || strings.Contains(got, "read ") {
+				t.Errorf("result %q (error %v), want a refusal naming a credential before the command runs", got, isError)
+			}
+		})
+	}
+
+	// The review tools' files are such arguments: a reason is stored in the
+	// review record and printed back, and items go into a reviewer's prompt.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"agent_review_settle", map[string]any{"source": "main..feature", "finding": "F1", "outcome": "rebut", "reason_file": "keys/token"}},
+		{"agent_review", map[string]any{"source": "main..feature", "plan": "grow", "items": "keys/token", "print_prompt": true}},
+	} {
+		t.Run(tc.tool+" refuses a credential", func(t *testing.T) {
+			t.Parallel()
+			tc.args["worktree"] = worktree
+			got, isError := text(callTool(ctx, tc.tool, tc.args, ""))
+			if !isError || !strings.Contains(got, "refused") || !strings.Contains(got, "credential") {
+				t.Errorf("result %q (error %v), want the server's refusal naming a credential", got, isError)
+			}
+		})
+	}
+}
+
 // A recording's tape is the one file a plan tool reads, so it lies in the
 // worktree like every other tool's file.
 func TestPlanVisualTape(t *testing.T) {
