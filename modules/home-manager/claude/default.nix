@@ -958,7 +958,8 @@ in {
           # commit completes; after a push to GitHub,
           # names the `agent-pr wait ci` to start; hands over the
           # pull-requests skill when a PR is opened or edited, and the
-          # commit rules on the session's first commit.
+          # commit rules on the session's first commit; gives the hint
+          # PostToolUseFailure's hook does when a pipe hid git's failure.
           {
             matcher = "Bash";
             hooks = [

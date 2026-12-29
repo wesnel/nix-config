@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wesnel/agent-tools/internal/plans"
 )
 
 // TestPost covers the context added after a tool call that pushed to
@@ -91,13 +95,15 @@ func TestPost(t *testing.T) {
 	t.Run("hands over the pull-requests skill", testPostPullRequests)
 	t.Run("hands over the retro skill", testPostRetro)
 	t.Run("names the fix for a refused worktree write", testPostWorktreeRefusal)
+	t.Run("records a commit beside a refused worktree write", testPostWorktreeRefusalBesideCommit)
 }
 
-// A Bash call that fails because the sandbox refused git a write under the
-// repository's .git/worktrees/NAME, Claude Code's PostToolUseFailure, is
-// followed by the line that names the fix, with the main checkout and the
-// worktree's path, which the worktree's name alone does not give; any other
-// failure prints nothing.
+// A Claude Code Bash call in which the sandbox refused git a write under the
+// repository's .git/worktrees/NAME, whether the call failed
+// (PostToolUseFailure) or a pipe hid git's status (PostToolUse), is followed
+// by the line that names the fix, with the main checkout and the worktree's
+// path, which the worktree's name alone does not give; any other call prints
+// nothing.
 func testPostWorktreeRefusal(t *testing.T) {
 	t.Parallel()
 	root, _ := filepath.EvalSymlinks(t.TempDir())
@@ -146,6 +152,34 @@ func testPostWorktreeRefusal(t *testing.T) {
 			", then run the git command again"
 	}
 	hint := hintFor(main, linked)
+	// A pipe's status is its last command's, so git's refusal arrives in the
+	// output of a call that succeeded.
+	succeeded := func(cwd, command, output string, extra map[string]any) string {
+		event := map[string]any{"session_id": "s1", "cwd": cwd, "hook_event_name": "PostToolUse",
+			"tool_name": "Bash", "tool_input": map[string]string{"command": command}, "tool_use_id": "toolu_1",
+			"tool_response": map[string]any{"stdout": output, "stderr": "", "interrupted": false}}
+		for k, v := range extra {
+			event[k] = v
+		}
+		body, _ := json.Marshal(event)
+		return string(body)
+	}
+	readOnly := "fatal: Unable to create '" + gitDir + "/index.lock': Read-only file system"
+	// `git worktree remove` deletes the worktree before its git directory, so
+	// a refusal of the second leaves no directory to enter.
+	gone := filepath.Join(root, "elsewhere", "gone")
+	repo.add(gone, "gone")
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	removed := "error: failed to delete '" + main + "/.git/worktrees/gone': Read-only file system"
+	// Where it cannot delete the worktree's own directory, it leaves that
+	// empty.
+	emptied := filepath.Join(root, "elsewhere", "emptied")
+	repo.add(emptied, "emptied")
+	if err := os.Remove(filepath.Join(emptied, ".git")); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name, event, want string
 	}{
@@ -184,6 +218,24 @@ func testPostWorktreeRefusal(t *testing.T) {
 			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': File exists."), ""},
 		{"a worktree git does not know", failed("git worktree add ../x",
 			"Exit code 128\nfatal: could not create directory of '"+main+"/.git/worktrees/x': Operation not permitted"), ""},
+		{"a removed worktree", failed("git worktree remove "+gone, "Exit code 255\n"+removed), ""},
+		{"a removed worktree from a session in another worktree",
+			failedIn(own, "git worktree remove "+gone, "Exit code 255\n"+removed), ""},
+		{"an emptied worktree", failed("git worktree remove "+emptied,
+			"Exit code 255\nerror: failed to delete '"+main+"/.git/worktrees/emptied': Read-only file system"), ""},
+		{"index lock on Linux", failed("git add file", "Exit code 128\n"+readOnly), hint},
+		{"index lock behind a pipe", succeeded(root, "git add file 2>&1 | tail -5",
+			"fatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted", nil), hint},
+		{"index lock on Linux behind a pipe", succeeded(root, "git add file 2>&1 | tail -5", readOnly, nil), hint},
+		{"index lock behind a pipe from a session in another worktree",
+			succeeded(own, "git -C "+linked+" add file 2>&1 | tail -5", readOnly, nil), spawnFor(linked)},
+		{"a pipe whose git wrote", succeeded(root, "git add -v file 2>&1 | tail -5", "add 'file'", nil), ""},
+		{"a refusal printed by a command that runs no git", succeeded(root, "tail -5 log", readOnly, nil), ""},
+		// The output does not say which program printed a line.
+		{"a refusal quoted beside git", succeeded(root, "git status; cat out.log", readOnly, nil), hint},
+		// Codex's sandbox is not Claude Code's, and has no EnterWorktree.
+		{"index lock behind a pipe in Codex", succeeded(root, "git add file 2>&1 | tail -5", "",
+			map[string]any{"turn_id": "t", "tool_response": readOnly}), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -206,12 +258,40 @@ func testPostWorktreeRefusal(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 				t.Fatalf("%v: %q", err, out.String())
 			}
-			if got.Specific.Event != "PostToolUseFailure" || strings.Contains(got.Specific.Context, "\n") ||
+			var sent struct {
+				Event string `json:"hook_event_name"`
+			}
+			if err := json.Unmarshal([]byte(c.event), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if got.Specific.Event != sent.Event || strings.Contains(got.Specific.Context, "\n") ||
 				!strings.Contains(got.Specific.Context, c.want) ||
 				!strings.Contains(got.Specific.Context, "do not hand the commit to the operator") {
-				t.Errorf("printed %s, want one PostToolUseFailure line holding %q", out.String(), c.want)
+				t.Errorf("printed %s, want one %s line holding %q", out.String(), sent.Event, c.want)
 			}
 		})
+	}
+}
+
+// A call that succeeded with both a commit and a refused worktree write is
+// followed by the hint, and its commit is still recorded.
+func testPostWorktreeRefusalBesideCommit(t *testing.T) {
+	t.Parallel()
+	ctx, main, linked, p := planned(t)
+	out := postHook(t, ctx, claudeEvent("s1", main.top,
+		"git commit --allow-empty -m 'Add the loop'; git -C "+linked.top+" add file 2>&1 | tail -5",
+		main.commit("Add the loop")+"fatal: Unable to create '"+linked.gitDir+"/index.lock': Read-only file system\n"))
+	if !strings.Contains(out, "EnterWorktree with path "+linked.top) || !strings.Contains(out, "which step") {
+		t.Errorf("printed %s, want the worktree hint and the commit's question", out)
+	}
+	events, err := p.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(events, func(e plans.Event) bool {
+		return e.Kind == "committed" && e.Commit == "Add the loop"
+	}) {
+		t.Errorf("the commit is not in the plan's log: %+v", events)
 	}
 }
 
