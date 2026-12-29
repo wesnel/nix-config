@@ -493,7 +493,9 @@ have (see status) is refused and writes nothing.
                      previous message in the session; files each line the
                      operator ran with ! that exited non-zero since the
                      agent last spoke as a retro question, once (Codex's
-                     UserPromptSubmit); blocks nothing
+                     UserPromptSubmit); and on a Claude Code Stop of the main
+                     thread in zellij, marks the pane while the plan has
+                     questions the operator can answer; blocks nothing
   sign-id [--plan PLAN] [--session ID] [--branch B]... [--worktree DIR] [--base REF]
                      log a sign-pass about to be handed to the operator as
                      sign-requested in the plan of this session (--session,

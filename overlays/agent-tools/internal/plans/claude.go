@@ -27,15 +27,24 @@ func hookOutput(event, context string) ([]byte, error) {
 // checkout is the top level and branch of the worktree containing dir,
 // asked of that directory alone.
 func checkout(ctx context.Context, dir string) (top, branch string) {
-	if dir == "" {
-		return "", ""
-	}
-	top, err := git.In(ctx).Run("-C", dir, "rev-parse", "--show-toplevel")
-	if err != nil {
+	top = topLevel(ctx, dir)
+	if top == "" {
 		return "", ""
 	}
 	branch, _ = git.In(ctx).Run("-C", dir, "branch", "--show-current")
 	return top, branch
+}
+
+// topLevel is checkout's top alone, for one git process fewer.
+func topLevel(ctx context.Context, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	top, err := git.In(ctx).Run("-C", dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ""
+	}
+	return top
 }
 
 // SessionHook returns bounded plan context for a Claude Code or Codex

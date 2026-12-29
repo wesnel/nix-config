@@ -1022,6 +1022,17 @@ in {
           }
         ];
 
+        # At a turn's end in zellij, marks the pane while the plan has open
+        # questions.
+        hooks.Stop = optional config.wgn.home.zellij.enable {
+          hooks = [
+            {
+              type = "command";
+              command = "${agentPlan} remind";
+            }
+          ];
+        };
+
         # Its output becomes the compaction's instructions: keep what the
         # plan does not yet record. Exit 2 would block the compaction.
         hooks.PreCompact = [
@@ -1091,7 +1102,8 @@ in {
 
         # When Claude Code waits for the operator, an OSC 777 notification,
         # which Ghostty shows on the machine displaying the terminal, over ssh
-        # too. Not on Stop, which would notify after every turn.
+        # too. Not at every turn's end, which would be noise: the Stop hook
+        # sends one only in zellij, while the plan has open questions.
         hooks.Notification = [
           {
             hooks = [

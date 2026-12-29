@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/env"
 )
 
 var notifiedAgent = regexp.MustCompile(`<summary>Agent "(.*)" finished</summary>`)
@@ -48,11 +50,19 @@ var notifiedAgent = regexp.MustCompile(`<summary>Agent "(.*)" finished</summary>
 // as handoff.go says. harness, "claude" or "codex", says whose transcript
 // the input names.
 //
+// On Claude Code's Stop of the main thread in zellij, it marks the pane
+// while the plan has questions the operator can answer (markQuestions).
+//
 // It returns the hook's output, or nothing, on any error too.
 func (c Config) Remind(ctx context.Context, input []byte, harness string) []byte {
 	var hook hookTranscript
 	if json.Unmarshal(input, &hook) != nil {
 		return nil
+	}
+	if harness == "claude" {
+		if mark := c.markQuestions(ctx, hook); mark != nil {
+			return mark
+		}
 	}
 	out := c.remind(ctx, input)
 	if harness == "codex" {
@@ -64,6 +74,24 @@ func (c Config) Remind(ctx context.Context, input []byte, harness string) []byte
 		return WithContext(out, input, signs)
 	}
 	return out
+}
+
+// markQuestions is the Stop output that has Claude Code send its terminal a
+// notification of the plan's open questions, or nil. Zellij marks the pane
+// as needing the operator until they visit it, and may pass the
+// notification on to the terminal it runs in; every Stop sends it again
+// while a question is open.
+func (c Config) markQuestions(ctx context.Context, in hookTranscript) []byte {
+	if in.Event != "Stop" || in.AgentID != "" || env.From(ctx).Get("ZELLIJ") == "" {
+		return nil
+	}
+	questions, _ := c.countOpen(ctx, in.SessionID, in.Cwd)
+	if questions == 0 {
+		return nil
+	}
+	data, _ := json.Marshal(map[string]string{
+		"terminalSequence": "\x1b]777;notify;Claude Code;" + questionsText(questions) + "\a"})
+	return data
 }
 
 // remind is Remind but for the sign-passes.

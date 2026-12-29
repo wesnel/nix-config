@@ -211,20 +211,34 @@ func (c Config) StatusLine(ctx context.Context, input []byte) string {
 	if json.Unmarshal(input, &in) != nil {
 		return ""
 	}
-	session := ""
-	if in.SessionID != "" {
-		session = "claude:" + in.SessionID
+	questions, papercuts := c.countOpen(ctx, in.SessionID, in.Cwd)
+	segments := []string{}
+	if questions > 0 {
+		segments = append(segments, questionsText(questions))
 	}
-	top, _ := checkout(ctx, in.Cwd)
-	p, _, found := c.Locate(ctx, session, top)
+	if papercuts > 0 {
+		segments = append(segments, counted(papercuts, "papercut")+" · /retro")
+	}
+	return strings.Join(segments, " · ")
+}
+
+// countOpen is how many questions the operator can answer now, and apart
+// from them how many retro proposals, in the plan Locate finds for the
+// Claude Code session, which may be "", and the worktree cwd is in. Both
+// are 0 without a plan and on any error.
+func (c Config) countOpen(ctx context.Context, sessionID, cwd string) (questions, papercuts int) {
+	session := ""
+	if sessionID != "" {
+		session = "claude:" + sessionID
+	}
+	p, _, found := c.Locate(ctx, session, topLevel(ctx, cwd))
 	if !found {
-		return ""
+		return 0, 0
 	}
 	qs, err := p.Questions(true)
 	if err != nil {
-		return ""
+		return 0, 0
 	}
-	questions, papercuts := 0, 0
 	for _, q := range Askable(qs) {
 		if q.OpenKind() == "retro" {
 			papercuts++
@@ -232,14 +246,11 @@ func (c Config) StatusLine(ctx context.Context, input []byte) string {
 			questions++
 		}
 	}
-	segments := []string{}
-	if questions > 0 {
-		segments = append(segments, counted(questions, "open question")+" · /questions")
-	}
-	if papercuts > 0 {
-		segments = append(segments, counted(papercuts, "papercut")+" · /retro")
-	}
-	return strings.Join(segments, " · ")
+	return questions, papercuts
+}
+
+func questionsText(n int) string {
+	return counted(n, "open question") + " · /questions"
 }
 
 // counted is n and noun, in the plural unless n is 1.
