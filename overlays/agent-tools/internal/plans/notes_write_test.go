@@ -22,7 +22,7 @@ func notesConfig(t *testing.T) (c Config, repo string) {
 // lastDay is the last day of a digest's range, which names it.
 var lastDay = time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 
-// demo is a digest in the format the export parses: a level-1 heading per
+// demo is a digest in the format checkDigest takes: a level-1 heading per
 // change, with its plan and pull request.
 const demo = `#+title: Demo 2026-11-06
 The week's changes.
@@ -88,7 +88,7 @@ func TestWriteDigest(t *testing.T) {
 			t.Errorf("the newer digest holds\n%s", data)
 		}
 	})
-	t.Run("as large as the export reads", func(t *testing.T) {
+	t.Run("as large as a digest may be", func(t *testing.T) {
 		c, _ := notesConfig(t)
 		text := demo + strings.Repeat("x", 64<<10-len(demo)-1) + "\n"
 		if got, err := c.WriteDigest(lastDay, text); err != nil || !got.Changed {

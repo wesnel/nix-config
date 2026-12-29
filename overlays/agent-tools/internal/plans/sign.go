@@ -89,8 +89,8 @@ type SignRequest struct {
 // finds for its session and worktree, and returns the pass's ID. An invalid
 // explicit plan returns an error instead of falling back to Locate. The event's
 // WORKTREE is where git sign-pass runs and its BASE, omitted for main by
-// any of its names, what it signs from: Emacs and the dashboard show the
-// operator the command from them.
+// any of its names, what it signs from: Emacs shows the operator the
+// command from them.
 func (c Config) RequestSign(ctx context.Context, r SignRequest, now time.Time) (string, error) {
 	if r.Session == "" {
 		return "", refusal.New("there is no session to deliver the sign-pass's result to. Pass the harness's session ID with `agent-plan sign-id --session ID`")

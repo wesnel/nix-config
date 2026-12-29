@@ -244,6 +244,8 @@ func form(b any) (string, error) {
 	return "", fmt.Errorf("no HTML for a %T", b)
 }
 
+var orgLink = regexp.MustCompile(`\[\[([^\[\]]+)\](?:\[([^\[\]]*)\])?\]`)
+
 var webAddress = regexp.MustCompile("^https?://[^\\s<>\"\\[\\]`]+")
 
 // beforeOrg and afterOrg report whether Org takes c beside code.

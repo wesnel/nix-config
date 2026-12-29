@@ -1,18 +1,79 @@
 package export
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
 func TestMirror(t *testing.T) {
+	t.Run("last notes fetch", func(t *testing.T) {
+		fetched := time.Date(2026, 10, 13, 9, 30, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name      string
+			write     bool
+			fetchHead string
+			want      time.Time
+		}{
+			{name: "never fetched is unknown"},
+			// A failed fetch leaves FETCH_HEAD empty and touched.
+			{name: "a failed fetch is unknown", write: true},
+			{name: "a fetch is FETCH_HEAD's time", write: true, fetchHead: "9f615759dfc4d999b52f4ad2853c6b238aacbf68\t\tbranch 'main' of origin\n", want: fetched},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				c, _ := mirrorFixture(t)
+				notes := filepath.Dir(c.Dir)
+				// The package's tests run no git (gitenv); these are git
+				// 2.56.0's replies in a notes repository at notes.
+				in := []string{"-C", notes, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
+				ctx := git.Fake(t.Context(), gittest.Script(t,
+					gittest.Reply{Args: append(slices.Clip(in), "rev-parse", "--show-toplevel"), Stdout: notes + "\n"},
+					gittest.Reply{Args: append(slices.Clip(in), "rev-parse", "--git-path", "FETCH_HEAD"), Stdout: ".git/FETCH_HEAD\n"},
+				))
+				if tc.write {
+					head := filepath.Join(notes, ".git", "FETCH_HEAD")
+					if err := os.MkdirAll(filepath.Dir(head), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(head, []byte(tc.fetchHead), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(head, fetched, fetched); err != nil {
+						t.Fatal(err)
+					}
+				}
+				data, err := Mirror(ctx, c, "", day)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, rest, ok := strings.Cut(string(data), "Last notes fetch: ")
+				if !ok {
+					t.Fatalf("no fetch line in\n%s", data)
+				}
+				shown, _, _ := strings.Cut(rest, ".</p>")
+				if tc.want.IsZero() {
+					if shown != "unknown" {
+						t.Errorf("fetch shown as %q, want unknown", shown)
+					}
+					return
+				}
+				if at, err := time.Parse(time.RFC3339, shown); err != nil || !at.Equal(tc.want) {
+					t.Errorf("fetch shown as %q, want %s", shown, tc.want.Format(time.RFC3339))
+				}
+			})
+		}
+	})
 	t.Run("aggregate leaves out parts and where they work", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		if _, err := p.AddEntry(plans.EntryOptions{Section: "Distribution", Title: "Ready part", Text: "PRIVATE-part-body", Repo: "private/repository", Branch: "main..private-branch", Worktree: "/PRIVATE-worktree"}, day); err != nil {
@@ -314,6 +375,36 @@ func TestMirror(t *testing.T) {
 			}
 		}
 	})
+}
+
+var day = time.Date(2026, 10, 14, 13, 5, 0, 0, time.Local)
+
+// fakeToken has a GitHub token's shape, which redaction knows.
+const fakeToken = "ghp_SENTINELaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// outside is t's context with git answered as outside any repository,
+// where plans asks only for the top level, as git 2.56.0 answered.
+func outside(t *testing.T) context.Context {
+	return git.Fake(t.Context(), func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
+		if !slices.Equal(args[len(args)-2:], []string{"rev-parse", "--show-toplevel"}) {
+			t.Errorf("git %q: not answered", args)
+		}
+		return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+	})
+}
+
+// under puts text after the line heading in file.
+func under(t *testing.T, file, heading, text string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(data), heading+"\n", heading+"\n"+text, 1)
+	if edited == string(data) {
+		t.Fatalf("%s has no %q", file, heading)
+	}
+	os.WriteFile(file, []byte(edited), 0o644)
 }
 
 func mirrorFixture(t *testing.T) (plans.Config, plans.Plan) {

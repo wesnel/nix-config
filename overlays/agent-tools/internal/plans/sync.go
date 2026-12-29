@@ -721,23 +721,6 @@ func (c Config) bringForward(ctx context.Context, branch, tip string) (string, e
 	return "", nil
 }
 
-// stagedAfterSync is plansStaged against HEAD, read once any sync or pull
-// running has ended, by waiting for the sync lock: one stages this host's
-// sent files for a moment before it fast-forwards, and catchUp moves the
-// branch before it writes the index, and neither is a change staged.
-// Where it cannot open the lock, such as in a sandbox that may not write
-// the plans directory, it reads without it. It is false without a commit.
-func (c Config) stagedAfterSync(ctx context.Context) (bool, error) {
-	if lock, err := c.lockSync(false); err == nil {
-		defer lock.Close()
-	}
-	at, err := c.git(ctx, "rev-parse", "-q", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return false, nil
-	}
-	return c.plansStaged(ctx, at)
-}
-
 // plansStaged reports whether the index holds a change under the plans
 // directory or the notes files' directories against the commit at, which
 // bringForward will not stage over.
@@ -839,35 +822,20 @@ func (c Config) Committed(ctx context.Context, p Plan) (time.Time, error) {
 	return time.Parse(time.RFC3339, at)
 }
 
-// SyncState is how far this host's plans have reached the remote.
+// SyncState is what this host knows of the plans' remote.
 type SyncState struct {
-	// Repo is whether the plans directory is in its repository.
-	Repo bool
-	// Pushed is the committer time of the newest commit of this host's
-	// plan files on the remote-tracking branch, zero without one.
-	Pushed time.Time
-	// Unsynced is whether this host's plan files differ from the
-	// remote-tracking branch's.
-	Unsynced bool
-	// Fetched is when the repository last fetched, zero if never or if
-	// the last fetch failed.
+	// Fetched is when the repository last fetched, zero if never, if the
+	// last fetch failed, or outside a repository.
 	Fetched time.Time
-	// Staged is whether a change under the plans directory is staged. A
-	// sync that starts with the branch at origin's still sends this host's
-	// plans, but it cannot then bring the branch forward to what it sent,
-	// and no sync after it sends anything until someone commits or
-	// unstages the change.
-	Staged bool
 }
 
 // SyncState reads the repository alone, never the remote.
-func (c Config) SyncState(ctx context.Context) (SyncState, error) {
+func (c Config) SyncState(ctx context.Context) SyncState {
 	ctx = context.WithoutCancel(ctx)
 	var s SyncState
 	if !c.inRepo(ctx) {
-		return s, nil
+		return s
 	}
-	s.Repo = true
 	if path, err := c.git(ctx, "rev-parse", "--git-path", "FETCH_HEAD"); err == nil {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(c.repo(), path)
@@ -877,46 +845,7 @@ func (c Config) SyncState(ctx context.Context) (SyncState, error) {
 			s.Fetched = info.ModTime()
 		}
 	}
-	staged, err := c.stagedAfterSync(ctx)
-	if err != nil {
-		return s, err
-	}
-	s.Staged = staged
-	branch, err := c.target(ctx)
-	if err != nil {
-		return s, err
-	}
-	remote := "refs/remotes/origin/" + branch
-	if _, err := c.git(ctx, "rev-parse", "-q", "--verify", remote); err != nil {
-		files, err := c.ownFiles(ctx)
-		s.Unsynced = len(files) > 0
-		return s, err
-	}
-	files, err := c.ownFiles(ctx, remote)
-	if err != nil || len(files) == 0 {
-		return s, err
-	}
-	at, err := c.git(ctx, append([]string{"log", "-1", "--format=%cI", remote, "--"}, files...)...)
-	if err != nil {
-		return s, err
-	}
-	if at != "" {
-		if s.Pushed, err = time.Parse(time.RFC3339, at); err != nil {
-			return s, err
-		}
-	}
-	had, err := c.treeBlobs(ctx, remote, files)
-	if err != nil {
-		return s, err
-	}
-	now, err := c.dirBlobs(ctx, files, false)
-	if err != nil {
-		return s, err
-	}
-	for _, f := range files {
-		s.Unsynced = s.Unsynced || now[f] != had[f]
-	}
-	return s, nil
+	return s
 }
 
 // writableGitDir reports whether this process may write the repository's

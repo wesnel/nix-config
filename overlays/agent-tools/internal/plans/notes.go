@@ -114,8 +114,8 @@ func (c Config) walkNotes(rel string, depth int, out *[]string) error {
 	return nil
 }
 
-// MaxDigest is the most of a digest file, in bytes, that the export reads,
-// and so the most WriteDigest writes.
+// MaxDigest is the most of a digest file, in bytes, that WriteDigest
+// writes.
 const MaxDigest = 64 << 10
 
 // NotesWrite is what a write of a notes file did: the file, and whether it
@@ -157,8 +157,8 @@ func (pr pullRequest) url() string {
 	return "https://github.com/" + pr.repo + "/pull/" + pr.number
 }
 
-// checkDigest refuses text that is not a demo digest as the export parses
-// one: Org, with at least one level-1 heading, each a change whose property
+// checkDigest refuses text that is not a demo digest as the demo-digest
+// skill writes one: Org, with at least one level-1 heading, each a change whose property
 // drawer, right below it, holds PLAN, an id: link, and PR, OWNER/NAME#N or
 // the pull request's GitHub URL. A line inside a block, by blockLines, is
 // the block's text, never a heading.
@@ -229,7 +229,7 @@ func badDigest(why string, args ...any) error {
 // checkDigest reads.
 func (c Config) WriteDigest(day time.Time, text string) (NotesWrite, error) {
 	if len(text) > MaxDigest {
-		return NotesWrite{}, refusal.New("the digest is %d bytes, over the %d KiB the export reads. Shorten it, linking long output rather than holding it, and run `agent-plan digest --date YYYY-MM-DD --text-file FILE` again",
+		return NotesWrite{}, refusal.New("the digest is %d bytes, over the %d KiB a digest may hold. Shorten it, linking long output rather than holding it, and run `agent-plan digest --date YYYY-MM-DD --text-file FILE` again",
 			len(text), MaxDigest>>10)
 	}
 	if err := checkDigest(text); err != nil {

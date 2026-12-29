@@ -62,11 +62,7 @@ func aggregatePage(ctx context.Context, c plans.Config, now time.Time) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	sync, err := SyncOf(ctx, c, now)
-	if err != nil {
-		return nil, err
-	}
-	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: sync.Fetched, Sources: len(all)}
+	doc := mirrorDocument{Title: "All open plan items", Collected: stamp(now), Host: mirrorText(c.Host), Fetched: stamp(c.SyncState(ctx).Fetched), Sources: len(all)}
 	for _, name := range failed {
 		doc.Unreadable = append(doc.Unreadable, mirrorText(name))
 	}

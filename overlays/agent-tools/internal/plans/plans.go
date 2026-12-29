@@ -62,8 +62,7 @@ var (
 	// planFile is a plan's file name: the plan's name, which is its time,
 	// YYYYMMDDHHMMSS, or for an older plan its date, YYYY-MM-DD, and its
 	// slug; then its host, and then a part's ID or "log" for those files.
-	// emacs-config's wgn/agent-plans--file-regexp and the Agent plans page's
-	// PLAN_ID (internal/agentplans/page.html) read the same names.
+	// emacs-config's wgn/agent-plans--file-regexp reads the same names.
 	planFile = regexp.MustCompile(`^((?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*\.([A-Za-z0-9][A-Za-z0-9_-]*))(?:\.(P[0-9]+|log))?\.org$`)
 	// oldDate is the date an older plan's name starts with.
 	oldDate = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})-`)
