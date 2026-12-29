@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
@@ -98,11 +99,11 @@ func setWorld(t *testing.T) *world {
 			"commits": [{"sha": "1111111111111111", "commit": {"message": "Add x\n\nbody"}}, {"sha": "2222222222222222", "commit": {"message": "Fix y"}}]}`}
 	bin := filepath.Join(root, "bin")
 	os.MkdirAll(bin, 0o755)
-	os.WriteFile(filepath.Join(bin, "nix"), []byte(fakeNix), 0o755)
+	exefile.Write(filepath.Join(bin, "nix"), fakeNix)
 	// A download runs in an environment of its own, which leaves out the
 	// fake's variables.
 	goScript := strings.NewReplacer("$FAKE_LOG", w.log, "$FAKE_MODS", w.mods).Replace(fakeGo)
-	os.WriteFile(filepath.Join(bin, "go"), []byte(goScript), 0o755)
+	exefile.Write(filepath.Join(bin, "go"), goScript)
 	w.env = env.Process().Set("PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_LOG="+w.log,
 		"FAKE_STORE="+w.store, "FAKE_MODS="+w.mods, "GH_TOKEN=test-token")
 	w.private = map[string]bool{}
@@ -578,8 +579,8 @@ func TestDefaultPrivateModules(t *testing.T) {
 	bin := filepath.Join(dir, "bin")
 	os.MkdirAll(bin, 0o755)
 	// go env prints each variable asked for on a line of its own.
-	os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\n[ \"$*\" = \"env GOPRIVATE GONOPROXY GONOSUMDB\" ] || exit 64\n"+
-		"printf 'goenv.example/x\\n\\nnosum.example\\n'\n"), 0o755)
+	exefile.Write(filepath.Join(bin, "go"), "#!/bin/sh\n[ \"$*\" = \"env GOPRIVATE GONOPROXY GONOSUMDB\" ] || exit 64\n"+
+		"printf 'goenv.example/x\\n\\nnosum.example\\n'\n")
 	config := filepath.Join(dir, "config.json")
 	ctx := env.With(t.Context(), env.Process().Set("PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"GONOPROXY=envproxy.example", "GOPRIVATE=", "GONOSUMDB=", "AGENT_TOOLS_CONFIG="+config))

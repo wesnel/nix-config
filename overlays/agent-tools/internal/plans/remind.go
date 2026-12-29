@@ -44,20 +44,15 @@ var notifiedAgent = regexp.MustCompile(`<summary>Agent "(.*)" finished</summary>
 // delivers the results of the session's sign-passes that it has not yet
 // received (see DeliverSigns).
 //
-// A line the operator ran with ! is filed or asked about, as handoff.go
-// says: on Codex's UserPromptSubmit and on Claude Code's Stop. harness,
-// "claude" or "codex", says whose transcript the input names.
+// A line the operator ran with ! in Codex is filed on its UserPromptSubmit,
+// as handoff.go says. harness, "claude" or "codex", says whose transcript
+// the input names.
 //
 // It returns the hook's output, or nothing, on any error too.
 func (c Config) Remind(ctx context.Context, input []byte, harness string) []byte {
 	var hook hookTranscript
 	if json.Unmarshal(input, &hook) != nil {
 		return nil
-	}
-	if harness == "claude" {
-		if stop := c.stopAfterPastedLine(ctx, hook); stop != nil {
-			return stop
-		}
 	}
 	out := c.remind(ctx, input)
 	if harness == "codex" {

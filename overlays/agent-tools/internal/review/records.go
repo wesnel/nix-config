@@ -565,11 +565,6 @@ directory, holding the reason. Prints the finding. Exit status: 0, 2 a
 usage error or refusal, 5 a record that fails its structure check.
 `
 
-// outcomes are the Triage outcomes, as the record's keywords.
-var outcomes = map[string]record.State{"fix": record.Fix, "propose": record.Propose, "rebut": record.Rebut,
-	"defer": record.Defer, "duplicate-of": record.Duplicate, "belongs-in": record.Belongs,
-	"needs-operator": record.Operator, "open": record.Open}
-
 // settle runs `agent-review settle` with args, in ctx's Env.
 func settle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(name+" settle", flag.ContinueOnError)
@@ -592,11 +587,12 @@ func settle(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	report := func(result any, err error) int { return reportRecord(result, err, 0, stdout, stderr) }
 	id, outcome := positional[1], positional[2]
-	state, ok := outcomes[outcome]
-	if !ok {
-		return report(nil, refusal.New("%q is not an outcome; pass one of fix, propose, rebut, defer, duplicate-of, "+
-			"belongs-in, needs-operator or open", outcome))
+	i := slices.IndexFunc(record.FindingOutcomes, func(o record.FindingOutcome) bool { return o.Word == outcome })
+	if i < 0 {
+		return report(nil, refusal.New("%q is not an outcome; pass one of %s", outcome,
+			strings.Join(record.FindingOutcomeWords(), ", ")))
 	}
+	state := record.FindingOutcomes[i].State
 	needsTarget := state == record.Duplicate || state == record.Belongs
 	if needsTarget != (*target != "") {
 		return report(nil, refusal.New("--target goes with duplicate-of, naming the finding repeated, and with belongs-in, "+

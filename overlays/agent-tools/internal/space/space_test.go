@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 )
 
@@ -439,7 +440,7 @@ func TestCodex(t *testing.T) {
 	bin, dir := t.TempDir(), filepath.Join(t.TempDir(), "made")
 	// It stands in for codex, which would reach the operator's account.
 	script := "#!/bin/sh\necho \"$* $(pwd -P) $SPACE_FAKE\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
+	if err := exefile.Write(filepath.Join(bin, "codex"), script); err != nil {
 		t.Fatal(err)
 	}
 	ctx := env.With(t.Context(), env.New(t.TempDir(), "PATH="+bin+":/usr/bin:/bin", "SPACE_FAKE=from-env"))

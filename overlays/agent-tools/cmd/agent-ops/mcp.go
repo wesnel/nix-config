@@ -40,6 +40,7 @@ type mcpParam struct {
 	kind     paramKind
 	required bool
 	enum     []string
+	max      int // when set, a number is from 1 to max
 	desc     string
 }
 
@@ -327,6 +328,9 @@ func (t mcpTool) schema() map[string]any {
 			s = map[string]any{"type": "string"}
 		case number:
 			s = map[string]any{"type": "integer"}
+			if p.max > 0 {
+				s["minimum"], s["maximum"] = 1, p.max
+			}
 		case toggle:
 			s = map[string]any{"type": "boolean"}
 		case texts:
@@ -407,6 +411,9 @@ func (p mcpParam) value(v any, worktree string) (any, error) {
 		n, ok := v.(float64)
 		if !ok || n != math.Trunc(n) || math.Abs(n) > 1<<31 {
 			return nil, fmt.Errorf("takes an integer, not %v", v)
+		}
+		if p.max > 0 && (n < 1 || n > float64(p.max)) {
+			return nil, fmt.Errorf("takes an integer from 1 to %d, not %v", p.max, v)
 		}
 		return int(n), nil
 	case toggle:

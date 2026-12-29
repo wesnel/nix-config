@@ -40,20 +40,22 @@ func TestMCPTools(t *testing.T) {
 		{"Codex task message from Claude asks", []string{"--baseline"}, claude("mcp__codex_tui__send_message_to_thread"), ask, ""},
 		{"Codex task unknown tool", []string{"--baseline"}, codex("mcp__codex_tui__delete_everything"), deny, "delete_everything"},
 		{"Codex task lookalike", []string{"--baseline"}, codex("mcp__codex_tui_other__send_message_to_thread"), deny, "unreviewed"},
-		{"Linear read", []string{"--baseline"}, claude("mcp__linear__get_issue"), "", ""},
-		{"Linear write asks", []string{"--baseline"}, claude("mcp__linear__save_issue"), ask, "Linear"},
-		{"Linear tool not reviewed", []string{"--baseline"}, claude("mcp__linear__delete_workspace"), deny, "delete_workspace"},
-		{"Linear connector write asks", []string{"--baseline"}, claude("mcp__claude_ai_Linear__save_comment"), ask, ""},
-		{"Linear document write asks", []string{"--baseline"}, claude("mcp__linear__save_document"), ask, "Linear"},
-		{"Linear comment deletion", []string{"--baseline"}, claude("mcp__claude_ai_Linear__delete_comment"), deny, "delete_comment"},
-		{"Linear diff merge", []string{"--baseline"}, claude("mcp__linear__merge_diff"), deny, "merge_diff"},
-		{"Linear write from a reviewer", []string{"--reviewer"}, claude("mcp__linear__save_issue"), deny, "reviewer only reads"},
-		{"Linear read from a reviewer", []string{"--reviewer"}, claude("mcp__linear__list_issues"), "", ""},
-		{"Linear write uses native Codex approval", []string{"--baseline"}, codex("mcp__linear__save_issue"), "", ""},
-		{"Linear write from Codex reviewer", []string{"--reviewer"}, codex("mcp__linear__save_issue"), deny, "reviewer only reads"},
-		{"Linear deletion from Codex", []string{"--baseline"}, codex("mcp__linear__delete_comment"), deny, "delete_comment"},
-		{"Linear connector write from Codex", []string{"--baseline"}, codex("mcp__claude_ai_Linear__save_issue"), deny, "Claude Code"},
-		{"Linear read from Codex", []string{"--baseline"}, codex("mcp__linear__get_issue"), "", ""},
+		{"Linear entity search", []string{"--baseline"}, claude("mcp__linear__SearchEntities"), "", ""},
+		{"Linear entity fields", []string{"--reviewer"}, codex("mcp__linear__DescribeEntityTypes"), "", ""},
+		{"Linear skill guide", []string{"--baseline"}, codex("mcp__linear__ReadSkillGuide"), "", ""},
+		{"Linear write asks", []string{"--baseline"}, claude("mcp__linear__UpdateIssue"), ask, "Linear"},
+		{"Linear tool not reviewed", []string{"--baseline"}, claude("mcp__linear__DeleteWorkspace"), deny, "DeleteWorkspace"},
+		{"Linear connector write asks", []string{"--baseline"}, claude("mcp__claude_ai_Linear__PostComment"), ask, ""},
+		{"Linear document write asks", []string{"--baseline"}, claude("mcp__linear__UpdateDocument"), ask, "Linear"},
+		{"Linear comment deletion", []string{"--baseline"}, claude("mcp__claude_ai_Linear__DeleteComment"), deny, "DeleteComment"},
+		{"Linear pull request merge", []string{"--baseline"}, claude("mcp__linear__MergePullRequest"), deny, "MergePullRequest"},
+		{"Linear write from a reviewer", []string{"--reviewer"}, claude("mcp__linear__UpdateIssue"), deny, "reviewer only reads"},
+		{"Linear read from a reviewer", []string{"--reviewer"}, claude("mcp__linear__SearchEntities"), "", ""},
+		{"Linear write uses native Codex approval", []string{"--baseline"}, codex("mcp__linear__UpdateIssue"), "", ""},
+		{"Linear write from Codex reviewer", []string{"--reviewer"}, codex("mcp__linear__UpdateIssue"), deny, "reviewer only reads"},
+		{"Linear deletion from Codex", []string{"--baseline"}, codex("mcp__linear__DeleteComment"), deny, "DeleteComment"},
+		{"Linear connector write from Codex", []string{"--baseline"}, codex("mcp__claude_ai_Linear__UpdateIssue"), deny, "Claude Code"},
+		{"Linear read from Codex", []string{"--baseline"}, codex("mcp__linear__RetrieveEntities"), "", ""},
 		{"Lima list", []string{"--baseline"}, codex("mcp__lima__lima_list"), "", ""},
 		{"Lima stop asks", []string{"--baseline"}, claude("mcp__lima__lima_stop"), ask, "Lima"},
 		{"Lima stop uses native Codex approval", []string{"--baseline"}, codex("mcp__lima__lima_stop"), "", ""},
@@ -242,34 +244,38 @@ func mcpLists(t *testing.T) map[string]struct{ Reads, Confirms, PreapprovedWrite
 	return lists
 }
 
-// TestLinearRefuses holds Linear's destructive tools, every delete_* and
-// merge_diff it offers, to refuses alone, and each refused tool to a denial
-// on both of Linear's servers.
-func TestLinearRefuses(t *testing.T) {
+// readOnly records membership in Linear's separate /mcp/readonly listing.
+func TestLinearPermissions(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("testdata", "tools", "linear.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var recorded struct {
-		Tools []struct{ Name string }
+		Tools []struct {
+			Name     string
+			ReadOnly bool
+		}
 	}
 	if err := json.Unmarshal(data, &recorded); err != nil {
 		t.Fatal(err)
 	}
 	l := mcpLists(t)["linear"]
-	refused, elsewhere := set(l.Refuses...), set(append(l.Reads, l.Confirms...)...)
-	destructive := 0
+	reads, refused := set(l.Reads...), set(l.Refuses...)
+	if len(l.PreapprovedWrites) != 0 {
+		t.Errorf("Linear writes must never be preapproved: %v", l.PreapprovedWrites)
+	}
 	for _, tool := range recorded.Tools {
-		if strings.HasPrefix(tool.Name, "delete_") || tool.Name == "merge_diff" {
-			destructive++
-			if !refused[tool.Name] || elsewhere[tool.Name] {
-				t.Errorf("%s: in refuses %v, in reads or confirms %v; want refuses alone", tool.Name, refused[tool.Name], elsewhere[tool.Name])
+		name := tool.Name
+		if reads[name] != tool.ReadOnly {
+			t.Errorf("%s: read = %v, want %v from /mcp/readonly", name, reads[name], tool.ReadOnly)
+		}
+		if strings.HasPrefix(name, "Delete") || strings.HasPrefix(name, "Merge") ||
+			name == "EnablePullRequestAutoMerge" || name == "RemoveTeamMember" {
+			if !refused[name] {
+				t.Errorf("%s must be refused", name)
 			}
 		}
-	}
-	if destructive == 0 {
-		t.Fatal("the recording offers no delete_* or merge_diff tool")
 	}
 	for _, name := range l.Refuses {
 		for _, server := range []string{"linear", "claude_ai_Linear"} {
@@ -340,7 +346,7 @@ func TestMCPLookalike(t *testing.T) {
 	}{
 		{"codex_tui", "mcp__codex_tui_other__read_thread", "mcp.json", false},
 		{"codex_apps", "mcp__codex_apps_other__chatgpt_space__read_page", "mcp.json", false},
-		{"linear", "mcp__linear-server__get_issue", "mcp__linear__", true},
+		{"linear", "mcp__linear-server__RetrieveEntities", "mcp__linear__", true},
 		{"notion", "mcp__notion_direct__notion-fetch", "mcp__notion__", true},
 		{"buildkite", "mcp__my_buildkite__get_build", "mcp__buildkite__", true},
 		{"hex", "mcp__hex-local__get_project", "mcp__hex__", false},

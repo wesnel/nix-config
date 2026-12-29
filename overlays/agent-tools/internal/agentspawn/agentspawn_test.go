@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -103,7 +104,7 @@ func newFixture(t *testing.T) fixture {
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + f.args +
 		"\nprintf '%s' \"$PATH\" > " + f.path +
 		"\nprintf '\"*agent-spawn: claude \\\\\"linked\\\\\"*\"\\n'\n"
-	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+	if err := exefile.Write(fake, script); err != nil {
 		t.Fatal(err)
 	}
 	f.cfg = Config{Socket: filepath.Join(dir, "server"), Emacsclient: fake, Claude: "/opt/bin/claude", Codex: "/opt/bin/codex"}

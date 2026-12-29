@@ -66,9 +66,9 @@ hand-off, or a step whose cost did not buy useful evidence.
 
 For example:
 
-- A handed-off `!` one-liner fails: `agent-plan remind` files it in Codex,
-  and in Claude Code asks you to judge it when it wrote to stderr; capture
-  one it missed yourself, with the command, the harness that ran it and the
+- A handed-off `!` one-liner fails: `agent-plan remind` files it in Codex;
+  capture one in Claude Code, or one it missed, yourself, with the
+  command, the harness that ran it and the
   failure. Propose the change at the source of the bad command, so the
   next hand-off works.
 - You need `--help` for a tool maintained in nix-config: consider whether
@@ -143,7 +143,5 @@ host's plans; one waiting on an `AFTER` item is in neither.
 ## /retro
 
 When the operator types /retro, run a full retro, then present the plan's
-open proposals: follow
-the `questions` skill with `retro` as its one KIND. In Claude Code, where
-that skill only the operator can load, read
-`~/.claude/skills/questions/SKILL.md` and follow it.
+open proposals: load the `questions` skill and follow it with `retro` as
+its one KIND.

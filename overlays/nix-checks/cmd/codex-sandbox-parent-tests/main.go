@@ -1,6 +1,7 @@
 // Command codex-sandbox-parent-tests checks the Linux codexSandboxParents
-// activation in temporary homes: creation, dry runs, repeat runs and
-// browser-profile parents, and preservation of existing Cargo state.
+// activation in temporary homes: creation, dry runs, repeat runs, the notes
+// repository's read-only directories, and preservation of existing Cargo
+// state.
 package main
 
 import (
@@ -9,8 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/wesnel/nix-checks/internal/check"
+)
+
+// script runs the activation text as Home Manager does, with its warnEcho
+// and a step after it, which prints nextStep.
+const (
+	nextStep = "the next activation step ran"
+	script   = `warnEcho() { echo "$*" >&2; }; . "$1"; echo "` + nextStep + `"`
 )
 
 func main() {
@@ -21,7 +30,7 @@ func main() {
 		os.Exit(2)
 	}
 	c := &check.Checker{}
-	parents := []string{".aws", ".var/app", "Library/Application Support", "Library/Containers", "Library/Group Containers", ".local/share/fish"}
+	parents := []string{".aws", ".var/app", ".local/share/fish"}
 	for _, state := range []string{"absent", "directory", "symlink", "file"} {
 		home := c.TempDir("", "codex-sandbox-parent-")
 		cargo := filepath.Join(home, ".cargo")
@@ -39,7 +48,7 @@ func main() {
 			c.WriteFile(cargo, "existing file", 0o600)
 		}
 		run := func(dry bool) *exec.Cmd {
-			cmd := exec.Command("bash", "-e", *activation)
+			cmd := exec.Command("bash", "-euo", "pipefail", "-c", script, "activate", *activation)
 			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH")}
 			if dry {
 				cmd.Env = append(cmd.Env, "DRY_RUN=1")
@@ -64,7 +73,7 @@ func main() {
 				continue
 			}
 			c.Run(run(false))
-			for _, unexpected := range []string{"git/**", ".claude/worktrees/**", "run"} {
+			for _, unexpected := range []string{"git/**", ".claude/worktrees/**", "run", "Library"} {
 				if _, err := os.Lstat(filepath.Join(home, unexpected)); !os.IsNotExist(err) {
 					c.Fatalf("activation created excluded deny parent %s: %v", unexpected, err)
 				}
@@ -91,6 +100,52 @@ func main() {
 				}
 			}
 		}
+		if state == "file" {
+			continue
+		}
+		// A clone refuses a directory that already holds files, so
+		// activation leaves the notes repository alone until it is there.
+		notes := filepath.Join(home, "git/github.com/wesnel/notes")
+		if _, err := os.Lstat(notes); !os.IsNotExist(err) {
+			c.Fatalf("activation created the notes repository's directory before its clone: %v", err)
+		}
+		c.Must(os.MkdirAll(filepath.Join(notes, ".git"), 0o755), "making the notes repository")
+		notesDirs := []string{"agents/plans", "digests", "brag"}
+		c.Run(run(true))
+		for _, dir := range notesDirs {
+			if _, err := os.Lstat(filepath.Join(notes, dir)); !os.IsNotExist(err) {
+				c.Fatalf("dry run created the read-only notes directory %s: %v", dir, err)
+			}
+		}
+		for _, blocked := range notesDirs {
+			path := filepath.Join(notes, blocked)
+			c.Must(os.MkdirAll(filepath.Dir(path), 0o755), "making the parent of "+path)
+			c.WriteFile(path, "existing file", 0o600)
+			out, err := run(false).CombinedOutput()
+			if err != nil || !strings.Contains(string(out), nextStep) {
+				c.Fatalf("a file at %s stopped the activation: %v %s", blocked, err, out)
+			}
+			if !strings.Contains(string(out), "Codex's read-only directory "+path+" was not made.") {
+				c.Fatalf("activation did not say it could not make %s: %s", blocked, out)
+			}
+			if c.ReadFile(path) != "existing file" {
+				c.Fatalf("activation changed the file at %s", blocked)
+			}
+			for _, dir := range notesDirs {
+				if info, err := os.Lstat(filepath.Join(notes, dir)); dir != blocked && (err != nil || !info.IsDir()) {
+					c.Fatalf("with a file at %s, activation did not provide %s: %v", blocked, dir, err)
+				}
+			}
+			for _, dir := range notesDirs {
+				c.Must(os.RemoveAll(filepath.Join(notes, dir)), "removing "+dir)
+			}
+		}
+		c.Run(run(false))
+		for _, dir := range notesDirs {
+			if info, err := os.Lstat(filepath.Join(notes, dir)); err != nil || !info.IsDir() {
+				c.Fatalf("activation did not provide the read-only notes directory %s: %v", dir, err)
+			}
+		}
 	}
-	c.Exit("PASS: deny-parent activation creates browser parents and preserves Cargo state and dry runs")
+	c.Exit("PASS: activation creates deny parents and the notes' read-only directories, and preserves Cargo state and dry runs")
 }

@@ -234,7 +234,9 @@ with lib; let
       # limaegress.ParsePolicy adds the denials: ngrok's connect endpoints
       # and API, and the QUIC servers.
       egress = {
-        allow = llm.sandbox.allowedDomains ++ cfg.egress.extraHosts;
+        # The ngrok CLI's MCP setup, which needs mcp.ngrok.com, is not
+        # among the guest's uses.
+        allow = subtractLists ["mcp.ngrok.com"] llm.sandbox.allowedDomains ++ cfg.egress.extraHosts;
         quicServers =
           if debug
           then []
@@ -321,15 +323,14 @@ in {
         [
           "ports.ubuntu.com"
           "mise.run"
-          "mise.jdx.dev"
-          "mise-versions.jdx.dev"
           "go.dev"
           "dl.google.com"
         ]
         ++ optionals (!debug) ["connect.ngrok-agent.com" "*.connect.ngrok-agent.com"];
       description = ''
         HTTPS hosts the guest may reach besides
-        `wgn.home.llm.sandbox.allowedDomains`, each exact or `*.suffix`.
+        `wgn.home.llm.sandbox.allowedDomains`, which it gets without
+        mcp.ngrok.com, each exact or `*.suffix`.
         ngrok's connect endpoints and API, and the private-dial servers,
         are refused whatever this says.
       '';

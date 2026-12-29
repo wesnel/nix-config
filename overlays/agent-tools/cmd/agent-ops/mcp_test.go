@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
@@ -185,8 +187,8 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	}
 	f.repo = repo
 	bin, home, tmp := t.TempDir(), t.TempDir(), t.TempDir()
-	os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGh), 0o755)
-	os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755)
+	exefile.Write(filepath.Join(bin, "gh"), fakeGh)
+	exefile.Write(filepath.Join(bin, "claude"), fakeClaude)
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
 	planConfig := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}
@@ -443,7 +445,7 @@ func TestMCP(t *testing.T) {
 			"agent_pr_ci", "agent_pr_draft_comment", "agent_pr_end", "agent_pr_link", "agent_pr_list", "agent_pr_logs", "agent_pr_merge_preview", "agent_pr_publication_status", "agent_pr_open", "agent_pr_push",
 			"agent_pr_reply", "agent_pr_request", "agent_pr_sign_check", "agent_pr_stack", "agent_pr_status", "agent_pr_threads",
 			"agent_pr_wait"}
-		want = append(want, strings.Fields("agent_plan_new agent_plan_log agent_plan_set agent_plan_unfile agent_plan_ask agent_plan_decide agent_plan_followup agent_plan_step agent_plan_part agent_plan_edit agent_plan_after agent_plan_section agent_plan_visual agent_plan_digest agent_plan_brag agent_plan_reference agent_plan_link agent_plan_postpone agent_plan_carry agent_plan_pickup agent_plan_withdraw agent_plan_sign_id agent_plan_workstream_new agent_plan_workstream_list agent_plan_find agent_plan_status agent_plan_waiting agent_plan_acknowledge agent_plan_audit")...)
+		want = append(want, strings.Fields("agent_plan_new agent_plan_log agent_plan_set agent_plan_unfile agent_plan_ask agent_plan_decide agent_plan_followup agent_plan_step agent_plan_part agent_plan_edit agent_plan_after agent_plan_section agent_plan_visual agent_plan_digest agent_plan_brag agent_plan_reference agent_plan_link agent_plan_postpone agent_plan_carry agent_plan_pickup agent_plan_withdraw agent_plan_sign_id agent_plan_sign_result agent_plan_workstream_new agent_plan_workstream_list agent_plan_find agent_plan_status agent_plan_waiting agent_plan_acknowledge agent_plan_audit")...)
 		slices.Sort(want)
 		if !slices.Equal(names, want) {
 			t.Errorf("tools %q, want %q", names, want)
@@ -549,6 +551,116 @@ func TestMCP(t *testing.T) {
 			t.Errorf("GitHub was called %d times", n)
 		}
 	})
+}
+
+// A wait for a signing pass holds the server, so it always has a limit well
+// under the day the command waits by default.
+func TestSignResultTool(t *testing.T) {
+	t.Parallel()
+	const id = "20261116105936-retro.ngrok.1a2b3c4d"
+	i := slices.IndexFunc(mcpTools, func(tool mcpTool) bool { return tool.name == "agent_plan_sign_result" })
+	if i < 0 {
+		t.Fatal("no tool agent_plan_sign_result")
+	}
+	tool, worktree := mcpTools[i], t.TempDir()
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string // the command line, or "" for a refusal
+	}{
+		{"checks first without waiting", map[string]any{"id": id}, "sign-result --check " + id},
+		{"waits four minutes by default", map[string]any{"id": id, "wait": true}, "sign-result --check --wait --timeout=240s " + id},
+		{"waits as long as asked", map[string]any{"id": id, "wait": true, "timeout": 600.0}, "sign-result --check --wait --timeout=600s " + id},
+		{"refuses to wait over ten minutes", map[string]any{"id": id, "wait": true, "timeout": 601.0}, ""},
+		{"refuses a timeout of nothing", map[string]any{"id": id, "wait": true, "timeout": 0.0}, ""},
+		{"needs an ID", map[string]any{"wait": true}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.args["worktree"] = worktree
+			args, _, err := tool.check(tc.args)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("took %v as %q", tc.args, tool.argv(args))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(tool.argv(args), " "); got != tc.want {
+				t.Errorf("runs %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSignResultSchema(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(mcpTools, func(tool mcpTool) bool { return tool.name == "agent_plan_sign_result" })
+	properties := mcpTools[i].schema()["properties"].(map[string]any)
+	timeout := properties["timeout"].(map[string]any)
+	if timeout["minimum"] != 1 || timeout["maximum"] != 600 {
+		t.Errorf("timeout is %v, want an integer from 1 to 600", timeout)
+	}
+	if _, ok := properties["check"]; ok {
+		t.Error("takes check, whose command prints no outcome")
+	}
+}
+
+// Reading a result marks it delivered, so the next prompt no longer says
+// it. A wait can outlive the call that asked for it, so only a call that
+// does not wait reads.
+func TestSignResultRun(t *testing.T) {
+	t.Parallel()
+	const line = "sign-pass ID signed: 2 signed\n"
+	for _, tc := range []struct {
+		name          string
+		argv          []string
+		ended, broken bool
+		code          int
+		out           string
+		delivered     bool
+	}{
+		{name: "reads an ended pass", argv: []string{"sign-result", "--check", "ID"}, ended: true, out: line, delivered: true},
+		{name: "says that a waited pass ended, leaving its result unread", ended: true,
+			argv: []string{"sign-result", "--check", "--wait", "--timeout=240s", "ID"},
+			out:  "the pass has ended; call again without wait to read its result\n"},
+		{name: "a pass still open is no error", argv: []string{"sign-result", "--check", "ID"}, code: 3},
+		{name: "a wait that times out is no error", argv: []string{"sign-result", "--check", "--wait", "--timeout=240s", "ID"}, code: 3},
+		{name: "a failure stays one", argv: []string{"sign-result", "--check", "ID"}, broken: true, code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			delivered := false
+			// Stands in for agent-plan, which is not built beside a test
+			// binary: it answers as sign-result does.
+			plan := func(_ context.Context, argv []string, stdout, stderr io.Writer) int {
+				switch {
+				case tc.broken:
+					io.WriteString(stderr, "agent-plan: open log: permission denied\n")
+					return 1
+				case !tc.ended:
+					return 1
+				case !slices.Contains(argv, "--check"):
+					delivered = true
+					io.WriteString(stdout, line)
+				}
+				return 0
+			}
+			var stdout, stderr strings.Builder
+			tools := planTools(plan)
+			i := slices.IndexFunc(tools, func(tool mcpTool) bool { return tool.name == "agent_plan_sign_result" })
+			code := tools[i].run(t.Context(), tc.argv, &stdout, &stderr)
+			if code != tc.code || stdout.String() != tc.out || delivered != tc.delivered {
+				t.Errorf("exit %d, %q, delivered %v; want exit %d, %q, delivered %v",
+					code, stdout.String(), delivered, tc.code, tc.out, tc.delivered)
+			}
+			if tc.code != 0 && stderr.Len() == 0 {
+				t.Error("does not say why there is no result")
+			}
+		})
+	}
 }
 
 // A tool call runs in its worktree, for its thread, through its context's

@@ -32,13 +32,14 @@ const usage = `agent-ops: harness infrastructure.
                               each commit with the session, asking which step it
                               completes (a commit no plan takes makes a plan
                               naming both); after a push to GitHub, names the
-                              agent-pr wait ci to start. Also Claude Code's
-                              PostToolUseFailure hook: when the sandbox refused
-                              git a write under .git/worktrees/NAME, names the
+                              agent-pr wait ci to start. After a Claude Code call
+                              that runs git and prints the sandbox's refusal of a
+                              write under .git/worktrees/NAME, names the
                               cd to the main checkout and EnterWorktree that
                               let the git command run again, or from a session
                               in another worktree the agent-spawn that starts a
-                              fresh session there; else prints nothing
+                              fresh session there. Also Claude Code's
+                              PostToolUseFailure hook, where it does only that
   mcp                         serve the GitHub and review commands an agent runs (open,
                               stack, link, push, threads, reply --from, draft-comment, request,
                               status, ci, logs, wait, sign-check, end; agent-review,

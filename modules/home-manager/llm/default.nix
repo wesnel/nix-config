@@ -598,22 +598,27 @@ in {
             "~/git/**/.env.*"
             "${cfg.sandbox.worktrees}/**/.env"
             "${cfg.sandbox.worktrees}/**/.env.*"
-            # Browser profiles, 1Password and shell histories.
+          ]
+          # Browser profiles and 1Password.
+          ++ optionals pkgs.stdenv.hostPlatform.isDarwin [
             "~/Library/Application Support/Google/Chrome"
             "~/Library/Application Support/BraveSoftware"
             "~/Library/Application Support/Firefox"
             "~/Library/Safari"
             "~/Library/Containers/com.apple.Safari"
+            "~/Library/Application Support/zen"
+            "~/Library/Application Support/1Password"
+            "~/Library/Group Containers/2BUA8C4S2C.com.1password"
+          ]
+          ++ [
             "~/.config/google-chrome"
             "~/.config/chromium"
             "~/.mozilla"
-            "~/Library/Application Support/zen"
             "~/.zen"
             "~/.config/zen"
             "~/.var/app/app.zen_browser.zen"
-            "~/Library/Application Support/1Password"
-            "~/Library/Group Containers/2BUA8C4S2C.com.1password"
             "~/.config/1Password"
+            # Shell histories.
             "~/.local/share/fish/fish_history"
             "~/.zsh_history"
             "~/.zsh_sessions"
@@ -645,9 +650,14 @@ in {
         default = "~/.claude/worktrees";
 
         description = ''
-          A directory every harness's sandbox lets its commands write, for
-          task worktrees made there as `<this>/<repo>/<branch>`; its `.env`
-          files are denied to reads.
+          A directory every harness's sandbox lets its commands write, with
+          its `.env` files denied to reads, for the task worktrees made here
+          before `git task-worktree` moved them to
+          `<main checkout>/.claude/worktrees/<branch>`; it stays while a
+          plan names a worktree under it. The new place is written through
+          the sandbox's grant of the session's working directory, not
+          through this option: no one value here can name a directory in
+          every repository, since Linux's sandbox skips globs in write lists.
         '';
       };
 
@@ -658,10 +668,17 @@ in {
         description = ''
           The caches of Go, golangci-lint, Nix and uv where they are by
           default, which every sandbox lets its commands write. Nothing on
-          PATH (~/go/bin among it) and nothing a program outside the
-          sandbox loads code or configuration from belongs here.
+          PATH (~/go/bin among it) belongs here, nor anything a program
+          outside the sandbox loads code or configuration from, but these
+          caches themselves: code a sandboxed command writes to Go's
+          module or build cache is compiled or linked by a later `go`
+          build outside the sandbox, unchecked, and only `go mod verify`
+          notices a changed module.
         '';
 
+        # Never mise's or buf's caches: mise runs the program a cached
+        # bin_paths entry names, and buf loads native code from its Wasm
+        # runtime cache, for commands outside the sandbox too.
         default =
           ["~/go/pkg"]
           ++ (
@@ -762,6 +779,11 @@ in {
           "crates.io"
           "index.crates.io"
           "static.crates.io"
+          # `mise --version` and `mise exec` look up versions here.
+          "mise.jdx.dev"
+          "mise-versions.jdx.dev"
+          # The ngrok CLI's MCP setup connects here.
+          "mcp.ngrok.com"
         ];
       };
 
@@ -798,7 +820,7 @@ in {
       '';
 
       bots = mkOption {
-        type = types.attrsOf types.attrs;
+        type = types.attrsOf (pkgs.formats.json {}).type;
 
         description = ''
           Review bots the loop requests, waits for and answers, by name.

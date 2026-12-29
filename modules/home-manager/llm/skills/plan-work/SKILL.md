@@ -375,6 +375,10 @@ anything else, then read it, load the skills its `SKILLS` names, and run
   one given instead.
 - A sub-agent's task names its plan and part.
 
+Read a plan with the file-reading tool; for one section, list the headings
+with `grep -n '^\*' PLAN` and read that range of lines. Claude Code refuses
+a `sed` with a pattern address, such as `sed -n '/A/,/B/p'`, on a plan.
+
 After a compaction the hooks also add the plan's brief: its goal,
 decisions, ready steps and parts, questions for the operator, steps done but not
 verified, open follow-ups, and a line on any structure drift, which "The
@@ -468,9 +472,8 @@ sub-agent reports, say only what changed, add its new questions with
 presents them to the operator and records each answer with
 `agent-plan decide`:
 
-- In Claude Code the operator runs `/questions`. The skill cannot be loaded
-  by the model there; when the operator asks for the questions in other
-  words, read `~/.claude/skills/questions/SKILL.md` and do as it says.
+- In Claude Code, load it when the operator asks for the questions
+  (`/questions` or in words).
 - In Codex, load it when the operator asks for the questions (`$questions`
   or in words), and as soon as a question becomes askable while
   `request_user_input_async` is offered, which queues it without stopping

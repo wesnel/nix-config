@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
@@ -105,7 +106,7 @@ func TestVerifyEnvironmentProgram(t *testing.T) {
 				"echo '[GNUPG:] GOODSIG 89ABCDEF01234567 T <t@e>'\n" +
 				"echo '[GNUPG:] VALIDSIG " + operator + " 2023-11-14 1700000000 0 4 0 22 8 00 " + operator + "'\n" +
 				"echo '[GNUPG:] TRUST_ULTIMATE 0 pgp'\n"
-			if err := os.WriteFile(stub, []byte(script), 0700); err != nil {
+			if err := exefile.Write(stub, script); err != nil {
 				t.Fatal(err)
 			}
 			original := defaultEnvProgram
@@ -125,7 +126,7 @@ func TestVerifyEnvironmentProgram(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+				if err := exefile.Write(program, script); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -193,7 +194,7 @@ func pgpProfile(t *testing.T) (string, context.Context) {
 		t.Fatal(err)
 	}
 	stub := filepath.Join(configHome, "gpg")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 2\n"), 0o700); err != nil {
+	if err := exefile.Write(stub, "#!/bin/sh\nexit 2\n"); err != nil {
 		t.Fatal(err)
 	}
 	state, err := filepath.EvalSymlinks(t.TempDir())

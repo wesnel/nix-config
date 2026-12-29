@@ -159,8 +159,9 @@ func TestSign(t *testing.T) {
 	if code != 0 || id == "" || strings.ContainsAny(id, " \n") {
 		t.Fatalf("sign-id: %d %q %q", code, out, errs)
 	}
-	if code, out, _ := agentPlan(ctx, t, "", "sign-result", id, "--check"); code != 1 || out != "" {
-		t.Errorf("--check before the pass: %d %q", code, out)
+	// agent-ops tells a pass not yet ended from a failure by the silence.
+	if code, out, errs := agentPlan(ctx, t, "", "sign-result", id, "--check"); code != 1 || out != "" || errs != "" {
+		t.Errorf("--check before the pass: %d %q %q", code, out, errs)
 	}
 	// The branch is the given worktree's, not the one sign-id runs in.
 	wt := newCheckout(ctx, t, "run-flag")

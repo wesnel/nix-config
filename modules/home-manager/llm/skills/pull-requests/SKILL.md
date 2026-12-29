@@ -75,8 +75,10 @@ pending comments and publication need no loop session.
   cannot see from CI, never a lint, format, typecheck or codegen run.
 - When a commit is cut into chunks (the `signing-pass` skill's Chunks for
   review), the description opens by asking reviewers to read the commits
-  in order, each `fixup!` the next chunk of the commit it names, folded in
-  once approved.
+  in order: each `fixup!` is the next chunk of the commit it names or, when
+  its message ends in `Review-*` trailers, a review or CI fix that overrides
+  earlier chunks; all are folded in once approved. Say both from the start,
+  so no push makes it untrue.
 - Under `## Weak spots, assumptions and decisions`, point reviewers, and
   the review bots that read the description, at what deserves their doubt,
   one line per item; a small change may have a single item:

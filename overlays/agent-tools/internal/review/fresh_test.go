@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -82,7 +83,6 @@ cp "$schema" "$FAKE_CODEX_LOG/schema"
 echo "$wt" > "$FAKE_CODEX_LOG/worktree"
 printf '%s' "$GIT_DIR$GIT_WORK_TREE" > "$FAKE_CODEX_LOG/location"
 printf '%s' "$PATH" > "$FAKE_CODEX_LOG/path"
-git -C "$wt" rev-parse HEAD > "$FAKE_CODEX_LOG/head"
 ls -A "$wt" > "$FAKE_CODEX_LOG/files"
 if [ -n "$FAKE_CODEX_COPY" ]; then cp "$wt/$FAKE_CODEX_COPY" "$FAKE_CODEX_LOG/copy"; fi
 mode=$FAKE_CODEX
@@ -117,13 +117,9 @@ esac
 `
 
 // fakeClaude stands in for `claude`: for the agent --agent names, it
-// records each run's arguments, NUL-separated, its environment, the commit
-// and the files where it ran, and prints the result document
-// $FAKE_CLAUDE_LOG/AGENT-out-N for its Nth run, else AGENT-out. Where
-// $FAKE_CLAUDE_RANGE is set, it records git diff --stat of that range, and
-// git's exit status, as AGENT-diff; while it runs, the file
-// $FAKE_CLAUDE_DENY, where set, cannot be read, as the reviewer's sandbox
-// denies a file.
+// records each run's arguments, NUL-separated, its environment and the
+// files where it ran, and prints the result document
+// $FAKE_CLAUDE_LOG/AGENT-out-N for its Nth run, else AGENT-out.
 const fakeClaude = `#!/bin/sh
 log=$FAKE_CLAUDE_LOG
 agent=
@@ -132,17 +128,10 @@ for a in "$@"; do
   if [ "$prev" = --agent ]; then agent=$a; fi
   prev=$a
 done
-[ -z "$FAKE_CLAUDE_DENY" ] || chmod 000 "$FAKE_CLAUDE_DENY"
 n=$(( $(cat "$log/$agent-runs" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$log/$agent-runs"
 printf '%s\0' "$@" > "$log/$agent-args-$n"
 env > "$log/$agent-env-$n"
-git rev-parse HEAD > "$log/$agent-head" 2>/dev/null
-if [ -n "$FAKE_CLAUDE_RANGE" ]; then
-  git diff --stat "$FAKE_CLAUDE_RANGE" > "$log/$agent-diff" 2>&1
-  echo "exit $?" >> "$log/$agent-diff"
-fi
-[ -z "$FAKE_CLAUDE_DENY" ] || chmod 600 "$FAKE_CLAUDE_DENY"
 ls -A > "$log/$agent-files"
 if [ -f "$log/$agent-out-$n" ]; then cat "$log/$agent-out-$n"; else cat "$log/$agent-out"; fi
 `
@@ -355,8 +344,8 @@ func newFixture(t *testing.T, withCodex bool) *fixture {
 
 	bin := t.TempDir()
 	if withCodex {
-		os.WriteFile(filepath.Join(bin, "codex"), []byte(fakeCodex), 0o755)
-		os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755)
+		exefile.Write(filepath.Join(bin, "codex"), fakeCodex)
+		exefile.Write(filepath.Join(bin, "claude"), fakeClaude)
 	}
 	path := []string{bin}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -477,10 +466,12 @@ func TestPrintPromptOut(t *testing.T) {
 	})
 
 	// A relative path is the caller's directory's, here the repository,
-	// which the test's temporary directory, a scratch one, holds.
+	// made a scratch one, which it is not where the tests' temporary
+	// directories are outside /tmp, as in a Nix build.
 	t.Run("a relative path", func(t *testing.T) {
 		t.Parallel()
 		f, args, _ := setUp(t)
+		f.setenv("TMPDIR", f.repo)
 		code, stdout, stderr := f.delegateCmd(t, append([]string{"--out", "prompt.md"}, args...)...)
 		repo, _ := filepath.EvalSymlinks(f.repo)
 		if want := filepath.Join(repo, "prompt.md"); code != 0 || stdout != want+"\n" {
@@ -639,6 +630,9 @@ func TestGatewayRealCodex(t *testing.T) {
 // tableKey matches each key of an inline TOML table of basic strings.
 var tableKey = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"=`)
 
+// tableDeny is one path the table denies.
+var tableDeny = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"="deny"`)
+
 // TestCodexConfinement checks the filesystem table a review gives Codex.
 // TOML holds each key of a table once: given one twice, Codex reads the
 // whole -c value as a string and refuses to start. That Codex enforces the
@@ -648,20 +642,25 @@ func TestCodexConfinement(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		vars   []string
-		denied string // DIR stands for the review's working directory
+		denied []string
 	}{
-		{"names /tmp once when TMPDIR is unset", nil, "/tmp"},
-		{"denies the review's own TMPDIR", []string{"TMPDIR=/review/tmp/"}, "/review/tmp"},
-		{"denies a relative TMPDIR by its absolute path", []string{"TMPDIR=./scratch"}, "DIR/scratch"},
+		{"names /tmp once when TMPDIR is unset", nil, []string{"/tmp", "/private/tmp", "/private/var/folders"}},
+		{"denies the review's own TMPDIR", []string{"TMPDIR=/review/tmp/"},
+			[]string{"/tmp", "/private/tmp", "/private/var/folders", "/review/tmp"}},
+		{"denies a relative TMPDIR by its absolute path", []string{"TMPDIR=./scratch"},
+			[]string{"/tmp", "/private/tmp", "/private/var/folders", "/work/scratch"}},
+		{"denies a TMPDIR under /tmp, as a nix-shell's, by /tmp alone", []string{"TMPDIR=/tmp/nix-shell.a"},
+			[]string{"/tmp", "/private/tmp", "/private/var/folders"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			if err := exefile.Write(filepath.Join(bin, "codex"), "#!/bin/sh\n"); err != nil {
 				t.Fatal(err)
 			}
-			denied := strings.ReplaceAll(tc.denied, "DIR", bin)
-			ctx := env.With(t.Context(), env.New(bin, append([]string{"PATH=" + bin}, tc.vars...)...))
+			// The working directory is not the test's own, which may be
+			// under /tmp.
+			ctx := env.With(t.Context(), env.New("/work", append([]string{"PATH=" + bin}, tc.vars...)...))
 			answers := map[string]string{"--verify HEAD": "abc123",
 				"--path-format=absolute --git-dir": "/r/.git/worktrees/task", "--path-format=absolute --git-common-dir": "/r/.git"}
 			// git is faked: the test has no repository at /r. Like git, it
@@ -694,7 +693,14 @@ func TestCodexConfinement(t *testing.T) {
 					t.Errorf("table names the relative path %s:\n%s", m[1], table)
 				}
 			}
-			for _, want := range []string{`"` + denied + `"="deny"`, `"/r/.git/HEAD"="read"`, `"/r/.git/worktrees/task"="read"`} {
+			var denied []string
+			for _, m := range tableDeny.FindAllStringSubmatch(table, -1) {
+				denied = append(denied, m[1])
+			}
+			if !slices.Equal(denied, tc.denied) {
+				t.Errorf("table denies %q, want %q", denied, tc.denied)
+			}
+			for _, want := range []string{`"/r/.git/HEAD"="read"`, `"/r/.git/worktrees/task"="read"`} {
 				if !strings.Contains(table, want) {
 					t.Errorf("table lacks %s:\n%s", want, table)
 				}
@@ -729,6 +735,44 @@ func TestFilesystemTable(t *testing.T) {
 		}
 		return fs
 	}
+	// Codex on Linux mounts over each path denied, and cannot create the
+	// mount point of one inside a directory already denied.
+	for _, tc := range []struct {
+		name  string
+		paths [][2]string // path, access
+		want  string
+	}{
+		{"leaves out a deny inside a denied directory",
+			[][2]string{{"/scratch/a/b", "deny"}}, `"/scratch"="deny"`},
+		{"leaves out a deny inside a directory denied after it",
+			[][2]string{{"/other/a", "deny"}, {"/other", "deny"}}, `"/scratch"="deny", "/other"="deny"`},
+		{"keeps a deny beside a denied directory",
+			[][2]string{{"/scratch2", "deny"}}, `"/scratch"="deny", "/scratch2"="deny"`},
+		{"keeps a read inside a denied directory",
+			[][2]string{{"/scratch/a", "read"}}, `"/scratch"="deny", "/scratch/a"="read"`},
+		{"keeps a deny inside a read inside a denied directory",
+			[][2]string{{"/scratch/a", "read"}, {"/scratch/a/b", "deny"}},
+			`"/scratch"="deny", "/scratch/a"="read", "/scratch/a/b"="deny"`},
+		{"keeps a denied glob that matches inside a read inside a denied directory",
+			[][2]string{{"/scratch/a", "read"}, {"/scratch/**/*.d", "deny"}},
+			`"/scratch"="deny", "/scratch/a"="read", "/scratch/**/*.d"="deny"`},
+		{"keeps the deny of what lies under a denied glob",
+			[][2]string{{"/w", "read"}, {"/w/**/*.d", "deny"}, {"/w/**/*.d/**", "deny"}},
+			`"/scratch"="deny", "/w"="read", "/w/**/*.d"="deny", "/w/**/*.d/**"="deny"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs := denied(t)
+			for _, p := range tc.paths {
+				if err := fs.Add(p[0], p[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, want := fs.String(), `{":minimal"="read", ":workspace_roots"={"."="read"}, `+tc.want+`}`; got != want {
+				t.Errorf("table = %s, want %s", got, want)
+			}
+		})
+	}
 	t.Run("names a path once when it is added again with the same access", func(t *testing.T) {
 		t.Parallel()
 		fs := denied(t)
@@ -749,26 +793,63 @@ func TestFilesystemTable(t *testing.T) {
 }
 
 // TestConfinementRealCodex runs the probe a review runs before Codex
-// starts, with the codex and git on PATH, in a repository of its own, with
-// TMPDIR /tmp, as Linux has it unset. Codex must load the confinement's
-// permissions profile and run git confined to the repository. It needs
-// the real codex, outside any other sandbox, so it runs only with
-// AGENT_TOOLS_REAL_CODEX=1.
+// starts, with the codex and git on PATH, in a repository of its own. Codex
+// must load the confinement's permissions profile and run git confined to
+// the repository. It needs the real codex, outside any other sandbox, so it
+// runs only with AGENT_TOOLS_REAL_CODEX=1.
 func TestConfinementRealCodex(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("AGENT_TOOLS_REAL_CODEX") != "1" {
 		t.Skip("set AGENT_TOOLS_REAL_CODEX=1, outside any sandbox, to run the codex on PATH with the review's permissions profile")
 	}
+	for _, tc := range []struct {
+		name   string
+		tmpdir func(t *testing.T) string
+	}{
+		{"with TMPDIR /tmp, as Linux has it unset", func(*testing.T) string { return "/tmp" }},
+		{"with a TMPDIR under /tmp, as a nix-shell's", func(t *testing.T) string {
+			// Not t.TempDir, which is under /tmp only where TMPDIR is.
+			dir, err := os.MkdirTemp("/tmp", "confinement-test.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			return dir
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			probeRealCodex(t, tc.tmpdir(t))
+		})
+	}
+}
+
+// undeniedDir is a temporary directory outside those the confinement denies,
+// as a review's checkout is. t.TempDir is inside one wherever the caller's
+// TMPDIR is under /tmp.
+func undeniedDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/var/tmp", "confinement-test.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// probeRealCodex is one TestConfinementRealCodex case, with TMPDIR tmpdir.
+func probeRealCodex(t *testing.T, tmpdir string) {
+	t.Helper()
 	// gitenv bans git through PATH; this test needs the real one, in the
 	// sandbox as well.
 	ban := filepath.Join(filepath.Dir(must(os.Executable())), "nogit")
 	path := slices.DeleteFunc(filepath.SplitList(os.Getenv("PATH")), func(dir string) bool { return dir == ban })
 	// Every path it reads is the test's own, but the real codex and git
 	// on PATH.
-	home := t.TempDir()
-	repo := t.TempDir()
+	home := undeniedDir(t)
+	repo := undeniedDir(t)
 	e := env.New(repo, append([]string{"PATH=" + strings.Join(path, string(os.PathListSeparator)),
-		"TMPDIR=/tmp", "GIT_CONFIG_NOSYSTEM=1", "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"TMPDIR=" + tmpdir, "GIT_CONFIG_NOSYSTEM=1", "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"), "XDG_CACHE_HOME=" + filepath.Join(home, ".cache")},
 		identity...)...)
 	ctx := git.At(env.With(t.Context(), e), repo)
@@ -781,7 +862,7 @@ func TestConfinementRealCodex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = probeConfinement(ctx, codex, repo, head, confined, codexVars(e, t.TempDir()))
+	err = probeConfinement(ctx, codex, repo, head, confined, codexVars(e, undeniedDir(t)))
 	if err != nil && strings.Contains(err.Error(), "sandbox_apply") {
 		// macOS refuses a sandbox inside another, after Codex has
 		// loaded the profile.

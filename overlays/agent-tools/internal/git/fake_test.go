@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // call is one command a recorder answered.
@@ -85,7 +86,7 @@ func loggingGit(t *testing.T) (bin, log string) {
 	log = filepath.Join(bin, "log")
 	quoted := "'" + strings.ReplaceAll(log, "'", `'\''`) + "'"
 	script := "#!/bin/sh\necho \"$@\" >>" + quoted + "\nexit 97\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+	if err := exefile.Write(filepath.Join(bin, "git"), script); err != nil {
 		t.Fatal(err)
 	}
 	return bin, log

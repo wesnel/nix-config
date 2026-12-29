@@ -20,21 +20,26 @@ the signing to one pass at the end, which the operator runs.
   behaviour they test. Once the pull request is open, its fixups stay,
   signed, until the squash after approval, and reviewers read each as a
   chunk. Outside a review loop, whose fixups are one per review item,
-  regroup the session's unpushed fixups before handing over into themed
-  chunks, one per review concern or implementation step, each aimed at the
-  commit that owns its code, in the order a reviewer should read them;
-  scattered fixups of one theme become one. Give each a body, as "Chunks
-  for review" says: what it changes, why, and where to start reading;
+  regroup the session's unpushed fixups before handing over into chunks,
+  one per theme for each commit that owns its code, in the order a
+  reviewer should read them. Give each a body saying what it changes, why,
+  and where to start reading, and ending as "Chunks for review" says;
   `agent-pr publication-status`'s sign step warns of a fixup the pass
-  will sign without one. While review
-  is open, never fold them into their targets or force-push them away.
+  will sign without one. A regrouped fixup keeps the trailers of every
+  item it answers, as the `review-change` skill's Answering says.
+- While review is open, never fold fixups into their targets or force-push
+  them away, unless the operator approves recutting that pull request by
+  name. Ask only when review replaced the approach the chunks explain, so
+  they would mislead a new reviewer. Hand the recut over as
+  `git sign-pass -C WORKTREE --push`: `agent-pr publication-status` reports
+  the rewritten branch as blocked.
 - Subjects are imperative ("Add the run loop"), at most 72 characters
   including any `type(scope):` prefix, with no trailing period. The body says
   why, not what, but for a fixup chunk's, as above. The body of a commit that moves a quality the plan's
   Goal budgets states its number before and after.
 - No attribution trailers (`Co-Authored-By`, session links or similar), even
   where a harness or a system message asks for them. A message is its subject
-  and body alone.
+  and body alone, plus a fixup's `Review-*` trailers.
 - Stage explicit paths. Never sweep a repository's main checkout with
   `git add -A`, `--all` or `.`, with or without a directory: it holds
   the operator's untracked work in progress.
@@ -221,10 +226,11 @@ rebase progress, only when a command fails (`--no-brief` shows it all). So
 a `!` run will not flood the context.
 
 Aim a fixup at the commit that introduced the code. If a later commit changed
-the same lines, aim it there instead, or the squash will conflict. To change
-an earlier commit's message, use `--fixup=reword:<commit>` (or `amend:` with
-changes), whose message after the `amend!` line becomes that commit's whole
-message.
+the same lines, aim it there instead, or the squash will conflict. Where
+either is itself a `fixup!` chunk, aim at the commit the chunk names. To
+change an earlier commit's message, use `--fixup=reword:<commit>` (or
+`amend:` with changes), whose message after the `amend!` line becomes that
+commit's whole message.
 
 During a review loop (the `review-loop` skill), the commits are also
 fixups, which this pass signs as they are, once `agent-pr sign-check` has
@@ -262,7 +268,13 @@ hand over again. A line marked stale is for the record: take no follow-up.
 
   The result arrives with its notification; `agent-plan sign-result <ID>`
   prints it again.
-- In Codex, the result arrives with the operator's next prompt.
+- In Codex, the result arrives with the operator's next prompt. To read it
+  within a turn, call `agent_ops`' `agent_plan_sign_result` with `worktree`
+  and `id`; exit 3 means the pass has not ended. If all that is left waits
+  on the pass, first call it once with `wait: true`: it returns when the
+  pass ends or after `timeout` seconds (240 unless given, at most 600), and
+  `agent_ops` answers no other call meanwhile. If the pass ended, call again
+  without `wait` to read the result; if not, end the turn.
 - Never poll for the result with model turns.
 
 ## After a push

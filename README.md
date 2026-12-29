@@ -243,11 +243,15 @@ one outside it. Hooks, MCP servers and the file tools run outside it.
   ngrok and API keys) are taken out of every command's environment.
 - **Writes.** The session's working directory and temporary directory, the
   agents' worktrees, Go's and golangci-lint's caches, the Nix and uv caches.
-  Never the plans directory, the notes
+  Never mise's or buf's caches, which commands outside the sandbox load
+  programs from, so `mise install` and a buf run that fills its cache
+  fail in a session, and the operator runs them. Never the plans
+  directory, the notes
   repository's `.git` or the review records under
   `~/.local/state/agent-tools/reviews`, which file tools are denied too.
-- **Network.** Only GitHub, the Nix caches, the Go, npm, PyPI and crates
-  registries and ngrok's release hosts, and on macOS the Unix sockets in
+- **Network.** Only the hosts in `wgn.home.llm.sandbox.allowedDomains`:
+  GitHub, the Nix caches, the package registries, mise's version hosts and
+  ngrok's MCP server, and on macOS the Unix sockets in
   `wgn.home.llm.sandbox.allowedSockets`: the Nix daemon's, and on the ngrok
   Mac the ngrok v4 daemon's, which acts under the operator's ngrok account
   without a token. The comment beside each entry, in the module or machine
@@ -274,11 +278,12 @@ names what it found:
   sandbox denies. Every one of its subcommands is one an agent may run.
 - `agent-pr`'s GitHub commands (`list`, `publication-status`, `merge-preview`,
   `open`, `stack`, `link`, `push`, `threads`,
-  `reply`, `resolve`, `draft`, `post`, `request`, `status`, `ci`, `logs`,
+  `reply`, `resolve`, `draft-comment`, `request`, `status`, `ci`, `logs`,
   `wait`, `sign-check`, `end`).
-- `agent-plan`'s writes (`new`, `log`, `ask`, `decide`, `followup`,
-  `reference`, `postpone`, `set`, `own`, `sign-id`, `sign-result`, `step`,
-  `part`, `edit`, `after`, `section`, `visual`, `digest`, `brag`): the
+- `agent-plan`'s writes (`new`, `log`, `link`, `carry`, `pickup`,
+  `withdraw`, `ask`, `decide`, `followup`, `reference`, `postpone`, `set`,
+  `unfile`, `own`, `sign-id`, `sign-result`, `step`, `part`, `edit`,
+  `after`, `section`, `visual`, `digest`, `brag`): the
   sandbox denies the plans directory, and the notes repository's `digests`
   and `brag` directories, to every other command, so a plan, a demo digest
   or a brag file changes only through them.
@@ -692,8 +697,11 @@ trash "$d"
 
 Working Claude Code and Codex sessions use the shared `plan-mirrors`
 skill at plan creation, meaningful progress, settled decisions and hand-back.
-`plan-dash snapshot [PLAN]` returns a bounded plan view and its content hash,
-title and session binding. The session publishes that view with its native
+`plan-dash snapshot [PLAN]` writes the whole plan file as a web page, with known
+secret shapes redacted, and returns the page's file, content hash, title and
+session binding. A page over 256 KiB is refused. The page shows the local
+paths and session IDs the plan holds, and never its log or its parts' own
+files. The session publishes that page with its native
 Artifact or Pages tools; the post-tool hook records the native creation
 receipt. Later checkpoints update the same destination. References in the Org plan
 remain navigation links; the session binding determines where updates go.
@@ -957,7 +965,7 @@ that cannot run denies too.
 Each rule is held by what each harness has. In Claude Code the sandbox and
 permission rules hold most of them, and the hook catches the spellings they
 cannot see and holds the file tools, which run outside the sandbox; Codex
-has the hook alone:
+has the hook, and its sandbox where the table says so:
 
 | Rule | Claude Code | Codex |
 |---|---|---|
@@ -973,7 +981,7 @@ has the hook alone:
 | Committing a conflict marker (git commit and the --continue of rebase, cherry-pick, revert, merge and am, with a staged line, or one commit -a, a path or a git add earlier on the command line takes, starting with seven < or >) | hook | hook |
 | Shell edits of tracked files, rm where trash is | hook | hook |
 | Guard-off writes (settings, hooks, agent-tools config) | hook; sandbox for ~/.claude | hook |
-| Plan logs and files | sandbox denyWrite (Bash), Edit deny rules and hook (file tools) | hook |
+| Plan logs and files | sandbox denyWrite (Bash), Edit deny rules and hook (file tools) | sandbox read-only entries, which an approved escalated run passes, and hook |
 | Edits while a design review the main thread started is unanswered (outside plans and scratch) | hook, from the record agent-plan remind makes when the main thread starts a design-reviewer in the background or one returns in the foreground | none: no design-reviewer type to record |
 | Destroying home, root, store, keys | sandbox and hook | hook |
 | Kills (protected processes, patterns, others' PIDs) | hook | hook |
