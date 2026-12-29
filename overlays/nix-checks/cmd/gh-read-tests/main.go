@@ -132,6 +132,7 @@ func (t tests) run() {
 	t.flagValues(plain)
 	t.dashes()
 	t.baseRepository()
+	t.otherHosts(plain)
 	t.unnamedRepository()
 	t.hostileConfig(plain)
 }
@@ -197,13 +198,25 @@ func (t tests) namedRepository(plain string) {
 		{" [pr] [view] [-Ro/r] [1]", []string{"pr", "view", "-Ro/r", "1"}},
 		{" [pr] [view] [--repo=o/r] [-c] [1]", []string{"pr", "view", "--repo=o/r", "-c", "1"}},
 		{" [pr] [view] [https://github.com/o/r/pull/1]", []string{"pr", "view", "https://github.com/o/r/pull/1"}},
-		{" [run] [view] [https://github.com/o/r/actions/runs/5]", []string{"run", "view", "https://github.com/o/r/actions/runs/5"}},
+		// After --, an argument starting with - is an operand, not a flag.
+		{" [pr] [view] [-R] [o/r] [--] [-w]", []string{"pr", "view", "-R", "o/r", "--", "-w"}},
 		{" [repo] [view] [o/r] [-b] [wgn/feature/x] [--json] [name]", []string{"repo", "view", "o/r", "-b", "wgn/feature/x", "--json", "name"}},
 		{" [pr] [view] [1] [-R] [o/r] [--json] [title] [--jq] [.title]", []string{"pr", "view", "1", "-R", "o/r", "--json", "title", "--jq", ".title"}},
 		{" [pr] [view] [1] [-R] [o/r] [--json] [title] [-q] [.title]", []string{"pr", "view", "1", "-R", "o/r", "--json", "title", "-q", ".title"}},
 		{" [pr] [view] [1] [-R] [o/r] [--json] [title] [--template] [{{.title}}]", []string{"pr", "view", "1", "-R", "o/r", "--json", "title", "--template", "{{.title}}"}},
 	} {
 		t.passed(plain, c.want, c.args...)
+	}
+	// gh takes a run by its ID alone: its URL names no repository.
+	for _, run := range [][]string{
+		{"run", "view", "https://github.com/o/r/actions/runs/5"},
+		{"run", "watch", "-R", "o/r", "--", "https://github.com/o/r/actions/runs/5"},
+		{"run", "view", "o:5"},
+	} {
+		out, _ := t.gh(plain, nil, run...)
+		if t.refused(plain, run...) && !strings.Contains(out, "ID") {
+			t.c.Errorf("gh-read %s refused without naming the run's ID: %s", strings.Join(run, " "), out)
+		}
 	}
 }
 
@@ -324,8 +337,55 @@ func (t tests) baseRepository() {
 	}
 	ghe := filepath.Join(t.top, "ghe")
 	t.repo(ghe, "ssh://git@ghe.example.com:2222/team/tool.git")
-	if !t.passed(ghe, " [pr] [view] [-R] [ghe.example.com/team/tool] [1]", "pr", "view", "1") {
-		t.c.Errorf("the GHE origin")
+	if !t.refused(ghe, "pr", "view", "1") || !t.refused(ghe, "repo", "view") {
+		t.c.Errorf("an origin on another host")
+	}
+}
+
+// otherHosts: gh-read runs outside the sandbox's network allow list, so
+// it reads github.com alone, and refuses every way gh's arguments name
+// another host: a repository as HOST/OWNER/REPO or a URL, given to -R,
+// --repo or repo view, and a pull request's URL.
+func (t tests) otherHosts(plain string) {
+	for _, args := range [][]string{
+		{"pr", "view", "1", "-R", "evil.example/o/r"},
+		{"pr", "view", "1", "-Revil.example/o/r"},
+		{"pr", "view", "1", "-cR", "evil.example/o/r"},
+		{"pr", "view", "1", "--repo", "evil.example/o/r"},
+		{"pr", "view", "1", "--repo=evil.example/o/r"},
+		{"pr", "view", "1", "-R", "github.com.evil.example/o/r"},
+		{"pr", "view", "1", "-R", "git@evil.example:o/r"},
+		{"pr", "view", "1", "-R", "https://evil.example/o/r"},
+		{"pr", "view", "1", "-R", "ssh://git@evil.example/o/r"},
+		{"pr", "list", "-R", "o/r", "-R", "evil.example/o/r"},
+		{"pr", "view", "https://evil.example/o/r/pull/1"},
+		{"pr", "view", "HTTPS://evil.example/o/r/pull/1"},
+		{"pr", "view", "http://github.com/o/r/pull/1"},
+		{"pr", "view", "https://github.com.evil.example/o/r/pull/1"},
+		{"pr", "view", "https://github.com@evil.example/o/r/pull/1"},
+		{"pr", "view", "-R", "o/r", "--", "https://evil.example/o/r/pull/1"},
+		{"pr", "checks", "--", "https://evil.example/o/r/pull/1"},
+		{"pr", "view", "--", "-q", "https://evil.example/o/r/pull/1"},
+		{"run", "view", "https://evil.example/o/r/actions/runs/5"},
+		{"repo", "view", "evil.example/o/r"},
+		{"repo", "view", "git@evil.example:o/r"},
+		{"repo", "view", "https://evil.example/o/r"},
+		{"repo", "view", "--", "evil.example/o/r"},
+	} {
+		t.refused(plain, args...)
+	}
+	for _, c := range []struct {
+		want string
+		args []string
+	}{
+		{" [pr] [view] [1] [-R] [github.com/o/r]", []string{"pr", "view", "1", "-R", "github.com/o/r"}},
+		{" [pr] [view] [1] [-R] [https://github.com/o/r]", []string{"pr", "view", "1", "-R", "https://github.com/o/r"}},
+		{" [repo] [view] [github.com/o/r]", []string{"repo", "view", "github.com/o/r"}},
+		{" [repo] [view] [r]", []string{"repo", "view", "r"}},
+		// A colon in a flag's value names no host.
+		{" [pr] [list] [-R] [github.com/o/r] [--search] [is:open review:required]", []string{"pr", "list", "--search", "is:open review:required"}},
+	} {
+		t.passed(plain, c.want, c.args...)
 	}
 }
 
