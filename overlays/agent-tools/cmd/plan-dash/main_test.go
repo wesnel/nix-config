@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
@@ -90,7 +91,7 @@ func setUp(t *testing.T) (context.Context, string) {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "bin")
 	os.MkdirAll(bin, 0o755)
-	os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGh), 0o755)
+	exefile.Write(filepath.Join(bin, "gh"), fakeGh)
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"plans": {"dir": "`+filepath.Join(t.TempDir(), "agents")+`", "host": "box"}}`), 0o644)
 	state := t.TempDir()

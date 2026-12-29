@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
@@ -90,7 +91,7 @@ func TestRun(t *testing.T) {
 		t.Parallel()
 		bin := t.TempDir()
 		fake := "#!/bin/sh\necho fake git \"$#\"\necho fake >&2\n"
-		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o755); err != nil {
+		if err := exefile.Write(filepath.Join(bin, "git"), fake); err != nil {
 			t.Fatal(err)
 		}
 		ctx := env.With(t.Context(), env.New(t.TempDir(), "PATH="+bin))

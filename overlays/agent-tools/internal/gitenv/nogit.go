@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // callsVar names the variable that, set to an absolute path, makes the
@@ -75,22 +77,27 @@ func writeBan(dir, calls string) error {
 // since a child of the test binary writes it again while the parent may be
 // running it.
 func place(dir, name, content string, perm os.FileMode) error {
-	f, err := os.CreateTemp(dir, name+"-*")
+	err := exefile.WithoutForks(func() error {
+		f, err := os.CreateTemp(dir, name+"-*")
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err == nil {
+			err = os.Chmod(f.Name(), perm)
+		}
+		if err == nil {
+			err = os.Rename(f.Name(), filepath.Join(dir, name))
+		}
+		if err != nil {
+			os.Remove(f.Name())
+		}
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("gitenv: writing the banned git: %w", err)
-	}
-	_, err = f.WriteString(content)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(f.Name(), perm)
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), filepath.Join(dir, name))
-	}
-	if err != nil {
-		os.Remove(f.Name())
 		return fmt.Errorf("gitenv: writing the banned git: %w", err)
 	}
 	return nil

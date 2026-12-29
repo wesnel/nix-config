@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/gitenv"
@@ -48,7 +49,7 @@ func TestRun(t *testing.T) {
 		return env.With(git.Fake(t.Context(), gittest.Script(t, replies...)), e)
 	}
 	fake := filepath.Join(dir, "emacsclient")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '\"*agent-spawn: codex repo*\"\\n'\n"), 0o700); err != nil {
+	if err := exefile.Write(fake, "#!/bin/sh\nprintf '\"*agent-spawn: codex repo*\"\\n'\n"); err != nil {
 		t.Fatal(err)
 	}
 	config := filepath.Join(dir, "config", "agent-tools", "config.json")

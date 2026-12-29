@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/gh"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/gitgrant"
@@ -185,8 +186,8 @@ func newMCPFixture(t *testing.T) *mcpFixture {
 	}
 	f.repo = repo
 	bin, home, tmp := t.TempDir(), t.TempDir(), t.TempDir()
-	os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGh), 0o755)
-	os.WriteFile(filepath.Join(bin, "claude"), []byte(fakeClaude), 0o755)
+	exefile.Write(filepath.Join(bin, "gh"), fakeGh)
+	exefile.Write(filepath.Join(bin, "claude"), fakeClaude)
 	config := filepath.Join(t.TempDir(), "config.json")
 	os.WriteFile(config, []byte(`{"bots": {"copilot": {"login": "^copilot", "request": {"reviewer": "@copilot"}}}}`), 0o644)
 	planConfig := plans.Config{Dir: filepath.Join(t.TempDir(), "agents"), Host: "box"}

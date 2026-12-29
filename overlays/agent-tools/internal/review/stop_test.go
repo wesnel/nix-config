@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wesnel/agent-tools/internal/exefile"
 )
 
 // forkingCodex stands in for `codex`: its sandbox prints $FAKE_HEAD, as the
@@ -42,7 +44,7 @@ func TestCodexStoppedWhileForking(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, false)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(forkingCodex), 0o755); err != nil { //nolint:gosec // the test's own codex
+	if err := exefile.Write(filepath.Join(bin, "codex"), forkingCodex); err != nil {
 		t.Fatal(err)
 	}
 	f.setenv("PATH", bin+string(os.PathListSeparator)+f.env.Get("PATH"))

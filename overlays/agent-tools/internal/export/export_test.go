@@ -16,6 +16,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/agentplans"
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/record"
 )
@@ -108,7 +109,7 @@ func fakeGitHub(t *testing.T) context.Context {
 	os.WriteFile(answer, []byte(reply), 0o644)
 	script := "#!/bin/sh\nif [ \"$1 $2\" != \"api graphql\" ]; then exit 64; fi\n" +
 		"if [ -n \"$FAKE_GH_FAIL\" ]; then echo 'fake gh: down' >&2; exit 1; fi\ncat " + answer + "\n"
-	os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755)
+	exefile.Write(filepath.Join(bin, "gh"), script)
 	e := env.Process()
 	e = e.Set("PATH="+bin+string(os.PathListSeparator)+e.Get("PATH"), "FAKE_GH_FAIL=", "XDG_STATE_HOME="+t.TempDir())
 	writeRecords(t, e)
