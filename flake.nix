@@ -1837,6 +1837,51 @@
           touch $out
         '';
 
+      # The claudeMcpServers activation of this system's machine, the
+      # devbox on x86_64-linux and the ngrok Mac on aarch64-darwin, with the
+      # MCP proxy on and off, run in a home of its own: it registers
+      # agent-ops mcp as the stdio server agent_ops, with the trash-scratch
+      # path, a review loop's variables and the spawn depth each with an
+      # empty default, and the two-hour timeout; it keeps the state file's
+      # other settings and servers, makes the file, readable by its owner
+      # alone, where there is none, writes nothing on a dry run and nothing
+      # new on a second; and the server started from that entry lists its
+      # tools, trash_scratch among them.
+      checks.${
+        if system == "x86_64-linux" || system == "aarch64-darwin"
+        then "claude-mcp"
+        else null
+      } = let
+        username = darwinSystems.ngrok.username;
+        noProxy = {wgn.home.mcp-proxy.enable = pkgs.lib.mkForce false;};
+        homes =
+          if system == "aarch64-darwin"
+          then {
+            proxy = self.darwinConfigurations.ngrok.config.home-manager.users.${username};
+            plain =
+              (self.darwinConfigurations.ngrok.extendModules {
+                modules = [{home-manager.users.${username} = noProxy;}];
+              }).config.home-manager.users.${
+                username
+              };
+          }
+          else {
+            proxy = self.homeConfigurations.devbox.config;
+            plain = (self.homeConfigurations.devbox.extendModules {modules = [noProxy];}).config;
+          };
+      in
+        assert pkgs.lib.assertMsg (homes.proxy.wgn.home.mcp-proxy.enable && !homes.plain.wgn.home.mcp-proxy.enable)
+        "claude-mcp: the check needs one home with the MCP proxy and one without";
+          pkgs.runCommand "claude-mcp" {
+            proxyActivation = homes.proxy.home.activation.claudeMcpServers.data;
+            plainActivation = homes.plain.home.activation.claudeMcpServers.data;
+            passAsFile = ["proxyActivation" "plainActivation"];
+          } ''
+            ${pkgs.lib.getExe' nixChecks "claude-mcp-tests"} -activation "$proxyActivationPath" -proxy
+            ${pkgs.lib.getExe' nixChecks "claude-mcp-tests"} -activation "$plainActivationPath"
+            touch $out
+          '';
+
       # The Claude Code settings the ngrok Mac's home configuration writes
       # hold the permission rules beside the guard: bypass mode off; MCP
       # denials only by claude.ai connector name, never of the connectors

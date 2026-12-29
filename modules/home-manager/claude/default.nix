@@ -950,7 +950,7 @@ in {
         autoMode.hard_deny = [
           "$defaults"
           "Reading credentials: SSH or GPG private keys, agents' logins, keychain items, tokens on disk, or the environment's secrets."
-          "Pushing to GitHub, or changing anything there (pull requests, issues, comments, reviews, releases, settings), other than through `agent-pr`."
+          "Pushing to GitHub, or changing anything there (pull requests, issues, comments, reviews, releases, settings), other than through `agent-pr` or the `agent_ops` server's `agent_pr` tools, which run it."
           "Running anything as host root: sudo, doas, su, or an administrator prompt. Guest root through the configured debug MCP endpoint is preapproved."
           "Changing an agent's settings or hooks, or the guard's config: Claude Code's or Codex's settings and hooks files, or agent-tools/config.json; or turning hooks or permission checks off."
           "Publishing a package, container image or release."
@@ -1266,27 +1266,57 @@ in {
 
     # User-scoped servers live in ~/.claude.json, which Claude Code rewrites
     # constantly, so these entries are merged in on every switch rather than
-    # owned. headersHelper reads the token when Claude Code connects.
-    (mkIf mcpProxy.enable {
-      home.activation.claudeMcpServers = lib.hm.dag.entryAfter ["writeBoundary" "mcpProxyToken"] ''
+    # owned, into a file made here, readable by its owner alone, where
+    # Claude Code has not run yet.
+    #
+    # agent_ops is agent-ops mcp under the name the guard and the
+    # permission rules know its tools by (OpsServer in agent-tools'
+    # internal/guard, `mcp__agent_ops__*`): the GitHub, review, plan,
+    # worktree and trash commands the sandbox confines. Claude Code starts
+    # it outside the sandbox and expands `${VAR:-}` in env from its own
+    # environment: a review loop's variables, which agent-pr holds its
+    # writes to, and the spawn depth agent_spawn counts from, each empty
+    # outside one, which the server reads as unset. Without the empty
+    # default the text itself would reach the server as a value.
+    # AGENT_OPS_TRASH_SCRATCH is what makes the server offer trash_scratch.
+    # timeout, in milliseconds, covers an agent-review run of several
+    # reviewers.
+    #
+    # The proxy's endpoints join it where the proxy is enabled;
+    # headersHelper reads the token when Claude Code connects.
+    {
+      home.activation.claudeMcpServers = lib.hm.dag.entryAfter (["writeBoundary"] ++ optional mcpProxy.enable "mcpProxyToken") ''
         state="$HOME/.claude.json"
-        servers=${escapeShellArg (builtins.toJSON (mapAttrs (_: path: {
-            type = "http";
-            url = mcpProxy.url + path;
-            inherit (mcpProxy) headersHelper;
-          })
-          mcpProxy.endpoints))}
+        servers=${escapeShellArg (builtins.toJSON (optionalAttrs mcpProxy.enable (mapAttrs (_: path: {
+              type = "http";
+              url = mcpProxy.url + path;
+              inherit (mcpProxy) headersHelper;
+            })
+            mcpProxy.endpoints)
+          // {
+            agent_ops = {
+              type = "stdio";
+              command = getExe' config.wgn.home.llm.agentTools "agent-ops";
+              args = ["mcp"];
+              env = {
+                AGENT_OPS_TRASH_SCRATCH = getExe' trashScratch "trash-scratch";
+                PR_LOOP_SESSION = "\${PR_LOOP_SESSION:-}";
+                PR_LOOP_PUSH = "\${PR_LOOP_PUSH:-}";
+                AGENT_SPAWN_DEPTH = "\${AGENT_SPAWN_DEPTH:-}";
+              };
+              timeout = 7200000;
+            };
+          }))}
 
-        if [ ! -e "$state" ]; then
-          verboseEcho "$state does not exist yet; the MCP proxy is registered at the next switch after Claude Code first runs."
-        elif merged=$(${pkgs.jq}/bin/jq --argjson servers "$servers" '.mcpServers = ((.mcpServers // {}) + $servers)' "$state"); then
-          if [ "$merged" != "$(cat "$state")" ] && [ -z "''${DRY_RUN:-}" ]; then
-            printf '%s\n' "$merged" > "$state"
+        if [ -e "$state" ]; then current=$(cat "$state"); else current=; fi
+        if merged=$(printf '%s' "$current" | ${pkgs.jq}/bin/jq -n --argjson servers "$servers" '(first(inputs) // {}) | .mcpServers = ((.mcpServers // {}) + $servers)'); then
+          if [ "$merged" != "$current" ] && [ -z "''${DRY_RUN:-}" ]; then
+            (umask 077 && printf '%s\n' "$merged" > "$state")
           fi
         else
-          warnEcho "$state is not valid JSON, so the MCP proxy was not registered with Claude Code."
+          warnEcho "$state is not valid JSON, so no MCP server was registered with Claude Code."
         fi
       '';
-    })
+    }
   ]);
 }

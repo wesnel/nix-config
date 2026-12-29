@@ -27,14 +27,14 @@ import (
 )
 
 // The mcp subcommand serves the GitHub, review and plan operations a Codex
-// session cannot run in its sandbox, which denies the gh login and the
-// reviewers' credentials to its commands, as tools of a stdio MCP server
-// Codex starts as a process of its own, outside that sandbox. Each tool
-// runs a GitHub read or one agent-pr, agent-review or agent-plan command
-// from typed arguments: no tool takes a shell line, gh arguments or
-// argv. The operations read the gh login themselves, as they do on the
-// command line, and print what they print there. Codex preapproves the
-// audited read tools and routine plan tools from their JSON catalogues.
+// or Claude Code session cannot run in its sandbox, which denies the gh
+// login and the reviewers' credentials to its commands, as tools of a
+// stdio MCP server the harness starts as a process of its own, outside
+// that sandbox. Each tool runs a GitHub read or one agent-pr, agent-review
+// or agent-plan command from typed arguments: no tool takes a shell line,
+// gh arguments or argv. The operations read the gh login themselves, as
+// they do on the command line, and print what they print there. Each
+// harness preapproves the tools approved-tools.json classes for it.
 
 // mcpParam is one argument of a tool.
 type mcpParam struct {
