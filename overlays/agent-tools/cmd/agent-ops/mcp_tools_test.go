@@ -367,7 +367,7 @@ func TestPlanVisualTape(t *testing.T) {
 
 	t.Run("passes a tape in the worktree to agent-plan", func(t *testing.T) {
 		t.Parallel()
-		args, _, err := visual.check(map[string]any{
+		args, _, err := visual.check(t.Context(), map[string]any{
 			"worktree": worktree, "plan": "grow", "branch": "feature", "caption": "The status table", "tape": "demo.tape",
 		})
 		if err != nil {
@@ -381,7 +381,7 @@ func TestPlanVisualTape(t *testing.T) {
 
 	t.Run("refuses a tape outside the worktree", func(t *testing.T) {
 		t.Parallel()
-		_, _, err := visual.check(map[string]any{
+		_, _, err := visual.check(t.Context(), map[string]any{
 			"worktree": worktree, "plan": "grow", "branch": "feature", "caption": "The status table",
 			"tape": filepath.Join(root, "outside.tape"),
 		})

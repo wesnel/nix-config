@@ -702,7 +702,7 @@ func TestSignResultTool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.args["worktree"] = worktree
-			args, _, err := tool.check(tc.args)
+			args, _, err := tool.check(t.Context(), tc.args)
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("took %v as %q", tc.args, tool.argv(args))

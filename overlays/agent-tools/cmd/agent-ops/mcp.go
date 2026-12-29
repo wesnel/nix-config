@@ -390,7 +390,7 @@ func (t mcpTool) schema() map[string]any {
 // resolved, or why the tool cannot take them. Non-literal strings may not
 // start with -, which a command would read as a flag; a file must lie in
 // the worktree once its links are followed.
-func (t mcpTool) check(raw map[string]any) (mcpArgs, string, error) {
+func (t mcpTool) check(ctx context.Context, raw map[string]any) (mcpArgs, string, error) {
 	params := map[string]mcpParam{}
 	for _, p := range t.params {
 		params[p.name] = p
@@ -416,7 +416,7 @@ func (t mcpTool) check(raw map[string]any) (mcpArgs, string, error) {
 		if !ok {
 			return nil, "", fmt.Errorf("%s takes no argument %s; it takes %s", t.name, name, strings.Join(t.names(), ", "))
 		}
-		value, err := p.value(v, worktree)
+		value, err := p.value(ctx, v, worktree)
 		if err != nil {
 			return nil, "", fmt.Errorf("%s: %w", name, err)
 		}
@@ -443,7 +443,7 @@ func (t mcpTool) names() []string {
 }
 
 // value is v as p takes it.
-func (p mcpParam) value(v any, worktree string) (any, error) {
+func (p mcpParam) value(ctx context.Context, v any, worktree string) (any, error) {
 	switch p.kind {
 	case number:
 		n, ok := v.(float64)
@@ -479,12 +479,12 @@ func (p mcpParam) value(v any, worktree string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return worktreeFile(s, worktree)
+		return worktreeFile(ctx, s, worktree)
 	}
 	return p.plain(v)
 }
 
-func worktreeFile(s, worktree string) (string, error) {
+func worktreeFile(ctx context.Context, s, worktree string) (string, error) {
 	if !filepath.IsAbs(s) {
 		s = filepath.Join(worktree, s)
 	}
@@ -757,7 +757,7 @@ func callTool(ctx context.Context, name string, raw map[string]any, threadID str
 // the command failed or refused, not where its status reports a finding, a
 // timeout or checks that never ran (3 and 4).
 func (t mcpTool) call(ctx context.Context, raw map[string]any, threadID string) map[string]any {
-	args, worktree, err := t.check(raw)
+	args, worktree, err := t.check(ctx, raw)
 	if err != nil {
 		return refused(err)
 	}
