@@ -36,7 +36,7 @@ It prints JSON naming the `buffer`, `harness`, `dir` and `depth`; tell the
 operator the buffer's name. For Claude it adds `session`, the `id` and
 `name` the child runs under; message it as AGENTS.md says. A Codex
 child's ID is the `codex:` entry its `agent-plan new` or `agent-plan set
-PLAN SESSIONS` adds to that plan's SESSIONS; have your prompt name which it runs. It refuses, before Emacs is reached, a directory
-outside your repository, an empty prompt, and a session already at spawn
-depth 2: a session it started may start one more. On a refusal, or when no
-Emacs server answers, give the operator the prompt in your report instead.
+PLAN SESSIONS` adds to that plan's SESSIONS; have your prompt name which it
+runs. A session it started may start one more, and that one none. On a
+refusal, or when no Emacs server answers, give the operator the prompt in
+your report instead.

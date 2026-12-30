@@ -5,11 +5,11 @@ description: Amend or rewrite a branch that has dependent branches stacked on it
 
 # Restacking dependent branches
 
-Rewriting a branch orphans every branch stacked on it. The children still point at
-the *old* commits, so they must be replayed onto the new tip. `git rebase --onto`
-needs each child's **fork point**, where it left the parent, as the exclusive
-lower bound, which is why it has to be recorded before the parent is rewritten:
-afterwards `git merge-base` no longer finds it.
+Rewriting a branch leaves its children on the *old* commits, so they must be
+replayed onto the new tip. `git rebase --onto` needs each child's **fork
+point**, where it left the parent, as the exclusive lower bound: record it
+before the parent is rewritten, since afterwards `git merge-base` no longer
+finds it.
 
 ## Procedure
 
@@ -41,9 +41,8 @@ Record them again before every later change to the parent.
 **2. Confirm the parent is checked out, and make the change there.**
 
 **3. Fold the change into the commit that owns it**, unsigned, as the
-`signing-pass` skill's Commits says, and confirm `git rev-parse HEAD` moved.
-An unchanged SHA means the commit failed: run nothing destructive until it
-has landed.
+`signing-pass` skill's Commits says, and go on only once `git rev-parse HEAD`
+has moved.
 
 **4. Replay each fork tip once.** `--update-refs` moves every branch between the
 parent and the tip along with it, so a chain of many branches takes one rebase:
@@ -54,9 +53,8 @@ git -c commit.gpgsign=false rebase --update-refs --onto <parent-branch> refs/for
 
 `<child>` is the branch on that fork directly above the parent. Forks that
 start at the same parent each get their own rebase, each with its own child's
-fork point. Always take it from the record, never from a parent tip remembered
-from earlier: a tip from before an extra fixup on the parent leaves that fixup
-in the range, and the rebase can replay it onto the new parent as a duplicate.
+fork point. Always take it from the record: an older parent tip leaves a later
+fixup in the range, which the rebase can replay as a duplicate.
 
 `--update-refs` silently skips a branch checked out in another worktree, such
 as each PR's worktree during a review loop. When the stack's
@@ -65,8 +63,7 @@ in the worktree that has it, onto its own parent from its own recorded fork
 point. Either way, check afterwards that every branch in the stack moved.
 
 **5. Validate every branch independently.** First check that each branch differs
-from its backup only in the files you meant to change, which catches a bad
-conflict resolution anywhere in the replay:
+from its backup only in the files you meant to change:
 
 ```bash
 for b in <every branch in the stack>; do
@@ -74,29 +71,21 @@ for b in <every branch in the stack>; do
 done
 ```
 
-A rebase that applies cleanly can still produce a broken tree, so check each
-branch out, build and test it, and search it for unresolved `<<<<<<<`
-markers.
+Then check each branch out, build and test it, and search it for unresolved
+`<<<<<<<` markers.
 
 **6. Hand over for the signing pass**, which also pushes, as one command that
 names every fork tip, as the `signing-pass` skill's Handing over says.
 Once everything is pushed, the backups can go:
 `git for-each-ref --format='%(refname)' refs/backup/ refs/fork-point/ | xargs -n1 git update-ref -d`.
 
-## Resolving conflicts in a restack
-
-The parent's new content is `HEAD`/`--ours`; the child's commit being replayed is
-`--theirs`. Two patterns recur:
-
-- **The child re-adds something the parent removed.** If the parent deleted or
-  relocated content deliberately, drop the child's copy — do not resurrect it
-  because the conflict presented it.
-- **Both added adjacent content.** Usually both belong: merge them, then
-  re-read the result in full.
+In a conflict, the parent's new content is `--ours` and the child's commit
+being replayed is `--theirs`. Where the child re-adds something the parent
+deliberately deleted or moved, drop the child's copy.
 
 ## Afterwards
 
-Stacked pull requests keep their bases across the signing pass's push, but if the upstream
-branch was deleted (merged), each base needs retargeting — the parent to the
-default branch, children to the parent. That is a forge operation, so confirm
-before doing it.
+Stacked pull requests keep their bases across the signing pass's push, but if
+the upstream branch was deleted (merged), each base needs retargeting: the
+parent to the default branch, children to the parent. That is a forge
+operation, so confirm before doing it.

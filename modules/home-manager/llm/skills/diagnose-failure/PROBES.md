@@ -46,17 +46,16 @@ tools and adjusting guest tracing settings. Host permissions still apply.
    probe setup failures separately from the program's failure.
 4. Keep each debugger session inside its job. Cancel with
    `lima_dev_job_cancel` on `debug` and check the resulting job status;
-   report cleanup failures. Guest root can escape guest process controls,
-   so cleanup is convenience, while the VM's host isolation is the boundary.
-   Coordinate use of the shared guest: import refuses while a job runs.
+   report cleanup failures. The guest is shared: import refuses while a job
+   runs.
 
 The guest has no host mounts or forwarded credentials and uses restricted
 HTTPS egress. Use fixtures instead of production credentials or live
 customer payloads. Read only the needed lines of captured output; raw
 traces, debugger locals and core dumps can contain secrets. Leave bulky
 captures inside the guest, outside the imported checkout, and report only
-redacted evidence. Guest state persists across stop/start; it is not a
-fresh environment until the operator recreates it with `lima-debug`.
+redacted evidence. Guest state persists until the operator recreates the
+guest with `lima-debug`.
 
 ## Capability check
 
@@ -78,9 +77,8 @@ sudo -n bpftrace -l 'tracepoint:syscalls:sys_enter_openat'
 Missing BTF, tracepoints or perf events is a failed capability check, not
 evidence that the program made no calls. Root cannot provide a PMU the
 hypervisor does not expose. Use software CPU sampling when hardware
-counters are unavailable. Install `rr` only when needed, run `rr record
-/bin/true` and replay it before attempting the failing workload; retain
-ordinary debugger probes when recording is unsupported.
+counters are unavailable. Before recording the failing workload with `rr`,
+install it, and record and replay `/bin/true`.
 
 ## Bounded recipes
 
@@ -93,9 +91,6 @@ For failed OS interactions, follow children and include syscall durations:
 capture_dir=$(mktemp -d)
 strace -f -tt -T -s 128 -e trace=file,process,network -o "$capture_dir/probe.strace" ./program
 ```
-
-Inspect the operations near the failure, not every expected `ENOENT` from
-library or configuration lookup. Tracing only the parent misses child work.
 
 For CPU stacks, start with a software event that works without a PMU:
 
@@ -132,10 +127,8 @@ go test -c -gcflags='all=-N -l' -o "$capture_dir/probe.test" ./pkg
 printf 'break example.org/project/pkg.Function\ncontinue\nargs\nlocals\nbt\ngoroutines\nexit\n' | dlv exec "$capture_dir/probe.test" --allow-non-terminal-interactive -- -test.run '^TestName$'
 ```
 
-Choose a breakpoint reached by the failing invocation. A conditional
-breakpoint or watchpoint often answers the question in one stop. For
-repeated machine-driven inspection, Delve supports headless JSON-RPC and
-DAP; bind it to guest loopback and keep server and client in the same job.
+Delve's headless JSON-RPC and DAP servers suit repeated inspection by a
+program: bind one to guest loopback, its client in the same job.
 
 For a native failure, use batch GDB:
 
@@ -144,10 +137,7 @@ gdb -q -batch -ex 'set pagination off' -ex run -ex 'thread apply all bt' -ex 'in
 ```
 
 For wrong state without a crash, set a breakpoint or watchpoint before
-`run`. LLDB has the equivalent batch `-o` command interface. Use native
-`lldb-mcp` only after verifying the installed package supplies it and a
-session can actually stop at a breakpoint; an upstream feature description
-does not establish availability in this environment.
+`run`. LLDB has the equivalent batch `-o` command interface.
 
 The probe is complete when its observation supports or rejects the named
 hypothesis. Record the command, relevant output, build identity and any
