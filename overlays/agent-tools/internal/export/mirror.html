@@ -77,8 +77,9 @@ Read from {{.Sources}} locally available plan sources. Other hosts reflect recei
 {{end}}{{range .Plans}}<article><h2>{{.Title}}</h2>
 <p class="meta">{{template "badge" .Status}} {{.ID}} · {{.Host}}{{if .Workstream}} · {{.Workstream}}{{end}}
 {{if .Updated}}{{.Source}}: {{.Updated}}{{else}}Source freshness unknown{{end}}</p>
-{{if .Collapsed}}<p>{{.Counts}}</p>{{else}}<h3>Open items ({{len .Items}})</h3>
+{{with .PullRequests}}<p>Pull requests: {{range $i, $pr := .}}{{if $i}}, {{end}}<a href="{{$pr.URL}}">{{$pr.Name}}</a>{{end}}</p>
+{{end}}{{if .Collapsed}}<p>{{.Counts}}</p>{{else}}<h3>Open items ({{len .Items}})</h3>
 <ul>{{range .Items}}<li><b>{{.ID}}</b> {{.Title}} <i>{{.Kind}}{{if .Part}} · {{.Part}}{{end}}{{if .Scheduled}} · Scheduled: {{.Scheduled}} (source host local time){{end}}</i>
 {{end}}</ul>{{end}}</article>
-{{else}}{{if not .More}}<p>No open items.</p>{{end}}{{end}}<footer>Read-only snapshot. Each plan lists the items agent-plan open lists for it{{if .Omitted}}, the older only their counts, and the oldest are not shown{{else if .More}}, and the oldest only their counts{{end}}; known secret shapes are redacted. Publication does not establish source freshness.</footer></main></body></html>
+{{else}}{{if not .More}}<p>No open items.</p>{{end}}{{end}}<footer>Read-only snapshot. Each plan links the pull requests it records, whether open or not, and lists the items agent-plan open lists for it{{if .Omitted}}, the older counts in place of items, and the oldest are not shown{{else if .More}}, and the oldest counts in place of items{{end}}; known secret shapes are redacted. Publication does not establish source freshness.</footer></main></body></html>
 {{end}}

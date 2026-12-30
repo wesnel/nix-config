@@ -22,10 +22,11 @@ import (
 // every host's open items when planFile is empty. It reads local sources
 // only, and redacts known secret shapes. One plan's page is refused over
 // agentplans.MaxSnapshot. The aggregate names each plan Open refused
-// in place of its items. The aggregate lists each plan's
-// Plan.OpenItems; where that is over agentplans.MaxSnapshot, the fewest
-// oldest plans that bring it within show only their counts, and a line
-// says how many items those hold and that agent-plan open lists them.
+// in place of its items. The aggregate links each plan's Plan.PullRequests
+// and lists its Plan.OpenItems; where that is over agentplans.MaxSnapshot,
+// the fewest oldest plans that bring it within show their counts in place
+// of their items, and a line says how many items those hold and that
+// agent-plan open lists them.
 // Where every plan shown by its counts is still over, the fewest oldest
 // plans that bring it within are left out too, and that line says how many.
 func Mirror(ctx context.Context, c plans.Config, planFile string, now time.Time) ([]byte, error) {
@@ -87,8 +88,8 @@ func renderMirror(doc mirrorDocument) ([]byte, error) {
 type mirrorDocument struct {
 	Title, Collected, Host string
 	Sources                int
-	// More counts the open items of the plans shown by their counts alone
-	// or left out, and Omitted the plans left out.
+	// More counts the open items of the plans that show counts in place of
+	// items or are left out, and Omitted the plans left out.
 	More, Omitted int
 	// Unreadable names the plans that Open refused, as agent-plan open
 	// lists them.
@@ -123,7 +124,7 @@ func (doc mirrorDocument) fitted() mirrorDocument {
 	return fewest(doc.collapse)
 }
 
-// collapse is doc with its last k plans shown by their counts alone.
+// collapse is doc with its last k plans showing counts in place of items.
 func (doc mirrorDocument) collapse(k int) mirrorDocument {
 	doc.Plans = slices.Clone(doc.Plans)
 	for i := len(doc.Plans) - k; i < len(doc.Plans); i++ {
@@ -142,6 +143,7 @@ func (doc mirrorDocument) omit(k int) mirrorDocument {
 
 type mirrorPlan struct {
 	ID, Title, Status, Host, Updated, Source, Workstream string
+	PullRequests                                         []plans.PullRequestLink
 	// Items are the plan's Plan.OpenItems, and Counts their number by kind,
 	// which a Collapsed plan shows in their place.
 	Items     []mirrorItem
@@ -188,6 +190,15 @@ func mirrorPlanOf(ctx context.Context, c plans.Config, p plans.Plan, titles map[
 		ws.Title = titles[ws.ID]
 	}
 	out.Workstream = mirrorText(ws.Title)
+	prs, err := p.PullRequests()
+	if err != nil {
+		return out, err
+	}
+	for _, pr := range prs {
+		if hideSecrets(pr.Name) == pr.Name {
+			out.PullRequests = append(out.PullRequests, pr)
+		}
+	}
 	timings, err := p.ItemTiming()
 	if err != nil {
 		return out, err

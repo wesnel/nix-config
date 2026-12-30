@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -154,6 +155,35 @@ func parsePR(s string) (pullRequest, bool) {
 
 func (pr pullRequest) url() string {
 	return "https://github.com/" + pr.repo + "/pull/" + pr.number
+}
+
+// PullRequestLink is a pull request's name, OWNER/NAME#N, and its URL.
+type PullRequestLink struct{ Name, URL string }
+
+// PullRequests are the pull requests that the PULL_REQUESTS of the plan's
+// file and its parts' files name, each once whatever its letter case, in that
+// order. A value that is not a GitHub pull request is left out.
+func (p Plan) PullRequests() ([]PullRequestLink, error) {
+	files, err := p.files()
+	if err != nil {
+		return nil, err
+	}
+	var links []PullRequestLink
+	for _, f := range files {
+		props, err := planHeading(f)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range strings.Fields(props["PULL_REQUESTS"]) {
+			pr, ok := parsePR(v)
+			link := PullRequestLink{Name: pr.repo + "#" + pr.number, URL: pr.url()}
+			listed := slices.ContainsFunc(links, func(l PullRequestLink) bool { return strings.EqualFold(l.Name, link.Name) })
+			if ok && !listed {
+				links = append(links, link)
+			}
+		}
+	}
+	return links, nil
 }
 
 // checkDigest refuses text that is not a demo digest as the demo-digest

@@ -38,6 +38,39 @@ func TestMirror(t *testing.T) {
 			}
 		}
 	})
+	t.Run("aggregate links the pull requests of a plan and its parts once each", func(t *testing.T) {
+		t.Parallel()
+		c, p := mirrorFixture(t)
+		if _, err := p.AddEntry(plans.EntryOptions{Section: "Distribution", Title: "Ready part"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.New(outside(t), plans.NewOptions{Title: "Part", Parent: p.File(), Part: "P1"}, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Followup(plans.FollowupOptions{Title: "Open followup", FoundIn: "P1"}, day); err != nil {
+			t.Fatal(err)
+		}
+		pullRequests(t, p, "", "https://github.com/o/r/pull/7", "https://example.com/o/r/pull/8", "https://github.com/o/"+fakeToken+"/pull/10")
+		pullRequests(t, p, "P1", "https://github.com/O/R/pull/7/", "o/part#9")
+		data, err := Mirror(outside(t), c, "", day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(data)
+		for _, want := range []string{`<a href="https://github.com/o/r/pull/7">o/r#7</a>`, `<a href="https://github.com/o/part/pull/9">o/part#9</a>`} {
+			if n := strings.Count(got, want); n != 1 {
+				t.Errorf("%s is shown %d times, want once", want, n)
+			}
+		}
+		if n := strings.Count(got, "<a "); n != 2 {
+			t.Errorf("the page has %d links, want 2", n)
+		}
+		for _, absent := range []string{"example.com", "SENTINEL"} {
+			if strings.Contains(got, absent) {
+				t.Errorf("exposed %q", absent)
+			}
+		}
+	})
 	t.Run("aggregate revision tracks open items rather than collection", func(t *testing.T) {
 		c, p := mirrorFixture(t)
 		if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Title: "Later work"}, day); err != nil {
@@ -118,6 +151,7 @@ func TestMirror(t *testing.T) {
 				fmt.Fprintf(&followups, "*** TODO Plan %d followup %d %s\n:PROPERTIES:\n:CUSTOM_ID: F%d\n:END:\n", i, j, strings.Repeat("x", 250), j)
 			}
 			under(t, p.File(), "** Follow-ups", followups.String())
+			pullRequests(t, p, "", fmt.Sprintf("https://github.com/o/r/pull/%d", i+1))
 		}
 		data, err := Mirror(outside(t), c, "", day.Add(time.Hour))
 		if err != nil {
@@ -127,7 +161,7 @@ func TestMirror(t *testing.T) {
 		if len(data) > 262144 {
 			t.Errorf("aggregate is %d bytes, over 256 KiB", len(data))
 		}
-		for _, want := range []string{"Plan 0 work", "400 open items", "Plan 1 followup 1 ", "Plan 2 followup 400 ", "400 more: agent-plan open"} {
+		for _, want := range []string{"Plan 0 work", ">o/r#1</a>", "400 open items", "Plan 1 followup 1 ", "Plan 2 followup 400 ", "400 more: agent-plan open"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("missing %q", want)
 			}
@@ -350,6 +384,13 @@ func under(t *testing.T, file, heading, text string) {
 		t.Fatalf("%s has no %q", file, heading)
 	}
 	os.WriteFile(file, []byte(edited), 0o644)
+}
+
+func pullRequests(t *testing.T, p plans.Plan, part string, values ...string) {
+	t.Helper()
+	if err := p.SetProperty(part, "PULL_REQUESTS", values, day); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mirrorFixture(t *testing.T) (plans.Config, plans.Plan) {
