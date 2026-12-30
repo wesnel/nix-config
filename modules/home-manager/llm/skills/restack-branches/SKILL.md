@@ -13,23 +13,11 @@ afterwards `git merge-base` no longer finds it.
 
 ## Procedure
 
-**0. Work in a dedicated worktree.** Any branch operation, including switching
-branches only to read a file, happens in a worktree of its own, never in the
-main clone. The main clone often holds the operator's untracked work in
-progress, and a checkout or reset there can delete it, even a plain
-`git switch` once history has been rewritten underneath it.
-
-```bash
-git worktree add <scratch>/restack --detach <parent-branch>
-agent-ops setup <scratch>/restack                  # where agent-pr is installed
-```
-
-`agent-ops setup` runs the setup command the operator configured for the
-repository, such as generating files it does not commit, and does nothing
-where none is configured. Run it again in the worktree after each checkout
-or rebase there.
-
-Stage explicit paths there too, never `git add -A`.
+Work in the parent branch's task worktree, never in the main checkout. In a
+worktree made for this, and again after each checkout or rebase there, run
+`agent-ops setup DIR` where agent-pr is installed: it runs the setup command
+the operator configured for the repository, such as generating files it does
+not commit. Write each loop below to a script file and run that file.
 
 **1. Map the stack and keep a backup of every branch.** Stacks fork, so the
 branches form a tree. For each branch, the deepest other branch that is its
@@ -40,7 +28,6 @@ branches will be replayed one at a time (step 4), record every branch's fork
 point on its own parent instead:
 
 ```bash
-git rev-parse --abbrev-ref HEAD                  # am I where I think I am?
 for c in <each child of the parent-branch>; do   # --onto needs these
   git update-ref "refs/fork-point/$c" "$(git merge-base "$c" <parent-branch>)"
 done
@@ -51,23 +38,12 @@ done
 
 Record them again before every later change to the parent.
 
-**2. Check out the parent and make the change there.** Not the child, not wherever
-the last loop left you. Edits landing on the wrong branch of a stack are painful
-to unpick.
+**2. Confirm the parent is checked out, and make the change there.**
 
-**3. Fold the change into the commit that owns it**, unsigned, and confirm it
-landed. Commit it as a fixup of that commit, folded in as the `signing-pass`
-skill's Commits says:
-
-```bash
-BEFORE=$(git rev-parse HEAD)
-git -c commit.gpgsign=false commit --fixup=<owning-commit>
-AFTER=$(git rev-parse HEAD)
-[ "$BEFORE" != "$AFTER" ] || echo "NOTHING WAS COMMITTED"
-```
-
-An unchanged SHA means the commit failed. Do not proceed, and do not run
-anything destructive.
+**3. Fold the change into the commit that owns it**, unsigned, as the
+`signing-pass` skill's Commits says, and confirm `git rev-parse HEAD` moved.
+An unchanged SHA means the commit failed: run nothing destructive until it
+has landed.
 
 **4. Replay each fork tip once.** `--update-refs` moves every branch between the
 parent and the tip along with it, so a chain of many branches takes one rebase:
@@ -98,17 +74,9 @@ for b in <every branch in the stack>; do
 done
 ```
 
-A rebase that applies cleanly can still produce a broken tree. A child may re-add
-content the parent just deleted, or reference a symbol the parent renamed, so
-build and test each branch:
-
-```bash
-for b in <every branch in the stack>; do
-  git checkout -q "$b"
-  <build/test/lint commands>
-  grep -rn '^<<<<<<<' . && echo "unresolved markers in $b"
-done
-```
+A rebase that applies cleanly can still produce a broken tree, so check each
+branch out, build and test it, and search it for unresolved `<<<<<<<`
+markers.
 
 **6. Hand over for the signing pass**, which also pushes, as one command that
 names every fork tip, as the `signing-pass` skill's Handing over says.
@@ -123,28 +91,8 @@ The parent's new content is `HEAD`/`--ours`; the child's commit being replayed i
 - **The child re-adds something the parent removed.** If the parent deleted or
   relocated content deliberately, drop the child's copy — do not resurrect it
   because the conflict presented it.
-- **Both added adjacent content.** Usually both belong; merge them rather than
-  choosing, then re-read the result in full, since Git will happily produce
-  something syntactically valid and semantically wrong.
-
-## Reordering commits without interactive rebase
-
-Interactive rebase is often unavailable. To insert a commit *before* an existing
-one on the same branch:
-
-```bash
-KEEP=$(git rev-parse HEAD)                        # the commit to end up on top
-git update-ref refs/backup/<branch> HEAD          # reachable regardless of what follows
-git reset --hard <upstream>                       # in the dedicated worktree only
-# ...make and commit (unsigned) the change that should come first...
-git -c commit.gpgsign=false cherry-pick "$KEEP"
-```
-
-Verify the replayed commit is intact before deleting the backup ref:
-
-```bash
-diff <(git show "$KEEP" --stat --format='') <(git show HEAD --stat --format='')
-```
+- **Both added adjacent content.** Usually both belong: merge them, then
+  re-read the result in full.
 
 ## Afterwards
 

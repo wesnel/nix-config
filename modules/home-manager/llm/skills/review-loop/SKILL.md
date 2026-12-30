@@ -23,18 +23,17 @@ comments are excluded from the unresolved work list, so the loop does not answer
 its own drafts.
 
 Without `PR_LOOP_SESSION=1`, use the `pull-requests` skill for ordinary
-PR assistance. Pending comments need no loop session.
+PR assistance.
 
-Commit as the `signing-pass` skill says. Every write to GitHub goes through
-`agent-pr`; when it stops a command, that is a decision for the operator, so
-stop rather than route around it. On a PR that is ready for review, every
-push, reply and review request also notifies its reviewers and code owners.
+Every write to GitHub goes through `agent-pr`. When it stops a command, that
+is a decision for the operator, so stop rather than route around it. On a PR
+that is ready for review, every push, reply and review request also notifies
+its reviewers and code owners.
 
 Every commit the loop makes is a fixup of one of the PR's own commits, one
 per review item, with the trailers the `review-change` skill's Answering
-gives. On a ready PR, `agent-pr push` takes nothing else. The signing pass
-keeps the fixups until every PR of the stack is approved at its head; the
-squash then folds them, leaving each PR only its atomic commits.
+gives. On a ready PR, `agent-pr push` takes nothing else, `amend!` and
+`squash!` included.
 
 Never change Linear, post a top-level PR comment yourself, submit a review,
 edit a PR, mark it ready for review, or merge. Put any of those you think
@@ -43,16 +42,13 @@ bot's trigger, which `agent-pr request` posts and `agent-pr end` deletes.
 
 ## Scope
 
-Each PR exists to deliver its Linear ticket. Its scope statement (Setup
-below) is its goal statement, against which every proposed change is
-measured as the `review-change` skill's goal statement says.
+A PR's scope statement (Setup below) is its goal statement, against which
+every proposed change is measured as the `review-change` skill says.
 
 The decisions of the plan the PR was written under (Setup step 4) bind it
 too. A thread asking for what one of them rejected is settled as the
 `review-change` skill's Triage says, with that decision's reason as the
-evidence: `rebut` where the reason shows the suggestion wrong for this
-code, `defer` where it puts the work outside the PR's goal. The reply
-restates the reason in words a reader of the PR alone follows. Where the
+evidence, restated in words a reader of the PR alone follows. Where the
 reason no longer holds, the thread is `needs-operator`: reopening a
 settled decision is the operator's call.
 
@@ -65,8 +61,9 @@ the selected viewer-authored PRs; pass their numbers to every command
 taking PR targets.
 
 1. `agent-pr stack` from each PR's branch. If any PR is outside the selection
-   or `linear` is false, stop and ask. If its PRs chain by their bases but GitHub's stack (`github`) is
-   null or leaves some out, run `agent-pr link` once with them, bottom first.
+   or `linear` is false, stop and ask. If its PRs chain by their bases but
+   GitHub's stack (`github`) is null or leaves some out, run `agent-pr link`
+   once with them, bottom first.
 2. Write a scope statement per PR as the Goal of a part of the plan (the
    `plan-work` skill), each command titled with the PR's number and title:
    `agent-plan part PLAN --title '#12 Add the flag'` adds the part,
@@ -77,15 +74,11 @@ taking PR targets.
    is usually in the branch name, e.g. `agent-911` is `AGENT-911`), and
    what is explicitly not this PR's job, with the lines the `plan-work`
    skill's Goal defines.
-3. Work on each PR's branch in a worktree at
-   `<main checkout>/.claude/worktrees/<branch>`, made with the
-   `git_task_worktree` tool, its `base` being `origin/<branch>`, or
-   `<branch>` where a local branch of that name
-   is at another commit, with `git config --worktree
-   commit.gpgsign false` in it. In each new worktree run `agent-ops setup`,
-   which runs the setup command the operator configured for the repository,
-   such as generating files it does not commit. If a setup fails, stop and
-   hand back its output.
+3. Work on each PR's branch in the worktree the `git_task_worktree` tool
+   returns, its `base` being `origin/<branch>`, or `<branch>` where a local
+   branch of that name is at another commit. In each new worktree run
+   `agent-ops setup`, the setup command the operator configured for the
+   repository. If it fails, stop and hand back its output.
 4. Find the plan each PR was written under, any host's. In the PR's
    worktree, run `agent-plan commits --repo OWNER/NAME --revision OID` for
    each of the PR's own commits, its `fixup!` commits left out (`git log
@@ -99,8 +92,7 @@ taking PR targets.
    for the plan, `agent-plan decisions NAME`; for a part, `agent-plan
    decisions NAME --all`, keeping the plan's own and that part's (IDs
    starting `P2.`).
-   Scope above says how they bind it. A PR whose commits no plan logged
-   has none. Keep each association's `session` too, this session's left
+   Keep each association's `session` too, this session's left
    out, for step 10 to message those AGENTS.md says you can reach; name
    the rest in the hand-back.
 5. Read each PR's discussion with `agent-pr threads <number>`.
@@ -157,18 +149,15 @@ next one starts at step 1.
    in a body, as the `review-change` skill's Triage says, against the code.
    A body finding has no thread to reply in or resolve: a fix is a fixup
    like any other, and its outcome goes in the hand-back. Draft answers
-   ineligible for public replies into the pending review and log each
-   outcome with `agent-plan log --kind finding-settled`, as the
-   `review-change` skill says. Leave submission, resolving those threads
-   and re-requesting their reviewers to the operator's GitHub UI.
+   ineligible for public replies into the pending review, and log each
+   outcome with `agent-plan log --kind finding-settled`. Leave submission,
+   resolving those threads and re-requesting their reviewers to the
+   operator's GitHub UI.
 5. **Fix.** One fixup per review item or CI failure, in the PR's worktree,
-   with the relevant tests and linters run, and a drafted public reply
-   per eligible thread
-   in the format `agent-pr reply --from` reads. A reply is read by people
-   who have never seen the loop: it links other threads by URL and commits
-   by subject, as the `review-change` skill says, and `agent-pr reply`
-   refuses one naming a thread's ID or key, a plan ID or the loop's own
-   terms.
+   with the relevant tests and linters run, and a public reply per eligible
+   thread, drafted as `review-change`'s Answering says in the format
+   `agent-pr reply --from` reads. It links other threads by URL, for a
+   reader who has never seen the loop.
 6. **Verify fixes** as the `review-change` skill's Fresh review loop says,
    using the PR's stable review item and remaining allowance across bot
    rounds. The delta is from the branch's tip at round start to the branch.
