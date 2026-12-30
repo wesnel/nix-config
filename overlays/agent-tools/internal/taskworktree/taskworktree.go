@@ -212,14 +212,8 @@ func Create(ctx context.Context, dir string, sessions Sessions, branchName, base
 			return Result{}, err
 		}
 	}
-	rel := Dir + "/" + string(b)
-	target := filepath.Join(main.path, filepath.FromSlash(rel))
-	if link := linkUnder(main.path, target); link != "" {
-		return Result{}, refusal.New("%s is a symbolic link, so the worktree %s, which this command makes "+
-			"outside the sandbox, could land outside %s; hand the operator this message, to remove the link",
-			link, target, main.path)
-	}
-	if err := (repo{g: r.g, dir: main.path}).ignore(rel); err != nil {
+	target, err := r.place(main, string(b))
+	if err != nil {
 		return Result{}, err
 	}
 	if _, err := os.Lstat(target); err == nil {
@@ -243,6 +237,19 @@ func Create(ctx context.Context, dir string, sessions Sessions, branchName, base
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// place is the path of the worktree name in the main checkout main, which
+// it makes git ignore there, refused where a link would lead it elsewhere.
+func (r repo) place(main worktree, name string) (string, error) {
+	rel := Dir + "/" + name
+	target := filepath.Join(main.path, filepath.FromSlash(rel))
+	if link := linkUnder(main.path, target); link != "" {
+		return "", refusal.New("%s is a symbolic link, so the worktree %s, which this command makes "+
+			"outside the sandbox, could land outside %s; hand the operator this message, to remove the link",
+			link, target, main.path)
+	}
+	return target, (repo{g: r.g, dir: main.path}).ignore(rel)
 }
 
 // mainCheckout is the first of trees, the main checkout git lists, where it

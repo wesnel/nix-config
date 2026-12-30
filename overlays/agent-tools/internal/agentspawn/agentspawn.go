@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,14 @@ type Request struct {
 	Harness Harness
 	Dir     string
 	Prompt  string
+	// ID, Args and Env are for Go callers that fix their values, such as
+	// review-watch; the command and the tool offer none of them, since each
+	// chooses how the session is confined. ID is the Claude session's, a
+	// new one where empty. Args go to the harness before the prompt. Env
+	// holds NAME=value entries the session starts with.
+	ID   string
+	Args []string
+	Env  []string
 }
 
 // Result is the session started: its buffer, harness, the directory it
@@ -124,6 +133,9 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 	if err := checkPrompt(req.Prompt); err != nil {
 		return Result{}, err
 	}
+	if err := checkStart(req); err != nil {
+		return Result{}, err
+	}
 	depth, err := callerDepth(env.From(ctx))
 	if err != nil {
 		return Result{}, err
@@ -134,15 +146,19 @@ func Run(ctx context.Context, cfg Config, req Request) (Result, error) {
 	}
 	name := fmt.Sprintf("*agent-spawn: %s %s*", req.Harness, filepath.Base(dir))
 	var session *Session
-	args := []string{"--", req.Prompt}
+	args := append(slices.Clone(req.Args), "--", req.Prompt)
 	if req.Harness == Claude {
-		id := uuid.New()
+		id := req.ID
+		if id == "" {
+			id = uuid.New()
+		}
 		// The directory's name tells the operator which session it is in
 		// ListAgents; the ID's start keeps two in one directory apart.
 		session = &Session{Harness: string(Claude), ID: id, Name: "spawn-" + filepath.Base(dir) + "-" + id[:8]}
 		args = append([]string{"--session-id", id, "--name", session.Name}, args...)
 	}
-	f := form(dir, program, args, string(req.Harness), name, depth+1)
+	f := form(dir, program, args, string(req.Harness), name,
+		append([]string{fmt.Sprintf("%s=%d", DepthEnv, depth+1)}, req.Env...))
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := env.Command(ctx, cfg.Emacsclient, "--socket-name="+cfg.Socket, "--alternate-editor=false",
@@ -202,6 +218,25 @@ func checkPrompt(p string) error {
 		return refusal.New("the prompt holds a NUL byte, which no program argument can")
 	case !utf8.ValidString(p):
 		return refusal.New("the prompt is not UTF-8")
+	}
+	return nil
+}
+
+// checkStart refuses an ID, Args or Env the harness could not be started
+// with as given.
+func checkStart(req Request) error {
+	if req.ID != "" && (req.Harness != Claude || !uuid.Valid(req.ID)) {
+		return refusal.New("the session ID %q is not a UUID for claude, the one harness that takes one", req.ID)
+	}
+	for _, v := range slices.Concat(req.Args, req.Env) {
+		if strings.ContainsRune(v, 0) || !utf8.ValidString(v) {
+			return refusal.New("the argument or environment entry %q holds a NUL byte or is not UTF-8", v)
+		}
+	}
+	for _, v := range req.Env {
+		if strings.IndexByte(v, '=') < 1 {
+			return refusal.New("the environment entry %q is not NAME=value", v)
+		}
 	}
 	return nil
 }
@@ -276,24 +311,27 @@ func canonical(p string) string {
 
 // form is the Lisp the server evaluates: a new buffer named after name,
 // shown in a window of the selected frame, or of a visible one, without
-// selecting it, running program with args in dir with DepthEnv set to
-// depth, in ghostel where ghostel-exec is defined and term otherwise. It
-// returns the buffer's name. Every value is quoted by lispString; nothing
-// else varies.
-func form(dir, program string, args []string, harness, name string, depth int) string {
-	quoted := make([]string, len(args))
-	for i, a := range args {
-		quoted[i] = lispString(a)
+// selecting it, running program with args in dir with vars added to its
+// environment, the first of a name winning, in ghostel where ghostel-exec
+// is defined and term otherwise. It returns the buffer's name. Every value
+// is quoted by lispString; nothing else varies.
+func form(dir, program string, args []string, harness, name string, vars []string) string {
+	quoted := func(values []string) string {
+		out := make([]string, len(values))
+		for i, v := range values {
+			out[i] = lispString(v)
+		}
+		return strings.Join(out, " ")
 	}
 	return fmt.Sprintf(formTemplate,
-		lispString(dir+"/"), lispString(program), strings.Join(quoted, " "),
-		lispString(fmt.Sprintf("%s=%d", DepthEnv, depth)), lispString(name), lispString(harness))
+		lispString(dir+"/"), lispString(program), quoted(args),
+		quoted(vars), lispString(name), lispString(harness))
 }
 
 const formTemplate = `(let* ((dir %s)
        (program %s)
        (args (list %s))
-       (process-environment (cons %s process-environment))
+       (process-environment (append (list %s) process-environment))
        (default-directory dir)
        (buffer (generate-new-buffer %s))
        (harness %s)

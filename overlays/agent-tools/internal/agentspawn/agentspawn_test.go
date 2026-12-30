@@ -179,6 +179,30 @@ func TestRun(t *testing.T) {
 			t.Errorf("a second spawn reuses the id: %+v %v", other.Session, err)
 		}
 	})
+	// The caller confines the session it starts, and knows its ID before
+	// it starts; the prompt stays the one argument after "--".
+	t.Run("starts claude with the caller's ID, arguments and environment", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		got, err := f.run(t, f.main, Request{Harness: "claude", Dir: f.linked, Prompt: "Go",
+			ID: "0d5c1f0a-0000-4000-8000-000000000001", Args: []string{"--permission-mode", "dontAsk"}, Env: []string{"A=1", "B=2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Session == nil || got.Session.ID != "0d5c1f0a-0000-4000-8000-000000000001" {
+			t.Errorf("session %+v", got.Session)
+		}
+		form := f.sent(t)[len(f.sent(t))-1]
+		for _, want := range []string{
+			`(list "--session-id" "0d5c1f0a-0000-4000-8000-000000000001" "--name" "spawn-linked-0d5c1f0a" "--permission-mode" "dontAsk" "--" "Go")`,
+			// The first entry of a name wins, so Env cannot reset the depth.
+			`(append (list "AGENT_SPAWN_DEPTH=1" "A=1" "B=2") process-environment)`,
+		} {
+			if !strings.Contains(form, want) {
+				t.Errorf("form lacks %s:\n%s", want, form)
+			}
+		}
+	})
 	// Codex takes no session ID at start: its caller finds it in the SESSIONS
 	// of the plan its prompt names.
 	t.Run("names no codex session", func(t *testing.T) {
@@ -247,6 +271,16 @@ func TestRun(t *testing.T) {
 			func(f fixture) Request { return Request{Harness: "claude", Dir: f.linked, Prompt: "a\x00b"} }, nil, "NUL"},
 		{"a prompt that is not UTF-8", func(f fixture) string { return f.main },
 			func(f fixture) Request { return Request{Harness: "claude", Dir: f.linked, Prompt: "a\xffb"} }, nil, "UTF-8"},
+		{"a session ID for codex, which takes none", func(f fixture) string { return f.main },
+			func(f fixture) Request { return Request{Harness: "codex", Dir: f.linked, Prompt: "Go", ID: "x"} }, nil, "session ID"},
+		{"an argument holding NUL", func(f fixture) string { return f.main },
+			func(f fixture) Request {
+				return Request{Harness: "claude", Dir: f.linked, Prompt: "Go", Args: []string{"a\x00b"}}
+			}, nil, "NUL"},
+		{"an environment entry with no name", func(f fixture) string { return f.main },
+			func(f fixture) Request {
+				return Request{Harness: "claude", Dir: f.linked, Prompt: "Go", Env: []string{"=1"}}
+			}, nil, "NAME=value"},
 		{"a caller at the depth limit", func(f fixture) string { return f.main },
 			func(f fixture) Request { return Request{Harness: "claude", Dir: f.linked, Prompt: "Go"} }, []string{DepthEnv + "=2"}, "depth"},
 		{"an unreadable depth", func(f fixture) string { return f.main },

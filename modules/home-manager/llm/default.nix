@@ -59,6 +59,11 @@ let
         codex = "${config.home.homeDirectory}/.local/bin/codex";
       }
       else null;
+    # Read by review-watch (internal/reviewwatch).
+    reviewWatch =
+      if config.wgn.home.review-watch.enable
+      then {inherit (config.wgn.home.review-watch) organizations;}
+      else null;
     # Server names match mcp.json; local servers need startup diagnostics
     # instead of OAuth authorization when disconnected.
     mcpProxy =

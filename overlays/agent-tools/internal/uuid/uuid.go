@@ -4,7 +4,13 @@ package uuid
 import (
 	"crypto/rand"
 	"fmt"
+	"regexp"
 )
+
+var form = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// Valid reports whether s is a UUID of any version in the form New gives.
+func Valid(s string) bool { return form.MatchString(s) }
 
 // New is a random UUID in its lower-case hyphenated form.
 func New() string {

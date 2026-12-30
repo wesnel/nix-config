@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/loop"
 	"github.com/wesnel/agent-tools/internal/record"
 	"github.com/wesnel/agent-tools/internal/redact"
+	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
 const Usage = `agent-pr: inspect and publish pull requests; prepare operator handoffs.
@@ -43,6 +45,8 @@ trailers.
 A review loop is started by the operator with the review-loop launcher.
 Bot replies and review requests run inside that session. Pending comments
 can be drafted in ordinary sessions; the operator submits them in GitHub.
+Where AGENT_PR_DRAFT_ONLY is set, as in a session review-watch starts, only
+list, threads, ci, logs and draft-comment run.
 
 Each push, reply, resolve and wait ci's result is logged in the plan of the
 session that runs it: the plan naming the harness's session or this
@@ -196,6 +200,24 @@ deletes it.
 
 `
 
+// DraftOnlyEnv, set to anything, holds agent-pr to draftOnly's commands.
+// review-watch sets it on the sessions it starts.
+const DraftOnlyEnv = "AGENT_PR_DRAFT_ONLY"
+
+// draftOnly is what a session that only reviews needs: reads, and the
+// comment the operator submits. Any other command, one added later
+// included, is refused.
+var draftOnly = []string{"list", "threads", "ci", "logs", "draft-comment"}
+
+// checkDraftOnly refuses a command DraftOnlyEnv holds the session from.
+func checkDraftOnly(ctx context.Context, command string) error {
+	if env.From(ctx).Get(DraftOnlyEnv) == "" || slices.Contains(draftOnly, command) {
+		return nil
+	}
+	return refusal.New("%s holds this session to drafting comments (%s); it cannot run %s",
+		DraftOnlyEnv, strings.Join(draftOnly, ", "), command)
+}
+
 type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
@@ -217,6 +239,9 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // Run dispatches one PR command, in the Env of ctx, and returns its exit
 // status.
 func Run(ctx context.Context, command string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if err := checkDraftOnly(ctx, command); err != nil {
+		return cli.Report("agent-pr", nil, err, 0, stdout, stderr)
+	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	var (
 		dryRun   = flags.Bool("dry-run", false, "")

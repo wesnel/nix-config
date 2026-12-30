@@ -54,8 +54,10 @@ type fixture struct {
 	// of the main checkout.
 	from string
 	// linked maps each linked worktree git lists after the main checkout
-	// to the branch it has checked out.
+	// to the branch it has checked out, "" for none.
 	linked map[string]string
+	// mainConfig is added to the config git reads in the main checkout.
+	mainConfig string
 	// sessions is where Create looks for the Claude Code sessions working
 	// in a worktree.
 	sessions Sessions
@@ -114,7 +116,7 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 		line := func(s string) ([]byte, string, int) { return []byte(s + "\n"), "", 0 }
 		switch {
 		case slices.Equal(args, []string{"config", "--list", "--show-scope", "-z"}):
-			return []byte(localConfig), "", 0
+			return []byte(localConfig + f.mainConfig), "", 0
 		case len(args) == 3 && args[0] == "check-ref-format" && args[1] == "--branch":
 			ok, known := branchNames[args[2]]
 			if !known {
@@ -148,7 +150,11 @@ func (f *fixture) answer(t *testing.T) git.Answer {
 			// git prints the main checkout's path with its links resolved.
 			out := "worktree " + top + "\x00HEAD " + secondID + "\x00branch refs/heads/main\x00\x00"
 			for path, branch := range f.linked {
-				out += "worktree " + path + "\x00HEAD " + firstID + "\x00branch refs/heads/" + branch + "\x00\x00"
+				at := "branch refs/heads/" + branch
+				if branch == "" {
+					at = "detached"
+				}
+				out += "worktree " + path + "\x00HEAD " + firstID + "\x00" + at + "\x00\x00"
 			}
 			return []byte(out), "", 0
 		case len(args) == 4 && strings.Join(args[:3], " ") == "check-ignore -q --":
