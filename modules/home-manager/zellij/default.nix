@@ -7,6 +7,8 @@ with lib;
 let
   cfg = config.wgn.home.zellij;
 in {
+  imports = [./remote.nix];
+
   options.wgn.home.zellij = {
     enable = mkEnableOption "Enables my Zellij setup for home-manager";
   };

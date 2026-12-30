@@ -15,6 +15,7 @@
         - [what the wrapper adds](#what-the-wrapper-adds)
     - [MCP servers](#mcp-servers)
 - [replacing the devbox](#replacing-the-devbox)
+    - [zellij from a phone](#zellij-from-a-phone)
 - [updating systems](#updating-systems)
     - [nixOS](#nixos)
     - [nix-darwin](#nix-darwin)
@@ -1175,6 +1176,33 @@ holds the idle shutdown off for 4 hours, or for a duration such as `30m` or
 `12h`, at most 24 hours. `devbox-awake off` ends it early and
 `devbox-awake status` says whether it is on. A reboot, or a later
 `nd devbox idle-shutdown`, also ends it.
+
+## zellij from a phone
+
+`wgn.home.zellij.remote` serves the devbox's zellij sessions to a browser at
+an ngrok URL. ngrok admits only the Google account in the `email-work`
+secret, then zellij asks for a login token. Whoever passes both has a shell
+on the devbox.
+
+The tunnel runs once `secrets/wgn.yaml` holds `email-work`,
+`zellij-ngrok-authtoken`, an ngrok authtoken, and `zellij-ngrok-url`, an
+`https://` URL on a domain of the same ngrok account. Add the missing ones,
+each on a line of its own, where the secrets file can be decrypted:
+
+``` bash
+nix run nixpkgs#sops -- edit secrets/wgn.yaml
+```
+
+After a deploy, create the login token on the devbox. zellij shows it once
+and keeps only its hash; `zellij web --revoke-token phone` withdraws it:
+
+``` bash
+zellij web --create-token --token-name phone
+```
+
+Then open the URL with `/main` appended for the session `main`. The URL
+answers only while the devbox is awake, and a request to it does not wake the
+devbox. After a reboot the tunnel stays down until the secrets are decrypted.
 
 # updating systems
 
