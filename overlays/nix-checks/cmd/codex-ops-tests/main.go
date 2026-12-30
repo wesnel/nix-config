@@ -1,7 +1,7 @@
 // Command codex-ops-tests runs the codexOpsServer activation, which
 // registers the agent_ops MCP server in Codex's config.toml, in a
-// temporary home, and checks that it preapproves exactly the routine plan
-// tools, catalogued reads, agent_spawn and, with -git-stage, git_stage;
+// temporary home, and checks that it preapproves exactly the approval
+// catalogue's read and routine tools, agent_spawn and, with -git-stage, git_stage;
 // prompts for every other; passes the server AGENT_SPAWN_DEPTH,
 // keeps the settings it does not own, does the same when
 // run again, and changes nothing in a dry run:
@@ -31,11 +31,13 @@ import (
 	"github.com/wesnel/nix-checks/internal/check"
 )
 
-// expected fixes the approved effects independently of the production catalogues.
+// expected fixes the approved effects independently of the production catalogue.
 var expected = func() []string {
-	names := strings.Fields("agent_spawn github_profile github_pr_view github_pr_diff github_file " +
+	names := strings.Fields("agent_spawn github_profile github_pr_view github_pr_diff github_file github_pr_search " +
 		"agent_pr_list agent_pr_ci agent_pr_logs agent_pr_threads agent_pr_stack " +
-		"agent_pr_merge_preview agent_pr_publication_status")
+		"agent_pr_merge_preview agent_pr_publication_status " +
+		"agent_review agent_review_ask agent_review_settle agent_review_show " +
+		"agent_pr_status agent_pr_wait git_task_worktree")
 	for _, name := range strings.Fields("new log set unfile ask decide followup step part edit after section " +
 		"visual digest brag reference link postpone carry pickup withdraw sign_id sign_result workstream_new workstream_list find status " +
 		"waiting acknowledge audit") {
@@ -105,7 +107,7 @@ func main() {
 		}
 	}
 	tools, _ := server(config)["tools"].(map[string]any)
-	for _, name := range []string{"agent_pr_open", "agent_pr_wait", "agent_pr_status", "agent_review", "unknown_future_tool"} {
+	for _, name := range []string{"agent_pr_open", "agent_pr_resolve", "agent_review_availability", "trash_scratch", "unknown_future_tool"} {
 		tools[name] = map[string]any{"approval_mode": "approve"}
 		if approvals(config, *gitStage) == nil {
 			c.Fatalf("approval check accepted %s without a prompt", name)

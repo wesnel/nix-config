@@ -3,9 +3,9 @@
 //
 //	trash-scratch PATH...
 //
-// Claude Code's sandbox excludes it, so it runs outside the sandbox when it
-// is a command line of its own; what it refuses is all that keeps such a
-// command from the operator's files. A path is scratch when it is untracked
+// Claude Code runs it outside the sandbox through agent-ops' trash_scratch
+// tool; what it refuses is all that keeps such a call from the operator's
+// files. A path is scratch when it is untracked
 // in the working directory's worktree, or in a linked worktree this
 // session's plans name and give no other agent, or inside this session's
 // scratch directory. It checks every path before the first move, and then

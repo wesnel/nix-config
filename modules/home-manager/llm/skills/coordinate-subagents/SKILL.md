@@ -67,16 +67,10 @@ A review loop over a stack, which the operator starts with
   Exit 1 means the base lacks upstream commits: update the base or restack
   before building on it. If the remote-tracking ref needs fetching with the
   operator's key, hand over that fetch rather than silently using local
-  `main`. Create the worktree with `git task-worktree`, each as a command
-  of its own; it makes a new branch without an upstream, which the signing
-  pass needs, and prints the worktree's path:
-
-  ```sh
-  git task-worktree <branch> <base>
-  git task-worktree <branch> <branch>
-  ```
-
-  The second form is for an existing branch, which is its own base.
+  `main`. Create each worktree with the `git_task_worktree` tool, given
+  `branch` and `base`; it makes a new branch without an upstream, which
+  the signing pass needs, and returns the worktree's path. An existing
+  branch is its own base.
 
   A harness's own worktree option (Claude Code's `isolation: "worktree"`)
   invents the branch name, so use it only for read-only investigation.
@@ -335,7 +329,8 @@ decisions:
 **The quota stop.** In Claude Code, once a quota window reaches the
 threshold set in `wgn.home.claude.quotaStop`, every session is refused
 every call but reading, asking the operator, `TaskStop`, `SubagentHandback`,
-`agent-plan` alone on its line, and a resume scheduled for after the reset,
+the `agent_ops` server's `agent_plan` tools, `agent-plan` alone on its
+line, and a resume scheduled for after the reset,
 until the window resets; the refusal names the window, its share and its
 reset time, and gives the main session the exact `ScheduleWakeup` or
 `CronCreate` call that schedules its resume. Each running sub-agent meets
@@ -346,8 +341,8 @@ the stop.
 
 In Codex the same stop holds at `wgn.home.codex.quotaStop`, from the Codex
 account's windows, and lets through only `update_plan`,
-`request_user_input`, `wait_agent`, `close_agent` and `agent-plan` alone on
-its line. Codex cannot schedule a resume: log each report as it arrives,
+`request_user_input`, `wait_agent`, `close_agent`, the `agent_ops`
+server's `agent_plan` tools and `agent-plan` alone on its line. Codex cannot schedule a resume: log each report as it arrives,
 then end your turn with the window, its reset time and the parts still
 open, for the operator to resume you after the reset.
 

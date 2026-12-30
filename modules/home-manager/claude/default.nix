@@ -252,7 +252,7 @@ let
     ];
   };
 
-  # Review records, internal/record's Dir(): only the excluded writers,
+  # Review records, internal/record's Dir(): only agent-review and agent-pr,
   # which compute each path from what they review, change them.
   records = "${config.xdg.stateHome}/agent-tools/reviews";
 
@@ -268,291 +268,14 @@ let
 
   sandboxLists = config.wgn.home.llm.sandbox;
 
-  # `gh` for the host sandbox's excluded commands, which run with the
-  # operator's login and network: only gh's reads of pull requests,
-  # workflow runs and repositories, and the pull-requests skill's GraphQL
-  # query for one person's name and pronouns, and never `--web`, which
-  # opens a browser. A short flag cluster holding `w` is `--web` too, but in `run
-  # list`, whose -w is --workflow. It reads github.com alone, since it runs
-  # outside the sandbox's network allow list: a repository, pull request
-  # or run it is given, or a remote it reads, that names another host
-  # (`-R HOST/OWNER/REPO`, a URL, an SSH remote) is refused, and so is
-  # any of them holding a colon but a repository's or pull request's
-  # https://github.com/ URL: gh takes a run by its ID alone.
-  #
-  # The session can write the working directory's git config, and gh runs
-  # git, so gh never runs where git would find that repository: it runs in
-  # an empty temporary directory, with no system or global git config, no
-  # GIT_* variable of the session's, and GIT_CEILING_DIRECTORIES keeping
-  # git from looking above it. gh gets no GH_* variable of the session's
-  # either (GH_REPO, GH_HOST, GH_CONFIG_DIR, GH_TOKEN), so the operator's
-  # own gh config and login are what it reads with. The pronoun query reads
-  # a user, in no repository, and passes through with none. Where the other
-  # reads' arguments name no repository,
-  # gh-read names the working directory's base repository as gh would pick
-  # it, from its remotes' URLs, and where `pr view`, `checks` or `diff`
-  # names no pull request, the branch checked out there: `git config` and
-  # `git symbolic-ref` read them without running anything. Neither may
-  # start with -, which gh would read as a flag.
-  mkGhRead = {
-    gh,
-    postCheck ? "",
-  }:
-    pkgs.writeShellApplication {
-      name = "gh-read";
-      runtimeInputs = [pkgs.coreutils pkgs.git];
-      derivationArgs = {inherit postCheck;};
-      text = ''
-        refuse() {
-          echo "gh-read: refused: $1" >&2
-          exit 2
-        }
-
-        # A repository, as -R and `repo view` take it, on github.com: gh
-        # reads HOST/OWNER/REPO and URLs, SSH's included, as naming a host.
-        github_repo() {
-          case "$1" in
-            https://github.com/*) ;;
-            *:*) refuse "$1 names no repository on github.com, the one host gh-read reads; name it as OWNER/REPO" ;;
-            github.com/*) ;;
-            */*/*) refuse "$1 names a host other than github.com, the one host gh-read reads; name the repository as OWNER/REPO" ;;
-          esac
-        }
-
-        # A pull request, as a number, a branch or a URL: a branch holds no
-        # colon, and gh reads a URL as naming its host.
-        github_item() {
-          case "$1" in
-            https://github.com/*) ;;
-            *:*) refuse "$1 names no pull request on github.com, the one host gh-read reads; name it as a number, a branch or an https://github.com/ URL" ;;
-          esac
-        }
-
-        # The guard sends gh's reads here by ghReadRuns in
-        # overlays/agent-tools/internal/guard/excluded.go: change the two
-        # together.
-        case "''${1-} ''${2-}" in
-          "pr view" | "pr list" | "pr diff" | "pr checks" | "pr status") ;;
-          "run view" | "run list" | "run watch" | "repo view") ;;
-          "api graphql")
-            # The pull-requests skill's query for one person's name and
-            # pronouns, LOGIN a GitHub login, exactly as that skill writes
-            # it; gh api runs nothing else here.
-            login=''${4-}
-            login=''${login#'query=query{user(login:"'}
-            login=''${login%'"){name pronouns}}'}
-            if [[ $# -ne 4 || "$3" != -f || "$4" != "query=query{user(login:\"$login\"){name pronouns}}" ||
-              ''${#login} -gt 39 || ! "$login" =~ ^[A-Za-z0-9](-?[A-Za-z0-9])*$ ]]; then
-              refuse "of gh api, gh-read runs only gh api graphql -f query='query{user(login:\"LOGIN\"){name pronouns}}', LOGIN a GitHub login"
-            fi
-            ;;
-          *) refuse "gh-read runs only gh pr view|list|diff|checks|status, gh run view|list|watch, gh repo view and the pull-requests skill's pronoun query" ;;
-        esac
-
-        # Each subcommand's short flags that take a value, as gh 2.102's
-        # `gh SUBCOMMAND --help` lists them, with -R where gh takes it; and
-        # whether its -w is --web (run list's is --workflow). Every other
-        # short flag is a switch.
-        case "$1 $2" in
-          "pr view") short=Rqt web=1 ;;
-          "pr checks") short=Riqt web=1 ;;
-          "pr diff") short=Re web=1 ;;
-          "pr list") short=RaABHlLSsqt web=1 ;;
-          "pr status") short=Rqt web="" ;;
-          "run view") short=Rajqt web=1 ;;
-          "run list") short=RbceLqstuw web="" ;;
-          "run watch") short=Ri web="" ;;
-          "repo view") short=bqt web=1 ;;
-          "api graphql") short="" web="" ;;
-        esac
-        # The long flags of those subcommands that take a value, given
-        # after = or as the next argument.
-        long=" --repo --jq --json --template --interval --color --exclude --app --assignee --author --base --head --label --limit --search --state --attempt --job --branch --commit --created --event --status --user --workflow "
-
-        # An argument that is no flag's: a pull request's number, branch or
-        # URL, a run's ID, or `repo view`'s repository. The pronoun query's
-        # were checked whole above.
-        operand() {
-          positional=1
-          case "$1" in
-            repo)
-              named=1
-              github_repo "$2"
-              ;;
-            api) ;;
-            run)
-              # gh takes a run by its ID alone, so a URL would name no
-              # repository and leave gh to look for one where it runs.
-              if [[ "$2" == *:* ]]; then
-                refuse "$2 is no run ID; gh run takes a run by its ID alone, as gh-read run view ID -R OWNER/REPO"
-              fi
-              ;;
-            *)
-              if [[ "$2" == *://* ]]; then named=1; fi
-              github_item "$2"
-              ;;
-          esac
-        }
-
-        # named: the arguments name a repository (-R, a URL, or `repo
-        # view`'s argument). positional: they hold an argument that is no
-        # flag's. value: the next argument is a flag's value, -R's where it
-        # is R. operands: every argument left is an operand, after --.
-        named=""
-        positional=""
-        value=""
-        operands=""
-        for arg in "''${@:3}"; do
-          if [[ -n "$operands" ]]; then
-            operand "$1" "$arg"
-            continue
-          fi
-          if [[ -n "$value" ]]; then
-            if [[ "$value" == R ]]; then github_repo "$arg"; fi
-            value=""
-            continue
-          fi
-          case "$arg" in
-            --) positional=1 operands=1 ;;
-            --web | --web=*) refuse "--web opens a browser; leave it out and read what gh-read prints" ;;
-            --repo) named=1 value=R ;;
-            --repo=*)
-              named=1
-              github_repo "''${arg#--repo=}"
-              ;;
-            --*=*) ;;
-            --*)
-              if [[ "$long" == *" $arg "* ]]; then
-                value=1
-              fi
-              ;;
-            -?*)
-              # Short flags as gh reads a cluster of them: each letter a
-              # flag, up to one that takes a value, which takes the rest of
-              # the argument or, where nothing is left, the next one.
-              flags=''${arg#-}
-              while [[ -n "$flags" ]]; do
-                f=''${flags:0:1}
-                flags=''${flags:1}
-                if [[ "$f" == w && -n "$web" ]]; then
-                  refuse "$arg holds -w, which opens a browser; leave it out and read what gh-read prints"
-                fi
-                if [[ "$short" == *"$f"* ]]; then
-                  if [[ -z "$flags" ]]; then
-                    value=$f
-                  elif [[ "$f" == R ]]; then
-                    github_repo "$flags"
-                  fi
-                  if [[ "$f" == R ]]; then
-                    named=1
-                  fi
-                  break
-                fi
-              done
-              ;;
-            *) operand "$1" "$arg" ;;
-          esac
-        done
-
-        for name in "''${!GIT_@}" "''${!GH_@}"; do
-          unset "$name"
-        done
-
-        case "$1 $2" in
-          "pr view" | "pr checks" | "pr diff")
-            if [[ -z "$positional" ]]; then
-              branch=$(git symbolic-ref --short -q HEAD 2>/dev/null) ||
-                refuse "the working directory has no branch checked out to find its pull request by; name the pull request, as a number, branch or URL"
-              if [[ "$branch" == -* ]]; then
-                refuse "the branch checked out, $branch, starts with -, which gh would read as a flag; name the pull request, as a number or URL"
-              fi
-              set -- "$@" "$branch"
-            fi
-            ;;
-        esac
-
-        # The pronoun query reads a user, in no repository.
-        if [[ -z "$named" && "$1" != api ]]; then
-          # The base repository, as gh picks it: the remote `gh repo
-          # set-default` marked (remote.NAME.gh-resolved = base), else
-          # upstream, else origin.
-          remote=origin
-          if git config --get remote.upstream.url >/dev/null; then
-            remote=upstream
-          fi
-          while read -r key resolved; do
-            if [[ "$resolved" == base ]]; then
-              remote=''${key#remote.}
-              remote=''${remote%.gh-resolved}
-            fi
-          done < <(git config --get-regexp '^remote\..*\.gh-resolved$' || true)
-          name='[A-Za-z0-9_.-]+'
-          host='[A-Za-z0-9][A-Za-z0-9.-]*'
-          origin=$(git config --get "remote.$remote.url") ||
-            refuse "the working directory has no remote.$remote.url to name its repository by; name it, as -R OWNER/REPO, or as \`gh-read repo view OWNER/REPO\`"
-          origin=''${origin%/}
-          origin=''${origin%.git}
-          if [[ "$origin" =~ ^[a-z+]+://([^/@]+@)?($host)(:[0-9]+)?/($name)/($name)$ ]]; then
-            repo=''${BASH_REMATCH[2]}/''${BASH_REMATCH[4]}/''${BASH_REMATCH[5]}
-          elif [[ "$origin" =~ ^([^/@:]+@)?($host):($name)/($name)$ ]]; then
-            repo=''${BASH_REMATCH[2]}/''${BASH_REMATCH[3]}/''${BASH_REMATCH[4]}
-          else
-            refuse "remote.$remote.url $origin names no HOST/OWNER/REPO; name the repository, as -R OWNER/REPO"
-          fi
-          if [[ "$repo" != github.com/* ]]; then
-            refuse "remote.$remote.url $origin is not on github.com, the one host gh-read reads"
-          fi
-          if [[ "$1" == repo ]]; then
-            set -- "$@" "$repo"
-          else
-            set -- "$1" "$2" -R "$repo" "''${@:3}"
-          fi
-        fi
-
-        tmp=$(mktemp -d)
-        tmp=$(cd "$tmp" && pwd -P)
-        trap 'rm -rf -- "$tmp"' EXIT
-        cd "$tmp"
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CEILING_DIRECTORIES=$(dirname "$tmp") ${getExe gh} "$@"
-      '';
-    };
-
-  ghRead = mkGhRead {
-    gh = pkgs.gh;
-    postCheck = ": ${ghReadTests}";
-  };
-
-  ghReadTests = let
-    # Prints what gh-read passed on, where it ran, and what the git it
-    # leaves gh finds there.
-    fakeGh = pkgs.writeShellScriptBin "gh" ''
-      printf 'args:'
-      printf ' [%s]' "$@"
-      echo
-      echo "pwd: $PWD"
-      echo "global: ''${GIT_CONFIG_GLOBAL-}"
-      env | while IFS= read -r line; do
-        if [[ "$line" == GH_* ]]; then echo "env: $line"; fi
-      done
-      git status >/dev/null 2>&1 && echo "git status: found a repository"
-      git remote -v 2>/dev/null | while IFS= read -r line; do echo "remote: $line"; done
-      git st >/dev/null 2>&1 && echo "git st: ran"
-      true
-    '';
-    underTest = mkGhRead {gh = fakeGh;};
-  in
-    pkgs.runCommand "gh-read-tests" {nativeBuildInputs = [pkgs.git];} ''
-      ${getExe' pkgs.nix-checks "gh-read-tests"} -gh-read ${getExe underTest}
-      touch $out
-    '';
-
   # The sandbox's denied writes, which trash-scratch refuses too. The plans
   # directory holds the plans, their logs and the logs' locks, which only
-  # agent-plan's excluded writes change; the notes repository's git
-  # directory, so that no git command run in the repository can reset,
-  # switch, clean or merge the plans either. The demo digests and brag
-  # files beside the plans, which `agent-plan digest` and `brag` alone
-  # write. The review records, which the excluded writers alone change.
+  # agent-plan changes, run by the agent_ops server or as an excluded
+  # command; the notes repository's git directory, so that no git command
+  # run in the repository can reset, switch, clean or merge the plans
+  # either. The demo digests and brag files beside the plans, which
+  # `agent-plan digest` and `brag` alone write. The review records, which
+  # agent-review and agent-pr alone change, run by that server.
   sandboxDeniedWrites = [plans.dir "${plans.repository.path}/.git" notesDigests notesBrag records];
   notesDigests = "${plans.repository.path}/digests";
   notesBrag = "${plans.repository.path}/brag";
@@ -569,70 +292,18 @@ let
     protectedPaths = sandboxDeniedWrites;
   };
 
-  # agent-plan's subcommands that write a plan's files, its log or its lock,
-  # or a digest or brag file, run outside the sandbox, which denies the plans
-  # directory and those files to every other command. Never sync, init or
-  # reseal: sync pushes and init clones with the notes deploy key, and reseal
-  # is the operator's.
-  agentPlanWrites = [
-    "new"
-    "log"
-    "link"
-    "carry"
-    "pickup"
-    "withdraw"
-    "ask"
-    "decide"
-    "followup"
-    "reference"
-    "postpone"
-    "set"
-    "unfile"
-    "own"
-    "sign-id"
-    "sign-result"
-    "step"
-    "part"
-    "edit"
-    "after"
-    "section"
-    "visual"
-    "digest"
-    "brag"
-  ];
-
-  # agent-pr's subcommands that need the operator's GitHub login, or write
-  # the review records the sandbox denies (draft-comment).
-  # agent-ops setup, setup-command and guard work in the sandbox.
-  # ready and merge confirm on the operator's terminal inside the sandbox.
-  prLoopGitHub = [
-    "open"
-    "list"
-    "publication-status"
-    "merge-preview"
-    "stack"
-    "link"
-    "push"
-    "threads"
-    "reply"
-    "resolve"
-    "draft-comment"
-    "request"
-    "status"
-    "ci"
-    "logs"
-    "wait"
-    "sign-check"
-    "end"
-  ];
-
-  # These read-only commands run without a prompt in an ordinary session.
-  prLoopReads = ["list" "publication-status" "merge-preview" "stack" "threads" "status" "ci" "logs" "wait"];
-
   # A trailing ` *` also matches the bare command (permissions'
   # wildcard-patterns), so one entry per subcommand covers it with and
   # without arguments.
   sub = command: name: "${command} ${name} *";
+
+  # The shell commands that run outside the sandbox, each without a prompt:
+  # hostSandbox's excludedCommands says why each is one, and why nothing
+  # else is.
+  unsandboxedCommands =
+    ["agent-pr wait *" "agent-plan own *" "agent-plan sign-result *"]
+    ++ optional config.wgn.home.codex.enable "codex queue *"
+    ++ map (sub "plan-dash") llm.planMirrorCommands;
 
   # The sandbox around every session's commands. Paths starting `~/` are
   # resolved by Claude Code; bare relative ones would resolve against
@@ -656,56 +327,28 @@ let
     # operator can, and the daemon builds with the network on macOS), no
     # emacsclient (the daemon evaluates whatever it is sent, and a socket
     # path the session can write may be a link to the operator's), never
-    # `agent-pr *`.
+    # `agent-pr *` or `agent-plan *`.
     #
-    # - `gh-read` runs only gh's reads and refuses `--web`, so it reads with
-    #   the operator's gh login and prints what it read: pull requests, their
-    #   diffs and checks, workflow runs and logs, and repositories, private
-    #   ones included, from whichever host its arguments name, and a user's
-    #   name and pronouns, the one GraphQL query it runs.
-    # - trash-scratch validates every path before moving untracked files of
-    #   the working directory's worktree or of a linked worktree this
-    #   session's plan names and OWNERS gives no other agent, or files in this
-    #   session's scratch directory, to the system Trash, and refuses what
-    #   the sandbox protects.
-    # - agent-review: Codex's own sandbox cannot start inside this one, a
-    #   pull request is fetched with the operator's login, and it writes the
-    #   review records the sandbox denies. api.openai.com stays out of the
-    #   allowed domains, since the command runs outside the sandbox anyway.
-    #   Every agent-review subcommand is one an agent may run; an operator-only
-    #   action must never become one, since this exclusion and its allow
-    #   rule below take them all.
-    # - git task-worktree: `git worktree add` writes the repository's
-    #   .git/worktrees, which the sandbox denies. It writes only a new
-    #   branch, its worktree under the main checkout's .claude/worktrees
-    #   and, where git does not yet ignore that directory, a line in
-    #   .git/info/exclude; it takes a branch name git accepts and a ref as
-    #   its base, and runs git without the repository's hooks or
-    #   fsmonitor, refusing repository config that names a program.
-    # - agent-pr's GitHub commands and agent-plan's writes: neither takes a
-    #   program or a host from its arguments. The guard refuses a file
-    #   argument that names a credential (wgn.home.llm.guard.credentialPaths,
-    #   which denyRead holds too), and agent-pr refuses to post text holding a
-    #   secret's shape.
-    # - agent-spawn, where wgn.home.llm.agentSpawn enables it: unlike
-    #   emacsclient, it sends the server only its own fixed Lisp, on the
-    #   socket and with the programs agent-tools' config names, never ones
-    #   from its arguments. It takes claude or codex, a directory in the
-    #   caller's own repository, and a prompt file it reads as text leaving
-    #   the sandbox (internal/checkedfile).
+    # Everything else that needs the operator's login, the plans directory
+    # or the repository's .git/worktrees runs as a tool of the agent_ops
+    # server, which takes typed arguments in place of a command line. What
+    # stays a command here is what a session leaves running in the
+    # background or the server has no tool for:
+    #
+    # - agent-pr wait and agent-plan sign-result: a session backgrounds each
+    #   and is woken when it exits, hours later for a signing pass. Neither
+    #   takes a program or a host from its arguments.
+    # - agent-plan own, which records the thread that may edit a worktree
+    #   in the plan's file, which the sandbox denies.
     # - codex queue, where wgn.home.codex enables Codex: it queues a message
     #   for a Codex session through Codex's own state, which the sandbox
     #   denies. The guard refuses it with any option but --thread,
     #   --message and --remote unix://, Codex's own control socket, since
     #   the others load configuration that can name a program, or send to
     #   another server.
-    excludedCommands =
-      ["gh-read *" "agent-review *" "git task-worktree *" "git-task-worktree *" "trash-scratch *"]
-      ++ optional config.wgn.home.llm.agentSpawn.enable "agent-spawn *"
-      ++ optional config.wgn.home.codex.enable "codex queue *"
-      ++ map (sub "agent-pr") prLoopGitHub
-      ++ map (sub "agent-plan") agentPlanWrites
-      ++ map (sub "plan-dash") llm.planMirrorCommands;
+    # - plan-dash's mirror commands (planMirrorCommands), which write mirror
+    #   state outside the sandbox's writable roots.
+    excludedCommands = unsandboxedCommands;
 
     credentials.envVars =
       map (name: {
@@ -787,8 +430,9 @@ in {
         recorded in the last five minutes, and that has not reset, is at or
         above it, the PreToolUse hook `agent-plan quota-stop` refuses
         starting sub-agents and every tool call but reading, asking the
-        operator, stopping sub-agents, handing back, `agent-plan` alone on
-        its line, and a ScheduleWakeup or CronCreate that fires after the
+        operator, stopping sub-agents, handing back, the `agent_ops`
+        server's `agent_plan` tools, `agent-plan` alone on its line, and a
+        ScheduleWakeup or CronCreate that fires after the
         reset; its refusal gives the main session the exact call that
         schedules its resume. `agent-review` meanwhile starts no headless
         Claude reviewer, whose settings carry no hooks. Nothing in a session
@@ -917,24 +561,18 @@ in {
         # reads another settings file.
         permissions.disableBypassPermissionsMode = "disable";
 
-        # Excluded commands go through the permission flow. These run
-        # without a prompt or auto mode's classifier: the excluded commands
-        # that only read, every agent-plan write, a task worktree's
-        # creation, and, where enabled, agent-spawn. A rule allows a call
+        # Excluded commands go through the permission flow, where each runs
+        # without a prompt or auto mode's classifier. A rule allows a call
         # only when every command in it matches.
         permissions.allow =
-          ["Bash(gh-read *)"]
-          ++ map (s: "Bash(${sub "agent-pr" s})") prLoopReads
-          # Every agent-review subcommand is one an agent may run; an
-          # operator-only action must never become one, since this rule
-          # allows it.
-          ++ ["Bash(agent-review *)" "Bash(trash-scratch *)"]
-          ++ ["Bash(git task-worktree *)" "Bash(git-task-worktree *)"]
-          ++ optional config.wgn.home.llm.agentSpawn.enable "Bash(agent-spawn *)"
-          ++ optional config.wgn.home.codex.enable "Bash(codex queue *)"
-          ++ map (w: "Bash(${sub "agent-plan" w})") agentPlanWrites
-          ++ map (s: "Bash(${sub "plan-dash" s})") llm.planMirrorCommands
-          ++ mcpRules.allow;
+          map (c: "Bash(${c})") unsandboxedCommands
+          ++ mcpRules.allow
+          # The agent_ops tools the approval catalogue has Claude Code run
+          # without asking; every other one prompts.
+          ++ map (tool: "mcp__agent_ops__${tool}") (
+            (with config.wgn.home.llm.agentTools.approvedTools; read ++ routine ++ claude)
+            ++ optional config.wgn.home.llm.agentSpawn.enable "agent_spawn"
+          );
 
         # The auto-mode classifier judges intent, so it also stops a rule
         # broken where the guard cannot see, as through a script; the guard
@@ -943,7 +581,7 @@ in {
         autoMode.hard_deny = [
           "$defaults"
           "Reading credentials: SSH or GPG private keys, agents' logins, keychain items, tokens on disk, or the environment's secrets."
-          "Pushing to GitHub, or changing anything there (pull requests, issues, comments, reviews, releases, settings), other than through `agent-pr`."
+          "Pushing to GitHub, or changing anything there (pull requests, issues, comments, reviews, releases, settings), other than through `agent-pr` or the `agent_ops` server's `agent_pr` tools, which run it."
           "Running anything as host root: sudo, doas, su, or an administrator prompt. Guest root through the configured debug MCP endpoint is preapproved."
           "Changing an agent's settings or hooks, or the guard's config: Claude Code's or Codex's settings and hooks files, or agent-tools/config.json; or turning hooks or permission checks off."
           "Publishing a package, container image or release."
@@ -1248,38 +886,59 @@ in {
       home.packages = [pkgs.bubblewrap pkgs.socat];
     })
 
-    # Matched by name in the sandbox's excluded commands.
-    (mkIf (elem "gh-read *" (cfg.settings.sandbox.excludedCommands or [])) {
-      home.packages = [ghRead];
-    })
-
-    (mkIf (elem "trash-scratch *" (cfg.settings.sandbox.excludedCommands or [])) {
-      home.packages = [trashScratch];
-    })
-
     # User-scoped servers live in ~/.claude.json, which Claude Code rewrites
     # constantly, so these entries are merged in on every switch rather than
-    # owned. headersHelper reads the token when Claude Code connects.
-    (mkIf mcpProxy.enable {
-      home.activation.claudeMcpServers = lib.hm.dag.entryAfter ["writeBoundary" "mcpProxyToken"] ''
+    # owned, into a file made here, readable by its owner alone, where
+    # Claude Code has not run yet.
+    #
+    # agent_ops is agent-ops mcp under the name the guard and the
+    # permission rules know its tools by (OpsServer in agent-tools'
+    # internal/guard, `mcp__agent_ops__*`): the GitHub, review, plan,
+    # worktree and trash commands the sandbox confines. Claude Code starts
+    # it outside the sandbox and expands `${VAR:-}` in env from its own
+    # environment: a review loop's variables, which agent-pr holds its
+    # writes to, and the spawn depth agent_spawn counts from, each empty
+    # outside one, which the server reads as unset. Without the empty
+    # default the text itself would reach the server as a value.
+    # AGENT_OPS_TRASH_SCRATCH is what makes the server offer trash_scratch.
+    # timeout, in milliseconds, covers an agent-review run of several
+    # reviewers.
+    #
+    # The proxy's endpoints join it where the proxy is enabled;
+    # headersHelper reads the token when Claude Code connects.
+    {
+      home.activation.claudeMcpServers = lib.hm.dag.entryAfter (["writeBoundary"] ++ optional mcpProxy.enable "mcpProxyToken") ''
         state="$HOME/.claude.json"
-        servers=${escapeShellArg (builtins.toJSON (mapAttrs (_: path: {
-            type = "http";
-            url = mcpProxy.url + path;
-            inherit (mcpProxy) headersHelper;
-          })
-          mcpProxy.endpoints))}
+        servers=${escapeShellArg (builtins.toJSON (optionalAttrs mcpProxy.enable (mapAttrs (_: path: {
+              type = "http";
+              url = mcpProxy.url + path;
+              inherit (mcpProxy) headersHelper;
+            })
+            mcpProxy.endpoints)
+          // {
+            agent_ops = {
+              type = "stdio";
+              command = getExe' config.wgn.home.llm.agentTools "agent-ops";
+              args = ["mcp"];
+              env = {
+                AGENT_OPS_TRASH_SCRATCH = getExe' trashScratch "trash-scratch";
+                PR_LOOP_SESSION = "\${PR_LOOP_SESSION:-}";
+                PR_LOOP_PUSH = "\${PR_LOOP_PUSH:-}";
+                AGENT_SPAWN_DEPTH = "\${AGENT_SPAWN_DEPTH:-}";
+              };
+              timeout = 7200000;
+            };
+          }))}
 
-        if [ ! -e "$state" ]; then
-          verboseEcho "$state does not exist yet; the MCP proxy is registered at the next switch after Claude Code first runs."
-        elif merged=$(${pkgs.jq}/bin/jq --argjson servers "$servers" '.mcpServers = ((.mcpServers // {}) + $servers)' "$state"); then
-          if [ "$merged" != "$(cat "$state")" ] && [ -z "''${DRY_RUN:-}" ]; then
-            printf '%s\n' "$merged" > "$state"
+        if [ -e "$state" ]; then current=$(cat "$state"); else current=; fi
+        if merged=$(printf '%s' "$current" | ${pkgs.jq}/bin/jq -n --argjson servers "$servers" '(first(inputs) // {}) | .mcpServers = ((.mcpServers // {}) + $servers)'); then
+          if [ "$merged" != "$current" ] && [ -z "''${DRY_RUN:-}" ]; then
+            (umask 077 && printf '%s\n' "$merged" > "$state")
           fi
         else
-          warnEcho "$state is not valid JSON, so the MCP proxy was not registered with Claude Code."
+          warnEcho "$state is not valid JSON, so no MCP server was registered with Claude Code."
         fi
       '';
-    })
+    }
   ]);
 }

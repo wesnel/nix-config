@@ -68,8 +68,8 @@ func TestCodexQuotaStopFromCodexUsage(t *testing.T) {
 	})
 }
 
-// Over the threshold, the Codex stop lets through only agent-plan alone on
-// a shell line and Codex's tools that plan, ask the operator, wait for or
+// Over the threshold, the Codex stop lets through only agent-plan, alone
+// on a shell line or as an agent_ops tool, and Codex's tools that plan, ask the operator, wait for or
 // close a sub-agent; a sub-agent is told to end its turn with its report.
 func TestCodexQuotaStop(t *testing.T) {
 	t.Parallel()
@@ -84,6 +84,8 @@ func TestCodexQuotaStop(t *testing.T) {
 		{"starting a sub-agent", "spawn_agent", `{"message":"go"}`, true},
 		{"a message to a sub-agent", "send_input", `{"id":"a1","message":"go on"}`, true},
 		{"an MCP call", "mcp__linear__save_issue", `{}`, true},
+		{"an agent-plan tool", "mcp__agent_ops__agent_plan_log", `{"worktree":"/w","plan":"/p.org","item":"P1","kind":"blocked"}`, false},
+		{"another agent_ops tool", "mcp__agent_ops__agent_pr_push", `{"worktree":"/w"}`, true},
 		{"agent-plan", "Bash", bash("agent-plan log /p.org --item P1 --kind blocked"), false},
 		{"agent-plan in a pipeline", "Bash", bash("agent-plan status /p.org | head"), true},
 		{"the plan tool", "update_plan", `{"plan":[]}`, false},

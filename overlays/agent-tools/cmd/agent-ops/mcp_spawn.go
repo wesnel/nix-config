@@ -10,12 +10,12 @@ import (
 	"github.com/wesnel/agent-tools/internal/repos"
 )
 
-// agent_spawn is agent-spawn for Codex, whose sandbox reaches no Emacs
+// agent_spawn is agent-spawn for a session whose sandbox reaches no Emacs
 // server: the same Run, with the prompt as an argument rather than a file.
 // The call's worktree is the caller's directory, which the guard holds to
-// the directory the Codex session runs in, and its depth is the one Codex
-// started this server with (AGENT_SPAWN_DEPTH in the codex module's
-// env_vars).
+// the directory the session runs in, and its depth is the one the harness
+// started this server with (AGENT_SPAWN_DEPTH, which the codex module's
+// env_vars and the claude module's env pass on).
 func init() {
 	mcpTools = append(mcpTools, mcpTool{
 		name: "agent_spawn",

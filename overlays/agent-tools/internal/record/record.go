@@ -263,7 +263,8 @@ func (p *PR) Counts() Counts {
 // Dir is where records are kept, a fixed path under the host's XDG state
 // directory as e gives it, which Emacs computes too. The sandbox denies its
 // commands writing here, and Claude Code's file tools are denied it
-// (modules/home-manager/claude), so only the excluded writers change it.
+// (modules/home-manager/claude), so only what runs outside the sandbox, the
+// agent_ops server's tools among it, changes it.
 func Dir(e env.Env) string {
 	return filepath.Join(hostpaths.StateHome(e), "agent-tools", "reviews")
 }

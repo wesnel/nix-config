@@ -140,11 +140,11 @@ over `git sign-pass --push --squash` for the stack's top branches, with an
 `--expect BRANCH=OID` for each branch of the stack at its approved head,
 which refuses before any touch if a branch has moved; hand it over as
 printed. Before handing it over, and again
-after it pushes, read each pull request with
-`gh-read pr view PR --json headRefOid,reviewDecision,mergeStateStatus,reviews`
-(`latestReviews` leaves each review's commit empty), and report each
-approval's author, state and commit, `reviewDecision` and
-`mergeStateStatus`, as observed: none names the rule
+after it pushes, read each pull request with the `github_pr_view` tool,
+whose `reviews` give each review's `user`, `state` and `commit_id`, and
+with `agent-pr merge-preview PR`, which gives `reviewDecision` and
+`mergeStateStatus`. Report each approval's author, state and commit,
+`reviewDecision` and `mergeStateStatus`, as observed: none names the rule
 that changed it, so give no cause.
 
 The forms of the pass:
@@ -274,9 +274,9 @@ hand over again. A line marked stale is for the record: take no follow-up.
   within a turn, call `agent_ops`' `agent_plan_sign_result` with `worktree`
   and `id`; exit 3 means the pass has not ended. If all that is left waits
   on the pass, first call it once with `wait: true`: it returns when the
-  pass ends or after `timeout` seconds (240 unless given, at most 600), and
-  `agent_ops` answers no other call meanwhile. If the pass ended, call again
-  without `wait` to read the result; if not, end the turn.
+  pass ends or after `timeout` seconds (240 unless given, at most 600). If
+  the pass ended, call again without `wait` to read the result; if not, end
+  the turn.
 - Never poll for the result with model turns.
 
 ## After a push

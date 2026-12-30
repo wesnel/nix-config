@@ -47,18 +47,16 @@ host's plans.
 1. List the repositories whose pull requests any plan names, from the
    `:PULL_REQUESTS:` lines of PLANS (`grep -h '^:PULL_REQUESTS:' PLANS/*.org`).
 2. For each repository, read its pull requests updated since the day
-   before SINCE, which GitHub's UTC dates need; their times are UTC, so
-   read each in ZONE:
+   before SINCE, which GitHub's UTC dates need, with the
+   `github_pr_search` tool: `repo` the repository, `search` as
+   `author:@me updated:>=2026-10-30`. Their times are UTC, so read each
+   in ZONE.
 
-   ```sh
-   gh-read pr list -R wesnel/nix-config --author @me --state all --search 'updated:>=2026-10-30' --limit 100 --json number,title,url,state,createdAt,mergedAt
-   ```
-
-   A read that returns as many pull requests as its `--limit` may have
-   left some out: read that repository again with the limit doubled,
-   until a read returns fewer than its limit. If one still returns its
-   limit at 800, name that repository as cut short, with the limit, in
-   the digest's summary and in the hand-back.
+   When `total_count` exceeds the pull requests listed, search again
+   with `limit` set to `total_count`. If `total_count` exceeds 1000, the
+   most one search lists, or `incomplete_results` is true, name that
+   repository as cut short, with how many were listed, in the digest's
+   summary and in the hand-back.
 
 3. A pull request is a change of the range when it was opened or merged
    during the range and is open or merged now.
@@ -67,21 +65,19 @@ host's plans.
    its `:PARENT:` names. PLAN is `[[id:ID][TITLE]]`, from the plan file's
    `:ID:` and `#+title:`.
 
-Done when every repository's last read returned fewer than its limit or
-is named as cut short, and every pull request the reads returned is a
-change of the range with its PLAN, or set aside with why (no plan names
-it; closed unmerged; outside the range). If GitHub cannot be read, log
-`blocked` in the run's plan with what `gh-read` printed, and stop: a
+Done when every repository's last search listed `total_count` pull
+requests or is named as cut short, and every pull request the searches
+listed is a change of the range with its PLAN, or set aside with why (no
+plan names it; closed unmerged; outside the range). If GitHub cannot be
+read, log `blocked` in the run's plan with the tool's error, and stop: a
 digest without the range's changes misleads.
 
 ## 3. Choose each change's steps
 
 Read the change's Goal (`agent-plan goal PLAN`), its plan's
-`** Verification`, and the pull request's description and branch:
-
-```sh
-gh-read pr view 244 -R wesnel/nix-config --json body,headRefName,mergeCommit,headRefOid
-```
+`** Verification`, and, with the `github_pr_view` tool, the pull request's
+description and branch: its `pull_request`'s `body`, `head.ref`,
+`head.sha` and `merge_commit_sha`.
 
 Read the diff where those leave the behaviour unclear. Choose up to five
 steps that show a viewer the behaviour the change adds or fixes, each
@@ -188,18 +184,14 @@ flowchart LR
   block that starts with `*` or `#+` takes a leading comma (`,* `), as
   Org escapes it; unescaped, it reads as a new change.
 - Visuals: each entry of the plan's `** Visuals` whose `:BRANCH:` is the
-  pull request's `headRefName`. A diagram's `mermaid` block is copied as
+  pull request's `head.ref`. A diagram's `mermaid` block is copied as
   it is, after `#+caption:` and the entry's title. An entry's `:URL:` is a
   link on a line of its own, `[[URL][TITLE]]`. A tape's source stays in
   the plan; its recording's URL is the link.
 - The whole digest stays under 64 KiB.
 
-Write the text to a file in your working directory with the file tools,
-then write the digest from it, named for UNTIL:
-
-```sh
-agent-plan digest --date 2026-11-06 --text-file digest.org
-```
+Write the digest, named for UNTIL, with `agent-plan digest --date
+2026-11-06`, its text passed inline.
 
 If it refuses, change what the refusal names and run it again.
 
@@ -211,8 +203,8 @@ digest already holding the same text.
 Load the `brag` skill and move the approved brag items whose change has
 merged into the brag file, as its "Moving approved items into the brag
 file" says. Read whether a pull request merged, and on which day in
-ZONE, with the same `gh-read pr view` as step 3, asking for
-`state,mergedAt`.
+ZONE, from the same `github_pr_view` as step 3: its `pull_request`'s
+`state` and `merged_at`.
 
 Done when that section's own criterion holds.
 

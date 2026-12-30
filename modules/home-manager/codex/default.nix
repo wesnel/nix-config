@@ -231,24 +231,50 @@ let
   in
     match (go (stringToCharacters expanded) + optionalString (!glob) "(/.*)?") path != null;
 
-  # The excluded commands an approved run can complete in Codex, as Codex
-  # rule prefixes: "agent-plan new *" is ["agent-plan" "new"]. gh-read,
-  # agent-pr and agent-review need the gh login or the reviewers'
-  # credentials, which no command in the profile can read, approved or
-  # not, so asking before them would only ask for a failure; agent-pr's
-  # and agent-review's run as agent-ops mcp's tools instead. agent-spawn
-  # reaches the Emacs server, which Codex's sandbox denies too; it runs as
-  # agent-ops mcp's agent_spawn.
+  # The shell commands Codex asks before running outside its sandbox, as
+  # Codex rule prefixes: each writes what the sandbox denies (the
+  # repository's .git/worktrees, Codex's own state, the plans directory)
+  # and an approved run completes. agent-plan's are its subcommands that
+  # write a plan's files, its log or its lock, or a digest or brag file;
+  # never sync, init or reseal: sync pushes and init clones with the notes
+  # deploy key, and reseal is the operator's. agent-pr, agent-review and
+  # agent-spawn are left out: they need the gh login, the reviewers'
+  # credentials or the Emacs server, which no command in the profile
+  # reaches, approved or not, so they run as agent-ops mcp's tools.
   mirrorPrefixes = map (command: ["plan-dash" command]) llm.planMirrorCommands;
-  excludedPrefixes = filter (p: !(elem p mirrorPrefixes)) (map (c: splitString " " (removeSuffix " *" c)) (
-    filter (c: !(any (p: hasPrefix p c) ["gh-read " "agent-review " "agent-pr " "agent-spawn "]))
-    config.wgn.home.llm.guard.excludedCommands
-  ));
+  promptPrefixes =
+    [["git" "task-worktree"] ["git-task-worktree"] ["codex" "queue"]]
+    ++ map (write: ["agent-plan" write]) [
+      "new"
+      "log"
+      "link"
+      "carry"
+      "pickup"
+      "withdraw"
+      "ask"
+      "decide"
+      "followup"
+      "reference"
+      "postpone"
+      "set"
+      "unfile"
+      "own"
+      "sign-id"
+      "sign-result"
+      "step"
+      "part"
+      "edit"
+      "after"
+      "section"
+      "visual"
+      "digest"
+      "brag"
+    ];
   promptRules =
     concatMapStrings (p: ''
       prefix_rule(pattern=${builtins.toJSON p}, decision="prompt")
     '')
-    excludedPrefixes
+    promptPrefixes
     + concatMapStrings (p: ''
       prefix_rule(pattern=${builtins.toJSON p}, decision="allow")
     '')
@@ -300,7 +326,8 @@ in {
         the last five minutes, and not yet reset, is at or above this share,
         the PreToolUse hook `agent-plan quota-stop --harness codex` refuses
         every tool call but `update_plan`, `request_user_input`,
-        `wait_agent`, `close_agent` and `agent-plan` alone on its line, and
+        `wait_agent`, `close_agent`, the `agent_ops` server's `agent_plan`
+        tools and `agent-plan` alone on its line, and
         tells the session to end its turn for the operator to resume after
         the reset. Codex trusts the hook only once it is approved with
         /hooks, again after this value changes. Nothing in a session lifts
@@ -684,7 +711,7 @@ in {
             && (cfg.sandbox.approvals_reviewer or null) == "user"
             && elem "linkGeneration" config.home.activation.codexRules.after
             && hasInfix (builtins.unsafeDiscardStringContext "${promptRulesFile}") config.home.activation.codexRules.data
-            && all (p: hasInfix (builtins.toJSON p) promptRules) excludedPrefixes
+            && hasInfix ''pattern=["agent-plan","log"], decision="prompt"'' promptRules
             && hasInfix (escapeShellArg (builtins.toJSON cfg.sandbox)) config.home.activation.codexSandbox.data;
           message = "wgn.home.codex: shell agent-plan writes must retain prompt rules in ~/.codex/rules/nix.rules";
         }
@@ -697,19 +724,18 @@ in {
     # starts it as a process of its own, outside that sandbox, with only
     # its core environment (HOME, PATH, TMPDIR and the like) and the
     # variables env_vars names: a review loop's, which agent-pr holds its
-    # writes to, and the spawn depth agent_spawn counts from. Named routine
-    # plan tools and catalogued reads are preapproved, and agent_spawn where
-    # wgn.home.llm.agentSpawn enables it, as Claude Code runs agent-spawn
-    # without asking. Validated gitStage enables its scoped staging tool;
-    # review-loop preapproves its own tools for its session. Other calls prompt.
-    # A PermissionRequest hook cannot answer
-    # those prompts.
+    # writes to, and the spawn depth agent_spawn counts from. The approval
+    # catalogue's read and routine tools are preapproved, as in Claude
+    # Code, and agent_spawn where wgn.home.llm.agentSpawn enables it.
+    # Validated gitStage enables its scoped staging tool; review-loop
+    # preapproves the catalogue's loop tools for its session. Other calls
+    # prompt. A PermissionRequest hook cannot answer those prompts.
     # tool_timeout_sec covers an agent-review run of several reviewers.
     # Merged into the config.toml Codex writes, the entry replaced whole.
     (let
+      inherit (config.wgn.home.llm.agentTools) approvedTools;
       approvals =
-        genAttrs config.wgn.home.llm.agentTools.routinePlanTools (_: {approval_mode = "approve";})
-        // genAttrs config.wgn.home.llm.agentTools.readOnlyTools (_: {approval_mode = "approve";})
+        genAttrs (approvedTools.read ++ approvedTools.routine) (_: {approval_mode = "approve";})
         // optionalAttrs config.wgn.home.llm.agentSpawn.enable {agent_spawn.approval_mode = "approve";}
         // optionalAttrs cfg.gitStage {git_stage.approval_mode = "approve";};
       opsServer = {
@@ -749,7 +775,7 @@ in {
             # hasInfix takes no string naming a store path.
             && hasInfix (unsafeDiscardStringContext (escapeShellArg servers))
             (unsafeDiscardStringContext config.home.activation.codexOpsServer.data);
-          message = "wgn.home.codex: only catalogued reads, routine plan tools, and enabled spawn/staging tools are preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
+          message = "wgn.home.codex: only the approval catalogue's read and routine tools, and enabled spawn/staging tools, are preapproved; other agent_ops tools require prompt and no PermissionRequest hook";
         }
       ];
     })

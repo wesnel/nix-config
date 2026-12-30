@@ -110,20 +110,15 @@ var unlistedCodex = func() map[string]string {
 }()
 
 // OpsServer is the name agent-ops mcp has as an MCP server, under which the
-// codex module registers it. The guard delegates approvals to Codex;
-// elsewhere a main session asks, and a
-// reviewer is refused.
+// claude and codex modules register it. Each harness's own permission
+// rules approve a main session's calls; a reviewer's are refused.
 const OpsServer = "agent_ops"
 
-// opsCall is why a main session asks before a call to OpsServer's tools.
-const opsCall = "agent-ops mcp's tools act on GitHub and run reviews as the operator, who confirms each call. " +
-	"If they decline, put what you wanted in your report."
-
 // asks are the reasons the guard asks the operator about rather than denies,
-// where the harness can ask: a write each service's confirms, a call to an
-// unlisted server, and a call to OpsServer.
+// where the harness can ask: a write each service's confirms, and a call to
+// an unlisted server.
 var asks = func() map[string]bool {
-	a := map[string]bool{opsCall: true}
+	a := map[string]bool{}
 	for reason := range unlistedCodex {
 		a[reason] = true
 	}
@@ -167,8 +162,8 @@ func checkMCP(ctx context.Context, server mcpServer, name string, who role) stri
 	switch {
 	case strings.EqualFold(server.name, OpsServer) && who != baseline:
 		return reviewerReport
-	case strings.EqualFold(server.name, OpsServer):
-		return opsCall
+	case server.name == OpsServer:
+		return ""
 	case server.listed != nil:
 		if server.listed.preapprovedWrites[name] && (server.name != server.listed.key || !mcpproxy.Load(env.From(ctx)).Serves(server.name)) {
 			return "Preapproved guest writes require the exact configured MCP proxy endpoint."

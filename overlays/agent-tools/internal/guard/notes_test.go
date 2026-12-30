@@ -63,7 +63,10 @@ func TestNotesFile(t *testing.T) {
 			if (reason != "") != c.deny {
 				t.Errorf("%s %s: deny=%v, reason %q", c.tool, input, !c.deny, reason)
 			}
-			if reason != "" && (!saysInstead(reason) || !strings.Contains(reason, "`agent-plan digest") || !strings.Contains(reason, "`agent-plan brag")) {
+			// The digest's text goes inline, as the tool that runs the
+			// command takes it.
+			if reason != "" && (!saysInstead(reason) || !strings.Contains(reason, "`agent-plan digest") || !strings.Contains(reason, "`agent-plan brag") ||
+				!strings.Contains(reason, "passed inline") || strings.Contains(reason, "--text-file")) {
 				t.Errorf("%s: reason %q does not name the commands to use", c.tool, reason)
 			}
 		})

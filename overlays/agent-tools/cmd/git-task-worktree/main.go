@@ -1,7 +1,8 @@
 // Command git-task-worktree creates a task worktree for an agent whose
 // sandbox cannot write the repository's .git/worktrees. Installed on PATH,
-// it runs as `git task-worktree`; Claude Code's sandbox excludes it, so it
-// runs outside the sandbox when it is a command line of its own.
+// it runs as `git task-worktree`. A sandboxed call fails at that write: an
+// agent runs the same code outside its sandbox through agent-ops'
+// git_task_worktree tool.
 package main
 
 import (

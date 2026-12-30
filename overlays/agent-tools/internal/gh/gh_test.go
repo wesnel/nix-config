@@ -17,7 +17,7 @@ import (
 )
 
 // The token is the Env's own: $GH_TOKEN, else $GITHUB_TOKEN. Neither case
-// reaches `gh auth token`, which runs once in a process.
+// asks gh for its login, which TestTokenLogin covers.
 func TestToken(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -36,6 +36,32 @@ func TestToken(t *testing.T) {
 				t.Errorf("Token = %q, %v; want %q", got, err, c.want)
 			}
 		})
+	}
+}
+
+// A login gh could not give is asked for again: a call cancelled before gh
+// answers fails alone, the next call gets the login, and the login is then
+// kept for an Env with no gh. The login is the test's own, not the
+// process's, which Token keeps for every caller.
+func TestTokenLogin(t *testing.T) {
+	t.Parallel()
+	var l login
+	bin := t.TempDir()
+	if err := exefile.Write(filepath.Join(bin, "gh"), "#!/bin/sh\necho made-up-login\n"); err != nil {
+		t.Fatal(err)
+	}
+	withGh := env.New(t.TempDir(), "PATH="+bin+":/usr/bin:/bin")
+	cancelled, cancel := context.WithCancel(env.With(t.Context(), withGh))
+	cancel()
+	if got, err := l.get(cancelled); err == nil {
+		t.Fatalf("the login with a cancelled context = %q, want an error", got)
+	}
+	if got, err := l.get(env.With(t.Context(), withGh)); err != nil || got != "made-up-login" {
+		t.Errorf("the login after a cancelled call = %q, %v; want made-up-login", got, err)
+	}
+	noGh := env.With(t.Context(), env.New(t.TempDir(), "PATH="+t.TempDir()))
+	if got, err := l.get(noGh); err != nil || got != "made-up-login" {
+		t.Errorf("the login once gh gave it = %q, %v; want made-up-login, kept", got, err)
 	}
 }
 

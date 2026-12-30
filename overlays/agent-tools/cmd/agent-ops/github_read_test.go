@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,11 +147,17 @@ func TestGitHubRead(t *testing.T) {
 			{"backslash", "github_file", "path", `a\b`},
 			{"nul", "github_file", "path", "a\x00b"},
 			{"shell", "github_pr_view", "command", "echo ignored"},
+			{"search another host", "github_pr_search", "repo", "https://evil.test/o/r"},
+			{"search no limit", "github_pr_search", "limit", 0},
+			{"search past GitHub's limit", "github_pr_search", "limit", 1001},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				args := map[string]any{"repo": "o/r", "number": 1}
-				if tc.tool == "github_file" {
+				switch tc.tool {
+				case "github_file":
 					args = map[string]any{"repo": "o/r", "commit": strings.Repeat("a", 40), "path": "a"}
+				case "github_pr_search":
+					args = map[string]any{"repo": "o/r"}
 				}
 				args[tc.key] = tc.value
 				r := c.tool(t, tc.tool, args)
@@ -344,6 +351,129 @@ func TestGitHubRead(t *testing.T) {
 				t.Errorf("discussion not complete: %+v", list)
 			}
 		}
+	})
+
+	t.Run("search", func(t *testing.T) {
+		t.Parallel()
+		// A time GitHub gives as null is "" here.
+		type found struct {
+			Number                    int
+			Title, URL, State, Author string
+			Draft                     bool
+			Created                   string `json:"created_at"`
+			Updated                   string `json:"updated_at"`
+			Closed                    string `json:"closed_at"`
+			Merged                    string `json:"merged_at"`
+		}
+		type result struct {
+			Total      int     `json:"total_count"`
+			Incomplete bool    `json:"incomplete_results"`
+			PRs        []found `json:"pull_requests"`
+		}
+		// numbered is a page of count open pull requests numbered from first.
+		numbered := func(first, count, total int) map[string]any {
+			items := make([]map[string]any, count)
+			for i := range items {
+				items[i] = map[string]any{"number": first + i, "title": "t", "state": "open", "user": map[string]any{"login": "me"},
+					"pull_request": map[string]any{"merged_at": nil}}
+			}
+			return map[string]any{"total_count": total, "incomplete_results": false, "items": items}
+		}
+
+		t.Run("names the repository's pull requests and leaves their bodies out", func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			c := githubReadClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				q := r.URL.Query()
+				if r.URL.Path != "/search/issues" || q.Get("q") != "repo:o/r is:pr author:@me updated:>=2026-10-30" ||
+					q.Get("per_page") != "100" || q.Get("page") != "1" || len(q) != 3 {
+					t.Errorf("wrong search request: %s", r.URL)
+				}
+				io.WriteString(w, `{"total_count": 2, "incomplete_results": true, "items": [
+					{"number": 7, "title": "Add the loop", "html_url": "https://github.com/o/r/pull/7", "state": "closed", "draft": false,
+					 "user": {"login": "me"}, "body": "The description.", "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-02T00:00:00Z",
+					 "closed_at": "2026-11-03T00:00:00Z", "pull_request": {"merged_at": "2026-11-03T00:00:00Z"}},
+					{"number": 9, "title": "Draft it", "html_url": "https://github.com/o/r/pull/9", "state": "closed", "draft": true,
+					 "user": {"login": "ada"}, "body": "The description.", "created_at": "2026-11-04T00:00:00Z", "updated_at": "2026-11-05T00:00:00Z",
+					 "closed_at": "2026-11-06T00:00:00Z", "pull_request": {"merged_at": null}}]}`)
+			})
+			r := c.tool(t, "github_pr_search", map[string]any{"repo": "o/r", "search": "author:@me updated:>=2026-10-30"})
+			var got result
+			if err := json.Unmarshal([]byte(r.out), &got); err != nil || r.isError {
+				t.Fatalf("result %+v: %v", r, err)
+			}
+			want := []found{
+				{Number: 7, Title: "Add the loop", URL: "https://github.com/o/r/pull/7", State: "merged", Author: "me",
+					Created: "2026-11-01T00:00:00Z", Updated: "2026-11-02T00:00:00Z", Closed: "2026-11-03T00:00:00Z", Merged: "2026-11-03T00:00:00Z"},
+				{Number: 9, Title: "Draft it", URL: "https://github.com/o/r/pull/9", State: "closed", Author: "ada", Draft: true,
+					Created: "2026-11-04T00:00:00Z", Updated: "2026-11-05T00:00:00Z", Closed: "2026-11-06T00:00:00Z"},
+			}
+			if got.Total != 2 || !got.Incomplete || !slices.Equal(got.PRs, want) {
+				t.Errorf("result %s, want %+v", r.out, want)
+			}
+			if strings.Contains(r.out, "The description.") {
+				t.Errorf("result holds a pull request's body: %s", r.out)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("%d requests, want one: the page came short", calls.Load())
+			}
+		})
+
+		t.Run("reads pages up to its limit", func(t *testing.T) {
+			t.Parallel()
+			var pages []string
+			c := githubReadClient(t, func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				pages = append(pages, page)
+				first := map[string]int{"1": 1, "2": 101}[page]
+				json.NewEncoder(w).Encode(numbered(first, 100, 250))
+			})
+			r := c.tool(t, "github_pr_search", map[string]any{"repo": "o/r", "limit": 150})
+			var got result
+			if err := json.Unmarshal([]byte(r.out), &got); err != nil || r.isError {
+				t.Fatalf("result %+v: %v", r, err)
+			}
+			if got.Total != 250 || len(got.PRs) != 150 || got.PRs[0].Number != 1 || got.PRs[149].Number != 150 {
+				t.Errorf("total %d and %d pull requests, want 250 and those numbered 1 to 150", got.Total, len(got.PRs))
+			}
+			if strings.Join(pages, " ") != "1 2" {
+				t.Errorf("pages read %q, want 1 and 2", pages)
+			}
+		})
+
+		t.Run("stops at a hundred without a limit", func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			c := githubReadClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if q := r.URL.Query().Get("q"); q != "repo:o/r is:pr" {
+					t.Errorf("query %q, want the repository's pull requests", q)
+				}
+				json.NewEncoder(w).Encode(numbered(1, 100, 250))
+			})
+			r := c.tool(t, "github_pr_search", map[string]any{"repo": "o/r"})
+			var got result
+			if err := json.Unmarshal([]byte(r.out), &got); err != nil || r.isError || len(got.PRs) != 100 || got.Total != 250 {
+				t.Errorf("result %+v: %v, want 100 of 250", r, err)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("%d requests, want one", calls.Load())
+			}
+		})
+
+		t.Run("a page without its items fails", func(t *testing.T) {
+			t.Parallel()
+			called := false
+			c := githubReadClient(t, func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				io.WriteString(w, `{"total_count": 3}`)
+			})
+			r := c.tool(t, "github_pr_search", map[string]any{"repo": "o/r"})
+			if !called || !r.isError || r.out != "" {
+				t.Errorf("result %+v, want a failure with no list", r)
+			}
+		})
 	})
 
 	t.Run("file at commit preserves text and escapes path", func(t *testing.T) {

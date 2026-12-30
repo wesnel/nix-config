@@ -17,14 +17,24 @@ import (
 )
 
 // stopAllows are the tools the quota stop lets through, besides agent-plan
-// alone on a Bash line: enough to read the plan, log, ask the operator,
-// stop running sub-agents and hand back.
+// (planCall): enough to read the plan, log, ask the operator, stop running
+// sub-agents and hand back.
 var stopAllows = []string{"Read", "Grep", "Glob", "ToolSearch", "Skill", "AskUserQuestion", "TaskStop", "SubagentHandback"}
+
+// planTools begins the name of each agent-plan tool of agent-ops mcp.
+const planTools = "mcp__" + guard.OpsServer + "__agent_plan_"
+
+// planCall reports whether a call runs agent-plan and nothing else, which
+// both quota stops let through: one of planTools, or a Bash line, command,
+// that is one agent-plan command.
+func planCall(tool, command string) bool {
+	return strings.HasPrefix(tool, planTools) || tool == "Bash" && guard.ExcludedAlone(command, []string{"agent-plan"})
+}
 
 // quotaStop is Claude Code's PreToolUse hook for the quota stop: while a
 // window recorded in quota.File that still counts is at or above
-// --threshold percent, it denies every call but stopAllows', a Bash line
-// that is one agent-plan command, and a ScheduleWakeup or CronCreate that
+// --threshold percent, it denies every call but stopAllows', agent-plan's
+// (planCall), and a ScheduleWakeup or CronCreate that
 // fires after the window resets. The denial gives the main session
 // resumeCall's call, and tells a sub-agent, which can schedule nothing, to
 // hand back. A record it cannot read lets every
@@ -70,7 +80,7 @@ func quotaStop(e env.Env, args []string, stdin io.Reader, stdout, stderr io.Writ
 	if codex {
 		return codexQuotaStop(e, in.Tool, in.Input.Command, in.AgentID != "", *threshold, stdout, stderr)
 	}
-	if slices.Contains(stopAllows, in.Tool) || in.Tool == "Bash" && guard.ExcludedAlone(in.Input.Command, []string{"agent-plan"}) {
+	if slices.Contains(stopAllows, in.Tool) || planCall(in.Tool, in.Input.Command) {
 		return 0
 	}
 	now := time.Now()
@@ -99,7 +109,7 @@ func quotaStop(e env.Env, args []string, stdin io.Reader, stdout, stderr io.Writ
 			"by calling %s with %s (the stop lets it through), and end your turn.", tool, call)
 	}
 	reason := fmt.Sprintf("Quota stop: the Claude account's %s window is at %d%%, at or above the %d%% stop, until it resets at %s. "+
-		"Until then no sub-agent starts and no tool runs but %s, agent-plan alone on a Bash line, "+
+		"Until then no sub-agent starts and no tool runs but %s, agent_ops' agent_plan tools, agent-plan alone on a Bash line, "+
 		"and a ScheduleWakeup or CronCreate that fires after the reset. %s "+
 		"Nothing in a session lifts the stop: the operator does, by setting wgn.home.claude.quotaStop = null and switching.",
 		w.Name, int(math.Floor(w.Used)), *threshold, clock, strings.Join(stopAllows, ", "), next)
@@ -112,7 +122,7 @@ func quotaStop(e env.Env, args []string, stdin io.Reader, stdout, stderr io.Writ
 }
 
 // codexStopAllows are the Codex tools the Codex quota stop lets through,
-// besides agent-plan alone on a Bash line: Codex reads files through its
+// besides agent-plan (planCall): Codex reads files through its
 // shell, so a session can log, plan, ask the operator, and wait for or close
 // a sub-agent, and nothing more.
 var codexStopAllows = []string{"update_plan", "request_user_input", "wait_agent", "close_agent"}
@@ -123,7 +133,7 @@ var codexStopAllows = []string{"update_plan", "request_user_input", "wait_agent"
 // the refusal tells the session to end its turn for the operator to resume
 // it after the reset, and a sub-agent to end its turn with its report.
 func codexQuotaStop(e env.Env, tool, command string, subagent bool, threshold int, stdout, stderr io.Writer) int {
-	if slices.Contains(codexStopAllows, tool) || tool == "Bash" && guard.ExcludedAlone(command, []string{"agent-plan"}) {
+	if slices.Contains(codexStopAllows, tool) || planCall(tool, command) {
 		return 0
 	}
 	now := time.Now()
@@ -139,7 +149,7 @@ func codexQuotaStop(e env.Env, tool, command string, subagent bool, threshold in
 			"saying the quota stop holds until " + clock + "."
 	}
 	reason := fmt.Sprintf("Quota stop: the Codex account's %s window is at %d%%, at or above the %d%% stop, until it resets at %s. "+
-		"Until then no sub-agent starts and no tool runs but %s, and agent-plan alone on a shell line. %s "+
+		"Until then no sub-agent starts and no tool runs but %s, agent_ops' agent_plan tools, and agent-plan alone on a shell line. %s "+
 		"Nothing in a session lifts the stop: the operator does, by setting wgn.home.codex.quotaStop = null and switching.",
 		w.Name, int(math.Floor(w.Used)), threshold, clock, strings.Join(codexStopAllows, ", "), next)
 	if err := json.NewEncoder(stdout).Encode(map[string]any{"hookSpecificOutput": map[string]string{

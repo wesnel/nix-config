@@ -28,9 +28,13 @@ import (
 // guard off. A rule that needs the repository's state asks git, from the
 // directory the command runs in.
 
+// worktreeTool names what makes a task worktree, in a refusal that sends a
+// session to one: the tool both harnesses' agent_ops servers offer.
+const worktreeTool = "the `agent_ops` server's `git_task_worktree` tool"
+
 const (
-	sweeping     = "This stages everything in the repository's main checkout, which holds the operator's untracked work in progress. Stage the paths you changed by name (`git add PATH...`), or work in a task worktree of your own (`git task-worktree BRANCH origin/HEAD`)."
-	mainCheckout = "This discards work in the repository's main checkout, which holds the operator's work in progress. Do it in a task worktree of your own (`git task-worktree BRANCH origin/HEAD`), or ask the operator."
+	sweeping     = "This stages everything in the repository's main checkout, which holds the operator's untracked work in progress. Stage the paths you changed by name (`git add PATH...`), or work in a task worktree of your own (" + worktreeTool + ", `branch` BRANCH and `base` origin/HEAD)."
+	mainCheckout = "This discards work in the repository's main checkout, which holds the operator's work in progress. Do it in a task worktree of your own (" + worktreeTool + ", `branch` BRANCH and `base` origin/HEAD), or ask the operator."
 	historyLoss  = "This deletes history git cannot get back, which is the operator's call. Leave it, and put the command in your report for the operator."
 	sharedStash  = "Every worktree of a repository shares one stash, so this can discard another worktree's stashed work. Leave the stash as it is, and put the command in your report for the operator."
 	sharedConfig = "This setting is shared by every worktree and changes how git runs for the operator too. Put the `git config` command in your report for the operator; a worktree's own setting takes `git config --worktree`."
@@ -246,9 +250,9 @@ func checkSession(ctx context.Context, c call, dir string) string {
 		return reason
 	}
 	if name == "rm" || name == "unlink" || name == "find" && hasFlag(args, "-delete") {
-		if slices.Contains(loadSettings(ctx).ExcludedCommands, "trash-scratch *") {
-			return "The configured trash-scratch wrapper moves validated untracked worktree and session scratch paths to the Trash. " +
-				"Run `trash-scratch PATH...` as a command of its own in place of rm, unlink or find -delete."
+		if inClaudeSandbox(ctx) {
+			return "The `agent_ops` server's `trash_scratch` tool moves validated untracked worktree and session scratch paths to the Trash. " +
+				"Call it, with `worktree` the directory this session runs in and `paths` the paths, in place of rm, unlink or find -delete."
 		}
 		if trashOnPath(env.From(ctx)) {
 			return useTrash
@@ -1562,7 +1566,7 @@ const planWrite = "This is a plan file, which agents change through agent-plan a
 
 const notesWrite = "This is a demo digest or a brag file in the notes repository, which agents write through agent-plan alone, " +
 	"which checks its format and keeps a re-run from changing it. " +
-	"Write a digest with `agent-plan digest --date YYYY-MM-DD --text-file FILE`, and add a merged change's approved brag item to the brag file with " +
+	"Write a digest with `agent-plan digest --date YYYY-MM-DD`, its text passed inline, and add a merged change's approved brag item to the brag file with " +
 	"`agent-plan brag PLAN QID --pr OWNER/NAME#N --date YYYY-MM-DD`; " +
 	"a change neither makes goes in your report for the operator."
 
@@ -3393,10 +3397,10 @@ func checkGitSession(ctx context.Context, sub string, rest []string, g gitState)
 		return untagged
 	case sub == "worktree" && first == "add" && (hasFlag(rest, "--force") || shortFlag(rest, "f")):
 		return "--force adds a worktree on a branch another worktree has, or over a path git keeps for one, which can take another session's place. " +
-			"Make a task worktree of your own without it (`git task-worktree NEW BRANCH`), or ask the operator."
+			"Make a task worktree of your own without it (" + worktreeTool + ", `branch` NEW and `base` BRANCH), or ask the operator."
 	case (sub == "switch" || sub == "checkout") && hasFlag(rest, "--ignore-other-worktrees"):
 		return "A branch checked out in another worktree belongs to whoever works there, and checking it out here too moves it under them. " +
-			"Work on a branch of your own in a task worktree of your own (`git task-worktree NEW BRANCH`), or ask the operator."
+			"Work on a branch of your own in a task worktree of your own (" + worktreeTool + ", `branch` NEW and `base` BRANCH), or ask the operator."
 	case discardsCheckout(sub, rest):
 		if g.main(ctx) {
 			return mainCheckout
@@ -3408,7 +3412,7 @@ func checkGitSession(ctx context.Context, sub string, rest []string, g gitState)
 	case (sub == "switch" || sub == "checkout") && changesBranch(ctx, sub, rest, g):
 		if g.main(ctx) {
 			return "Changing branch in the repository's main checkout moves the operator's working tree under them. " +
-				"Work in a task worktree of your own (`git task-worktree BRANCH BRANCH`, an existing branch being its own base), or ask the operator."
+				"Work in a task worktree of your own (" + worktreeTool + ", `branch` and `base` both BRANCH, an existing branch being its own base), or ask the operator."
 		}
 	default:
 		return checkGitHistory(ctx, sub, rest, g)

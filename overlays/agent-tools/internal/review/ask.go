@@ -131,7 +131,7 @@ func ask(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return report(nil, refusal.New("the question %s is empty; write the question into it and pass `--question %s` again",
 			*question, *question), 0)
 	}
-	files, err := named(e, top, paths)
+	files, err := named(ctx, top, paths)
 	if err != nil {
 		return report(nil, err, 0)
 	}
@@ -217,28 +217,35 @@ type askFile struct {
 	data []byte
 }
 
-// named reads each path, relative to the directory of e or absolute,
-// refusing one that is not a regular file in the repository at top. top
-// has its symlinks resolved, and the check is made on the path the kernel
-// has for the file opened, so a link leading out of the repository is
-// refused and what is read is the file checked.
-func named(e env.Env, top string, paths []string) ([]askFile, error) {
+// named reads each path, relative to the directory of ctx's Env or
+// absolute, refusing one that is not a regular file in the repository at
+// top, and one that is a credential in ctx's Env by its name or by where
+// its links lead. top has its symlinks resolved, and the checks are made
+// on the path the kernel has for the file opened, so a link leading out of
+// the repository or to a credential is refused and what is read is the
+// file checked.
+func named(ctx context.Context, top string, paths []string) ([]askFile, error) {
 	var out []askFile
 	for _, p := range paths {
-		abs := filepath.Clean(inDir(e, p))
-		f, real, err := checkedfile.Open(abs)
-		if errors.Is(err, checkedfile.ErrLinked) {
+		abs := filepath.Clean(inDir(env.From(ctx), p))
+		f, real, err := checkedfile.OpenIn(ctx, abs, []string{top})
+		switch {
+		case errors.Is(err, checkedfile.ErrLinked):
 			return nil, linked(abs)
-		}
-		if err != nil {
+		case errors.Is(err, checkedfile.ErrCredential):
+			return nil, refusal.New("%s is a credential, which stays out of what a reviewer is sent; name only the "+
+				"files the answer rests on, as `agent-review ask --question FILE PATH...`", p)
+		case errors.Is(err, checkedfile.ErrOutside):
+			return nil, refusal.New("%s is outside the repository at %s; put what the question needs from it into the "+
+				"question file, and name only files in the repository, as `agent-review ask --question FILE PATH...`", p, top)
+		case err != nil:
 			return nil, refusal.New("%s is not a file; name each file the answer rests on, as `agent-review ask "+
 				"--question FILE PATH...`", p)
 		}
 		rel, err := filepath.Rel(top, real)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if err != nil {
 			f.Close()
-			return nil, refusal.New("%s is outside the repository at %s; put what the question needs from it into the "+
-				"question file, and name only files in the repository, as `agent-review ask --question FILE PATH...`", p, top)
+			return nil, err
 		}
 		data, err := io.ReadAll(f)
 		f.Close()

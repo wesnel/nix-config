@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
+	"github.com/wesnel/agent-tools/internal/claudesession"
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gh"
@@ -25,14 +27,14 @@ import (
 )
 
 // The mcp subcommand serves the GitHub, review and plan operations a Codex
-// session cannot run in its sandbox, which denies the gh login and the
-// reviewers' credentials to its commands, as tools of a stdio MCP server
-// Codex starts as a process of its own, outside that sandbox. Each tool
-// runs a GitHub read or one agent-pr, agent-review or agent-plan command
-// from typed arguments: no tool takes a shell line, gh arguments or
-// argv. The operations read the gh login themselves, as they do on the
-// command line, and print what they print there. Codex preapproves the
-// audited read tools and routine plan tools from their JSON catalogues.
+// or Claude Code session cannot run in its sandbox, which denies the gh
+// login and the reviewers' credentials to its commands, as tools of a
+// stdio MCP server the harness starts as a process of its own, outside
+// that sandbox. Each tool runs a GitHub read or one agent-pr, agent-review
+// or agent-plan command from typed arguments: no tool takes a shell line,
+// gh arguments or argv. The operations read the gh login themselves, as
+// they do on the command line, and print what they print there. Each
+// harness preapproves the tools approved-tools.json classes for it.
 
 // mcpParam is one argument of a tool.
 type mcpParam struct {
@@ -61,8 +63,19 @@ type mcpTool struct {
 	name, desc string
 	params     []mcpParam
 	noWorktree bool
-	argv       func(a mcpArgs) []string
-	run        func(ctx context.Context, argv []string, stdout, stderr io.Writer) int
+	// needsEnv names the variable of the server's own environment, set
+	// where a harness registers the server, without which the server
+	// neither lists nor runs the tool; "" for a tool every server has.
+	needsEnv string
+	argv     func(a mcpArgs) []string
+	run      func(ctx context.Context, argv []string, stdout, stderr io.Writer) int
+}
+
+// served are the tools of a server whose environment is e.
+func served(e env.Env) []mcpTool {
+	return slices.DeleteFunc(slices.Clone(mcpTools), func(t mcpTool) bool {
+		return t.needsEnv != "" && e.Get(t.needsEnv) == ""
+	})
 }
 
 // mcpArgs are a call's arguments, checked against its tool's params, with
@@ -187,6 +200,9 @@ var mcpTools = []mcpTool{
 		argv: func(a mcpArgs) []string {
 			return []string{"reply", "--from", a.str("replies_file"), "--round", strconv.Itoa(a["round"].(int))}
 		}, run: replyTool},
+	{name: "agent_pr_resolve", desc: "agent-pr resolve: resolve a bot's review thread that has no pending comments and whose last comment is the viewer's answer.",
+		params: []mcpParam{{name: "thread", kind: text, required: true, desc: "the thread's ID, from agent_pr_threads"}},
+		argv:   func(a mcpArgs) []string { return []string{"resolve", a.str("thread")} }, run: prTool},
 	{name: "agent_pr_draft_comment", desc: "agent-pr draft-comment: add to the viewer pending review for the operator to submit in GitHub.",
 		params: []mcpParam{{name: "pr", kind: number, required: true, desc: "the pull request number"},
 			{name: "finding", kind: text, desc: "finding ID in the newest review range"},
@@ -245,10 +261,12 @@ var mcpTools = []mcpTool{
 			{name: "items", kind: file, desc: "the items the change answers, a file in the worktree"},
 			{name: "red_check", kind: file, desc: "Author-run git red-check BASE..TIP JSON in the worktree; required for configured named checks, passed to every reviewer with exact endpoint and command validation"},
 			{name: "description", kind: file, desc: "the PR description, a file in the worktree"},
-			{name: "timeout", kind: number, desc: "seconds before a reviewer is stopped; default 1800"}},
+			{name: "timeout", kind: number, desc: "seconds before a reviewer is stopped; default 1800"},
+			{name: "print_prompt", kind: toggle, desc: "print the one reviewer's prompt and run no review, for a sub-agent to run where the reviewer cannot"},
+			{name: "out", kind: text, desc: "with print_prompt: the new file, under a scratch directory such as /tmp, the prompt is written to, its path printed alone"}},
 		argv: func(a mcpArgs) []string {
 			argv := a.opt(nil, "--reviewer", "reviewer")
-			for _, f := range []string{"plan", "part", "items", "red_check", "description", "timeout"} {
+			for _, f := range []string{"plan", "part", "items", "red_check", "description", "timeout", "print_prompt", "out"} {
 				argv = a.opt(argv, "--"+strings.ReplaceAll(f, "_", "-"), f)
 			}
 			return append(argv, a.str("source"))
@@ -257,10 +275,18 @@ var mcpTools = []mcpTool{
 		"judged from the named files of the worktree's repository alone.",
 		params: []mcpParam{{name: "question", kind: file, required: true, desc: "the question, a file in the worktree"},
 			{name: "paths", kind: texts, required: true, desc: "the repository's files the answer rests on"},
-			{name: "reviewer", kind: text, desc: "the reviewer type; default: the other model family"}},
+			{name: "reviewer", kind: text, desc: "the reviewer type; default: the other model family"},
+			{name: "print_prompt", kind: toggle, desc: "print the prompt and ask no one, for a sub-agent to answer where the reviewer cannot run"}},
 		argv: func(a mcpArgs) []string {
-			argv := a.opt([]string{"ask"}, "--reviewer", "reviewer")
+			argv := a.opt(a.opt([]string{"ask"}, "--reviewer", "reviewer"), "--print-prompt", "print_prompt")
 			return append(append(argv, "--question", a.str("question")), a.strs("paths")...)
+		}, run: reviewTool},
+	{name: "agent_review_availability", desc: "agent-review availability: each review provider's hold, calling neither; " +
+		"disable holds one the operator says is exhausted or must not be called, and clear ends its hold.",
+		params: []mcpParam{{name: "disable", kind: text, enum: []string{"claude", "codex"}, desc: "the provider to hold"},
+			{name: "clear", kind: text, enum: []string{"claude", "codex"}, desc: "the provider whose hold ends"}},
+		argv: func(a mcpArgs) []string {
+			return a.opt(a.opt([]string{"availability"}, "--disable", "disable"), "--clear", "clear")
 		}, run: reviewTool},
 	{name: "agent_review_settle", desc: "agent-review settle: record how a finding of a review was settled, in its record.",
 		params: []mcpParam{sourceParm, {name: "finding", kind: text, required: true, desc: "the finding's record ID, as F3"},
@@ -286,6 +312,18 @@ var mcpTools = []mcpTool{
 		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
 			{name: "number", kind: number, required: true, desc: "positive pull request number"}},
 		noWorktree: true, argv: func(a mcpArgs) []string { return []string{a.str("repo"), strconv.Itoa(a["number"].(int))} }, run: githubPRView},
+	{name: "github_pr_search", desc: "List a repository's pull requests that match GitHub search qualifiers: each one's number, title, URL, state (open, closed or merged), author, draft flag and times, never its description. " +
+		"total_count is how many match in all; incomplete_results says GitHub's search timed out.",
+		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
+			{name: "search", kind: literal, desc: "GitHub search qualifiers, such as `author:@me is:open` or `updated:>=2026-10-30`; default: every pull request"},
+			{name: "limit", kind: number, desc: "the most pull requests to list, 1 to 1000; default 100"}},
+		noWorktree: true, argv: func(a mcpArgs) []string {
+			limit := githubSearchPage
+			if n, ok := a["limit"].(int); ok {
+				limit = n
+			}
+			return []string{a.str("repo"), a.str("search"), strconv.Itoa(limit)}
+		}, run: githubPRSearch},
 	{name: "github_file", desc: "Read a repository text file at an exact commit without a checkout. Returns content and blob SHA; refuses omitted, binary or non-file content. GitHub may resolve an in-repository symlink.",
 		params: []mcpParam{{name: "repo", kind: text, required: true, desc: "GitHub repository OWNER/NAME"},
 			{name: "commit", kind: text, required: true, desc: "full 40-character commit SHA"},
@@ -351,8 +389,9 @@ func (t mcpTool) schema() map[string]any {
 // check returns the call's arguments as its argv takes them, the worktree
 // resolved, or why the tool cannot take them. Non-literal strings may not
 // start with -, which a command would read as a flag; a file must lie in
-// the worktree once its links are followed.
-func (t mcpTool) check(raw map[string]any) (mcpArgs, string, error) {
+// the worktree once its links are followed, and be no credential
+// (worktreeFile).
+func (t mcpTool) check(ctx context.Context, raw map[string]any) (mcpArgs, string, error) {
 	params := map[string]mcpParam{}
 	for _, p := range t.params {
 		params[p.name] = p
@@ -378,7 +417,7 @@ func (t mcpTool) check(raw map[string]any) (mcpArgs, string, error) {
 		if !ok {
 			return nil, "", fmt.Errorf("%s takes no argument %s; it takes %s", t.name, name, strings.Join(t.names(), ", "))
 		}
-		value, err := p.value(v, worktree)
+		value, err := p.value(ctx, v, worktree)
 		if err != nil {
 			return nil, "", fmt.Errorf("%s: %w", name, err)
 		}
@@ -405,7 +444,7 @@ func (t mcpTool) names() []string {
 }
 
 // value is v as p takes it.
-func (p mcpParam) value(v any, worktree string) (any, error) {
+func (p mcpParam) value(ctx context.Context, v any, worktree string) (any, error) {
 	switch p.kind {
 	case number:
 		n, ok := v.(float64)
@@ -441,18 +480,32 @@ func (p mcpParam) value(v any, worktree string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return worktreeFile(s, worktree)
+		return worktreeFile(ctx, s, worktree)
 	}
 	return p.plain(v)
 }
 
-func worktreeFile(s, worktree string) (string, error) {
+// worktreeFile is the file s names, absolute or in worktree, its links
+// followed. It is where an argument of kind file enters the server, whose
+// commands read it outside the caller's sandbox and send or store what it
+// holds: it refuses a file outside the worktree, and one the guard counts
+// a credential by the name given or by where its links lead, since the
+// caller chooses the worktree. It checks the name as it stands now and
+// returns a name, which the command opens afterwards: the file then read
+// is whatever that name leads to by then. A file a text argument names,
+// as agent_review_ask's paths do, is checked by its command as it opens
+// the file.
+func worktreeFile(ctx context.Context, s, worktree string) (string, error) {
 	if !filepath.IsAbs(s) {
 		s = filepath.Join(worktree, s)
 	}
+	s = filepath.Clean(s)
 	real, err := filepath.EvalSymlinks(s)
 	if err != nil {
 		return "", fmt.Errorf("no file %s in the worktree", s)
+	}
+	if guard.IsCredential(ctx, s) || guard.IsCredential(ctx, real) {
+		return "", fmt.Errorf("%s is a credential, which no tool reads", s)
 	}
 	if rel, err := filepath.Rel(worktree, real); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%s is outside the worktree %s; write the file there", s, worktree)
@@ -506,38 +559,134 @@ func mcpMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	return 0
 }
 
-// serveMCP answers each request on in, one at a time, on out.
+// serveMCP answers the requests on in, on out, until in ends or a reply
+// cannot be written. Each tools/call runs beside the reading, so a long
+// one, such as a review, holds up no other request, and
+// notifications/cancelled stops the call it names: its context is done,
+// and it gets no reply, which its client no longer waits for. Every other
+// request is answered in turn. serveMCP returns once every call has ended:
+// one still running when in ends is answered first.
 func serveMCP(ctx context.Context, in io.Reader, out io.Writer) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	s := &mcpServer{stop: stop, encoder: json.NewEncoder(out), cancels: map[string]context.CancelFunc{}}
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 64*1024), 16<<20)
-	encoder := json.NewEncoder(out)
-	for lines.Scan() {
-		if len(bytes.TrimSpace(lines.Bytes())) == 0 {
-			continue
-		}
-		var m rpcMessage
-		if err := json.Unmarshal(lines.Bytes(), &m); err != nil {
-			if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": nil,
-				"error": map[string]any{"code": -32700, "message": "parse error: " + err.Error()}}); err != nil {
-				return err
-			}
-			continue
-		}
-		if len(m.ID) == 0 {
-			continue // a notification, which needs no answer
-		}
-		result, rpcErr := answer(ctx, m)
-		reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
-		if rpcErr != nil {
-			reply["error"] = rpcErr
-		} else {
-			reply["result"] = result
-		}
-		if err := encoder.Encode(reply); err != nil {
-			return err
+	for serving := true; serving && lines.Scan(); {
+		if len(bytes.TrimSpace(lines.Bytes())) != 0 {
+			serving = s.handle(ctx, lines.Bytes())
 		}
 	}
+	s.running.Wait()
+	if s.failed != nil {
+		return s.failed
+	}
 	return lines.Err()
+}
+
+// mcpServer is one serveMCP's replies and running tool calls.
+type mcpServer struct {
+	// stop ends every running call. It is called once a reply cannot be
+	// written: the client is gone.
+	stop context.CancelFunc
+	// running counts the tool calls not yet ended.
+	running sync.WaitGroup
+
+	// mu guards the fields below: each call replies from a goroutine of
+	// its own.
+	mu      sync.Mutex
+	encoder *json.Encoder
+	// failed is the first error writing a reply, after which none is
+	// written.
+	failed error
+	// cancels holds each running call's cancel, by its request's ID as
+	// the client wrote it.
+	cancels map[string]context.CancelFunc
+}
+
+// handle acts on one message, and reports whether to go on serving.
+func (s *mcpServer) handle(ctx context.Context, line []byte) bool {
+	var m rpcMessage
+	if err := json.Unmarshal(line, &m); err != nil {
+		return s.reply(json.RawMessage("null"), nil, map[string]any{"code": -32700, "message": "parse error: " + err.Error()})
+	}
+	switch {
+	case m.Method == "notifications/cancelled":
+		s.cancel(m.Params)
+	case len(m.ID) == 0:
+		// Any other notification, which needs no answer.
+	case m.Method == "tools/call":
+		return s.call(ctx, m)
+	default:
+		result, rpcErr := answer(ctx, m)
+		return s.reply(m.ID, result, rpcErr)
+	}
+	return true
+}
+
+// reply writes the answer to request id, and reports whether replies can
+// still be written.
+func (s *mcpServer) reply(id json.RawMessage, result any, rpcErr map[string]any) bool {
+	message := map[string]any{"jsonrpc": "2.0", "id": id}
+	if rpcErr != nil {
+		message["error"] = rpcErr
+	} else {
+		message["result"] = result
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed == nil {
+		if s.failed = s.encoder.Encode(message); s.failed != nil {
+			s.stop()
+		}
+	}
+	return s.failed == nil
+}
+
+// cancel stops the running call that params, a notifications/cancelled
+// message's, names. One that names no running call, such as a call already
+// answered, stops nothing.
+func (s *mcpServer) cancel(params json.RawMessage) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel, ok := s.cancels[string(p.RequestID)]; ok {
+		cancel()
+	}
+}
+
+// call starts the tools/call request m beside the reading, and reports
+// whether to go on serving. A request whose ID a running call has is
+// refused: a cancellation could not tell the two apart.
+func (s *mcpServer) call(ctx context.Context, m rpcMessage) bool {
+	id := string(m.ID)
+	ctx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	_, inUse := s.cancels[id]
+	if !inUse {
+		s.cancels[id] = cancel
+	}
+	s.mu.Unlock()
+	if inUse {
+		cancel()
+		return s.reply(m.ID, nil, map[string]any{"code": -32600, "message": "a call with request ID " + id + " is still running"})
+	}
+	s.running.Go(func() {
+		defer cancel()
+		result, rpcErr := answer(ctx, m)
+		s.mu.Lock()
+		delete(s.cancels, id)
+		s.mu.Unlock()
+		if ctx.Err() == nil {
+			s.reply(m.ID, result, rpcErr)
+		}
+	})
+	return true
 }
 
 // answer is the result of request m, or its JSON-RPC error.
@@ -558,7 +707,7 @@ func answer(ctx context.Context, m rpcMessage) (any, map[string]any) {
 		return map[string]any{}, nil
 	case "tools/list":
 		tools := []any{}
-		for _, t := range mcpTools {
+		for _, t := range served(env.From(ctx)) {
 			tools = append(tools, map[string]any{"name": t.name, "description": t.desc, "inputSchema": t.schema()})
 		}
 		return map[string]any{"tools": tools}, nil
@@ -578,22 +727,52 @@ func answer(ctx context.Context, m rpcMessage) (any, map[string]any) {
 	return nil, map[string]any{"code": -32601, "message": "no method " + m.Method}
 }
 
-// callTool runs tool name with args, for the Codex thread threadID, in its
-// worktree. Its result holds what the command printed on stdout, then its
-// exit status and stderr; it is an error where the command failed or
-// refused, not where its status reports a finding, a timeout or checks
-// that never ran (3 and 4).
-func callTool(ctx context.Context, name string, raw map[string]any, threadID string) map[string]any {
-	refused := func(err error) map[string]any {
-		return map[string]any{"isError": true, "content": []any{map[string]any{"type": "text",
-			"text": "agent-ops mcp: refused: " + err.Error()}}}
+// asCaller is e naming the session a call came from and no other: the
+// Codex thread threadID where the call carries one, as Codex's calls do,
+// and otherwise the Claude Code session of the process that started this
+// server, where it has one.
+//
+// The session variables this server started with are never the answer:
+// Claude Code starts it once and keeps it through /clear and a resume,
+// each of which gives the harness a new session, so the calling session is
+// read from the harness's own record at each call. A call with neither
+// names no session: an ID from before a clear names the conversation the
+// operator left, and the plan it worked on.
+func asCaller(e env.Env, threadID string) env.Env {
+	e = e.Without("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+	if threadID != "" {
+		return e.Set("CODEX_THREAD_ID=" + threadID)
 	}
-	i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.name == name })
+	if id := claudesession.Caller(claudesession.Dir(e), claudesession.Running, os.Getppid()); id != "" {
+		return e.Set("CLAUDE_CODE_SESSION_ID=" + id)
+	}
+	return e
+}
+
+// refused is the result of a call the server did not run, for err.
+func refused(err error) map[string]any {
+	return map[string]any{"isError": true, "content": []any{map[string]any{"type": "text",
+		"text": "agent-ops mcp: refused: " + err.Error()}}}
+}
+
+// callTool is the result of calling tool name with arguments raw, for the
+// Codex thread threadID where the call carries one.
+func callTool(ctx context.Context, name string, raw map[string]any, threadID string) map[string]any {
+	tools := served(env.From(ctx))
+	i := slices.IndexFunc(tools, func(t mcpTool) bool { return t.name == name })
 	if i < 0 {
 		return refused(fmt.Errorf("no tool %s", name))
 	}
-	t := mcpTools[i]
-	args, worktree, err := t.check(raw)
+	return tools[i].call(ctx, raw, threadID)
+}
+
+// call runs t with arguments raw, for the Codex thread threadID where the
+// call carries one, in its worktree. Its result holds what the command
+// printed on stdout, then its exit status and stderr; it is an error where
+// the command failed or refused, not where its status reports a finding, a
+// timeout or checks that never ran (3 and 4).
+func (t mcpTool) call(ctx context.Context, raw map[string]any, threadID string) map[string]any {
+	args, worktree, err := t.check(ctx, raw)
 	if err != nil {
 		return refused(err)
 	}
@@ -619,18 +798,13 @@ func callTool(ctx context.Context, name string, raw map[string]any, threadID str
 		args["worktree"] = worktree
 	}
 	// The call runs in the worktree, and what it runs takes it for the
-	// Codex session's own, as the commands Codex runs do: in the Env of
-	// its context, leaving this process's own as they were.
+	// calling session's own, as the commands that session runs do: in the
+	// Env of its context, leaving this process's own as they were.
 	e := env.From(ctx)
 	if worktree != "" {
 		e = e.In(worktree)
 	}
-	if threadID != "" {
-		e = e.Set("CODEX_THREAD_ID=" + threadID)
-	} else {
-		e = e.Without("CODEX_THREAD_ID")
-	}
-	ctx = env.With(ctx, e)
+	ctx = env.With(ctx, asCaller(e, threadID))
 	var stdout, stderr bytes.Buffer
 	code := t.run(ctx, t.argv(args), &stdout, &stderr)
 	return map[string]any{"isError": code != 0 && code != 3 && code != 4, "content": []any{

@@ -2,6 +2,7 @@ package guard
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -48,26 +49,23 @@ func TestTrashScratch(t *testing.T) {
 func TestTrashAdvice(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name               string
-		configured, onPath bool
-		want               string
+		name           string
+		claude, onPath bool
+		want, not      string
 	}{
-		{"configured wrapper", true, true, "trash-scratch"},
-		{"configured wrapper without ordinary trash", true, false, "trash-scratch"},
-		{"ordinary trash", false, true, "trash PATH"},
-		{"no recoverable route", false, false, ""},
+		// Claude Code's sandbox keeps plain trash from the Trash, so its
+		// shell is sent to the tool wherever trash is.
+		{"Claude Code's shell", true, true, "`trash_scratch` tool", "trash PATH"},
+		{"Claude Code's shell without ordinary trash", true, false, "`trash_scratch` tool", "trash PATH"},
+		{"ordinary trash", false, true, "trash PATH", "trash_scratch"},
+		{"no recoverable route", false, false, "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			config := filepath.Join(t.TempDir(), "config.json")
-			settings := `{"guard":{}}`
-			if test.configured {
-				settings = `{"guard":{"excludedCommands":["trash-scratch *"]}}`
+			ctx := guardCtx(t)
+			if test.claude {
+				ctx = context.WithValue(ctx, claudeSandboxKey{}, true)
 			}
-			if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			ctx := withVars(guardCtx(t), "AGENT_TOOLS_CONFIG="+config)
 			if test.onPath {
 				ctx = withTrash(t, ctx)
 			}
@@ -76,8 +74,25 @@ func TestTrashAdvice(t *testing.T) {
 				if reason != "" {
 					t.Errorf("unexpected refusal: %s", reason)
 				}
-			} else if !strings.Contains(reason, test.want) || !saysInstead(reason) {
-				t.Errorf("refusal does not name configured recovery %q: %s", test.want, reason)
+			} else if !strings.Contains(reason, test.want) || strings.Contains(reason, test.not) || !saysInstead(reason) {
+				t.Errorf("refusal does not name recovery %q alone: %s", test.want, reason)
+			}
+		})
+	}
+	// The hook itself marks Claude Code's shell, and no other: Codex's
+	// carries a turn.
+	for _, c := range []struct{ name, turn, want string }{
+		{"Claude Code's hook", "", "`trash_scratch` tool"},
+		{"Codex's hook", `"turn_id":"t",`, "trash PATH"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := withTrash(t, guardCtx(t))
+			event := `{"tool_name":"Bash",` + c.turn + `"cwd":"` + t.TempDir() + `","tool_input":{"command":"rm new"}}`
+			var out bytes.Buffer
+			mainIn(ctx, []string{"--baseline"}, strings.NewReader(event), &out, io.Discard)
+			if !strings.Contains(out.String(), `"permissionDecision":"deny"`) || !strings.Contains(out.String(), c.want) {
+				t.Errorf("want a denial naming %q: %s", c.want, out.String())
 			}
 		})
 	}

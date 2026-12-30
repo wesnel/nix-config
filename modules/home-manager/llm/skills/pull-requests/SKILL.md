@@ -8,12 +8,10 @@ description: Inspect, open, describe and answer pull requests, and prepare opera
 ## Inspection and operator handoff
 
 Use `agent-pr list --repo OWNER/NAME` to read every open PR, including drafts
-and fork branches, without a checkout. In Codex use `agent_pr_list` on the
-`agent_ops` server. Its other `agent_pr_X` tools run `agent-pr X`, dashes
-as underscores, and `agent_pr_reply` runs `reply --from`. It has none for
-`reply THREAD`, `resolve`, `ready` or `merge`: a loop resolves bot threads
-through a reply file's `resolve` header; readiness and merging stay with
-the operator. `agent_pr_draft_comment` adds pending comments without submitting.
+and fork branches, without a checkout. `agent-pr` has no tool for
+`reply THREAD`, `ready` or `merge`: a loop answers bot threads through a
+reply file; readiness and merging stay with the operator.
+`agent-pr draft-comment` adds pending comments without submitting.
 
 From a checkout of the repository, `agent-pr threads PR` reads discussion
 without changing review records. `agent-pr publication-status BRANCH` reads
@@ -169,13 +167,5 @@ A reply is written for the same reader as the description.
 ## People
 
 Before naming or referring to a reviewer, author or code owner, read the
-name and pronouns their GitHub profile lists, which only the GraphQL API
-returns. `gh-read` runs this query, written exactly so, and no other
-`gh api` call:
-
-```sh
-gh-read api graphql -f query='query{user(login:"LOGIN"){name pronouns}}'
-```
-
-In Codex, the `agent_ops` server's `github_profile` tool reads them.
-A null field means none is listed: use their `@LOGIN` and they/them.
+name and pronouns their GitHub profile lists, with the `github_profile`
+tool. A null field means none is listed: use their `@LOGIN` and they/them.

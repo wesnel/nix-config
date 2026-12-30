@@ -313,7 +313,7 @@ func mainCheckoutRefusal(ctx context.Context, e editPath, opened []string) strin
 		return fmt.Sprintf("This may run git in the repository's main checkout: the guard cannot tell that the cd before it still holds. "+
 			"Run that git command as `git -C %s ...`, without the cd.", shellQuote(linked))
 	}
-	return "This edits the repository's main checkout. Create a task worktree with `git task-worktree BRANCH origin/HEAD`, as a command of its own, and enter the path it prints."
+	return "This edits the repository's main checkout. Create a task worktree with " + worktreeTool + ", `branch` BRANCH and `base` origin/HEAD, and enter the path it returns."
 }
 
 // checkEnterWorktree returns why in, a Claude Code EnterWorktree call, may
@@ -419,7 +419,7 @@ func checkTaskBranch(ctx context.Context, g gitState) string {
 		}
 	}
 	if protected {
-		return "This worktree is on a default branch or a detached HEAD. Create a task worktree with `git task-worktree BRANCH origin/HEAD`, as a command of its own, and enter the path it prints before editing."
+		return "This worktree is on a default branch or a detached HEAD. Create a task worktree with " + worktreeTool + ", `branch` BRANCH and `base` origin/HEAD, and enter the path it returns before editing."
 	}
 	return ""
 }

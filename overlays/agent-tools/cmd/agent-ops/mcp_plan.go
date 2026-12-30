@@ -3,43 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
-	_ "embed"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/wesnel/agent-tools/internal/cli"
-	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// This catalog also supplies Codex's routine plan-tool approvals.
-//
-//go:embed plan-tools.json
-var routinePlanToolsJSON []byte
-
 func init() {
-	var names []string
-	if err := json.Unmarshal(routinePlanToolsJSON, &names); err != nil {
-		panic(err)
-	}
-	available := planTools(planTool)
-	seen := map[string]bool{}
-	for _, name := range names {
-		i := slices.IndexFunc(available, func(t mcpTool) bool { return t.name == name })
-		if i < 0 || seen[name] {
-			panic("invalid routine plan tool: " + name)
-		}
-		seen[name] = true
-		mcpTools = append(mcpTools, available[i])
-	}
+	mcpTools = append(mcpTools, planTools(planTool)...)
 }
 
 // planTool runs only the sibling shipped with this server, even when the
@@ -59,19 +36,7 @@ func planTool(ctx context.Context, argv []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "agent-plan executable:", err)
 		return 1
 	}
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "agent-plan"), argv...)
-	e := env.From(ctx)
-	cmd.Env, cmd.Dir = e.Environ(), e.Dir()
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return exit.ExitCode()
-		}
-		fmt.Fprintln(stderr, "agent-plan:", err)
-		return 1
-	}
-	return 0
+	return runChild(ctx, "agent-plan", filepath.Join(filepath.Dir(exe), "agent-plan"), argv, stdout, stderr)
 }
 
 // planTools are the tools whose agent-plan commands run runs.
@@ -98,17 +63,17 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 	makeTool := func(command string, positional []string, params ...mcpParam) mcpTool {
 		return mcpTool{
 			name:   "agent_plan_" + strings.NewReplacer("-", "_", " ", "_").Replace(command),
-			desc:   "agent-plan " + command + ": use the configured plans directory and the CLI's validation; inline text only.",
+			desc:   "agent-plan " + command + ": use the configured plans directory and the CLI's validation; text is given inline.",
 			params: params,
 			argv: func(a mcpArgs) []string {
 				return planToolArgs(command, positional, params, a)
 			}, run: run,
 		}
 	}
-	// The command's own wait is a day. This server answers one call at a time,
-	// so a wait here always carries a shorter limit.
+	// The command's own wait is a day, and a call holds its caller's turn
+	// until it answers, so a wait here always carries a shorter limit.
 	signResult := makeTool("sign-result", []string{"id"}, p("id", text, true, "the ID agent_plan_sign_id printed"),
-		boolFlag("wait", "block until the pass ends or timeout passes, and say only whether it ended; the server answers no other call meanwhile"),
+		boolFlag("wait", "block until the pass ends or timeout passes, and say only whether it ended"),
 		mcpParam{name: "timeout", kind: number, max: 600, desc: "with wait: seconds to wait, 240 by default"})
 	signResult.desc += " Exit 3 means the pass has not ended yet."
 	signResult.run = func(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
@@ -149,14 +114,16 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 		makeTool("step", []string{"plan"}, plan, title, content, after, part),
 		makeTool("part", []string{"plan"}, plan, title, content, after, flag("repo"), flag("branch"),
 			p("target_worktree", text, false, "the part's worktree")),
-		makeTool("edit", []string{"plan", "item"}, plan, item, prose("title"), content),
+		makeTool("edit", []string{"plan", "item"}, plan, item, prose("title"), content,
+			p("kind", text, false, "retro, to mark a question a retro proposal")),
 		makeTool("after", []string{"plan", "item", "after"}, plan, item, after, boolFlag("clear", "clear dependencies")),
 		makeTool("section", []string{"plan", "section"}, plan, enum("section", true, "Goal", "Verification"),
 			p("text", literal, true, "inline section text; a Goal holds lines starting Builds on:, Qualities: and Likely next changes:"), part),
-		// A tape's source is read from a file, which these tools never take.
+		// A tape's source is the one file these tools take.
 		makeTool("visual", []string{"plan", "entry"}, plan, p("entry", text, false, "the visual's ID, as V1, to give it url alone"),
 			flag("branch"), p("range", text, false, "the reviewed range BASE..TIP, resolved in the worktree, with diagram"),
 			p("diagram", text, false, "the review record's diagram ID, as D1"), prose("caption"),
+			p("tape", file, false, "a VHS tape's source, a file in the worktree"),
 			p("url", text, false, "an https GitHub attachment URL")),
 		makeTool("digest", nil, p("date", text, true, "the last day of the digest's range, which names it, YYYY-MM-DD"),
 			p("text", literal, true, "the digest's Org text: a level-1 heading per change, its drawer holding PLAN, an id: link, and PR, OWNER/NAME#N")),
@@ -173,7 +140,8 @@ func planTools(run func(context.Context, []string, io.Writer, io.Writer) int) []
 		signResult,
 		makeTool("workstream new", nil, title, prose("summary")),
 		makeTool("workstream list", nil, boolFlag("json", "return JSON")),
-		makeTool("find", nil, flag("session"), flag("branch"), p("target_worktree", text, false, "match this worktree")),
+		makeTool("find", nil, flag("session"), flag("branch"), p("target_worktree", text, false, "match this worktree"),
+			boolFlag("chosen", "only the one plan the hooks take for the session and worktree")),
 		makeTool("status", []string{"plan"}, plan, enum("format", false, "org", "json")),
 		makeTool("waiting", []string{"plan"}, plan, boolFlag("json", "return JSON")),
 		makeTool("acknowledge", []string{"plan", "event"}, plan, p("event", text, true, "the pending command's handoff event ID"),

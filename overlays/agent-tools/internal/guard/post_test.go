@@ -143,8 +143,7 @@ func testPostWorktreeRefusal(t *testing.T) {
 	spacedTask := filepath.Join(root, "my work", "mytask")
 	repo.add(spacedTask, "mytask")
 	spawnFor := func(linked string) string {
-		// Quoted, so a worktree with a space in its path pastes as one word.
-		return "agent-spawn --harness claude --dir '" + linked + "' --prompt-file"
+		return "`agent_spawn` tool with `harness` claude, `dir` " + linked + " and the task as `prompt`"
 	}
 	hintFor := func(main, linked string) string {
 		// Quoted, so a main checkout with a space in its path pastes as one word.

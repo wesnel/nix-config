@@ -65,17 +65,13 @@ Change a plan file only through `agent-plan`, never with a file-editing
 tool or the shell: the guard refuses those writes, Claude Code's sandbox
 denies the shell's writes to the plans directory, and every `agent-plan`
 command refuses a change that would add structure drift and writes
-nothing. Each section below names its command. Text (`--text`) may span
-lines but holds no line Org reads as a heading, a drawer, a planning line
-or a `#+` keyword other than a block's. The guard refuses an
-`agent-plan` line whose arguments hold code, such as a backtick, or Org's
-`=code=` markup after a space or line break, since Claude Code would run it
-in the sandbox, where it
-fails; the refusal names what it found. Write such text to a file under
-`$TMPDIR` and pass `--text-file FILE` in place of `--text`, or of
-`--context` on `ask` and `followup`; in a value with no file form, such
-as `--summary` or `--question`, write code as Org's `~verbatim~`. A change
-no command makes goes in your report for the operator.
+nothing. Each section below names its command, which runs as its
+`agent_plan_X` tool, as AGENTS.md's "The agent_ops tools" says: a
+command's `--text` and `--context` are the tool's `text` and `context`,
+passed inline, code and Org markup included. Text may span lines but
+holds no line Org reads as a heading, a drawer, a planning line or a
+`#+` keyword other than a block's. A change no command makes goes in
+your report for the operator.
 
 - Before `#+title`, a plan's own file holds a property drawer with its
   `ID`, a UUID: the file is an org-roam node, which Related links name. A
@@ -184,7 +180,8 @@ no command makes goes in your report for the operator.
   - `agent-plan visual PLAN --branch B --range BASE..TIP --diagram D1
     [--caption C]`, run in the change's worktree, copies a diagram the
     review kept as `holds` or `corrected`, with its range and Mermaid;
-  - `--branch B --tape FILE --caption C` keeps a VHS tape's source;
+  - `--branch B --tape FILE --caption C` keeps a VHS tape's source, FILE
+    a file in the worktree;
   - `--branch B --url URL --caption C` keeps a screenshot's or
     recording's GitHub attachment URL alone, and `agent-plan visual PLAN
     V1 --url URL` gives entry V1 its recording's.
