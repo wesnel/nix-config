@@ -943,7 +943,9 @@
       # modules/home-manager/llm/skills/principles, has one home: another
       # skill, an agent file or AGENTS.md names it, and no sentence or clause
       # of eight or more words of it appears in another skill under
-      # modules/home-manager/llm or in its AGENTS.md.
+      # modules/home-manager/llm or in its AGENTS.md. Every SKILL.md is under
+      # 20000 bytes: Claude Code cuts a longer one short when it compacts a
+      # session.
       checks.skill-names = let
         ngrok = darwinSystems.ngrok;
         skills = self.darwinConfigurations.ngrok.config.home-manager.users.${ngrok.username}.wgn.home.llm.skills;
@@ -1009,6 +1011,12 @@
           for my $name (sort keys %listed) {
             fail "no skill $name is defined, but the skills: list of ", files($listed{$name}), " names it"
               unless $defined{$name};
+          }
+
+          for my $f (grep { m{/SKILL\.md\z} } sort keys %text) {
+            my $size = length $text{$f};
+            fail "$f is $size bytes, and compaction cuts short a skill of 20000 or more: move what only some runs need into a file beside it"
+              if $size >= 20000;
           }
 
           for my $p (@principles) {
