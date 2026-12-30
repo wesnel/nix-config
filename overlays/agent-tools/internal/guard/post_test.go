@@ -114,7 +114,10 @@ func testPostWorktreeRefusal(t *testing.T) {
 	// git quotes a lock's path, so a space in the main checkout's path is
 	// part of it.
 	spaced, spacedLinked := filepath.Join(root, "My Repo"), filepath.Join(root, "elsewhere", "spaced")
-	newRepo(t, spaced, "main").add(spacedLinked, "task")
+	otherRepo := newRepo(t, spaced, "main")
+	otherRepo.add(spacedLinked, "task")
+	otherDirect := filepath.Join(spaced, ".claude", "worktrees", "theirs")
+	otherRepo.add(otherDirect, "theirs")
 	// Its gitdir file holds a path relative to its git directory, as `git
 	// worktree add --relative-paths` writes it.
 	relative := filepath.Join(root, "elsewhere", "relative")
@@ -133,11 +136,17 @@ func testPostWorktreeRefusal(t *testing.T) {
 		return string(event)
 	}
 	failed := func(command, errText string) string { return failedIn(root, command, errText) }
-	// A session already working in another linked worktree cannot enter a
-	// second one (Claude Code allows that switch only into the repository's
-	// own .claude/worktrees), so the hint sends the task to a fresh session.
+	// A session already working in another linked worktree enters a second one
+	// without a prompt only directly under the repository's own
+	// .claude/worktrees, so for any other the hint sends the task to a fresh
+	// session.
 	own := filepath.Join(root, "elsewhere", "own")
 	repo.add(own, "own")
+	direct := filepath.Join(main, ".claude", "worktrees", "me+direct")
+	repo.add(direct, "direct")
+	nested := filepath.Join(main, ".claude", "worktrees", "me", "nested")
+	repo.add(nested, "nested")
+	switchHint := "Call EnterWorktree with path " + direct + ", then run the git command again"
 	// git names a worktree's git directory after its own directory, so the
 	// space is in a parent's name.
 	spacedTask := filepath.Join(root, "my work", "mytask")
@@ -205,6 +214,15 @@ func testPostWorktreeRefusal(t *testing.T) {
 		{"index lock of a worktree with a space, from another worktree", failedIn(own, "git -C '"+spacedTask+"' add file",
 			"Exit code 128\nfatal: Unable to create '"+main+"/.git/worktrees/mytask/index.lock': Operation not permitted"),
 			spawnFor(spacedTask)},
+		{"index lock of a worktree directly under .claude/worktrees, from another worktree",
+			failedIn(own, "git -C "+direct+" add file", "Exit code 128\nfatal: Unable to create '"+main+
+				"/.git/worktrees/me+direct/index.lock': Read-only file system"), switchHint},
+		{"index lock of a worktree nested under .claude/worktrees, from another worktree",
+			failedIn(own, "git -C "+nested+" add file", "Exit code 128\nfatal: Unable to create '"+main+
+				"/.git/worktrees/nested/index.lock': Read-only file system"), spawnFor(nested)},
+		{"index lock of a worktree directly under another repository's .claude/worktrees",
+			failedIn(own, "git -C '"+otherDirect+"' add file", "Exit code 128\nfatal: Unable to create '"+spaced+
+				"/.git/worktrees/theirs/index.lock': Read-only file system"), spawnFor(otherDirect)},
 		{"index lock from the main checkout", failedIn(main, "git -C "+linked+" add file",
 			"Exit code 128\nfatal: Unable to create '"+gitDir+"/index.lock': Operation not permitted"), hint},
 		{"unrelated failure", failed("go test ./...", "Exit code 1\n--- FAIL: TestX\nFAIL"), ""},

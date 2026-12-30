@@ -36,10 +36,8 @@ const usage = `agent-ops: harness infrastructure.
                               agent-pr wait ci to start. After a Claude Code call
                               that runs git and prints the sandbox's refusal of a
                               write under .git/worktrees/NAME, names the
-                              cd to the main checkout and EnterWorktree that
-                              let the git command run again, or from a session
-                              in another worktree the agent-spawn that starts a
-                              fresh session there. Also Claude Code's
+                              EnterWorktree or agent-spawn call to make next,
+                              if that worktree still exists. Also Claude Code's
                               PostToolUseFailure hook, where it does only that
   mcp                        serve agent-pr, agent-review and agent-plan commands,
                               GitHub reads, task-worktree creation, agent spawning,

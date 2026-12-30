@@ -15,6 +15,7 @@ import (
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/plans"
+	"github.com/wesnel/agent-tools/internal/taskworktree"
 )
 
 // post is `agent-ops guard --post`, after a shell call: the PostToolUse of
@@ -105,13 +106,14 @@ var sandboxRefusals = []string{": Operation not permitted", ": Read-only file sy
 // session write there only for a worktree it entered with EnterWorktree.
 // From the launch directory EnterWorktree takes any registered worktree but
 // refuses one a Bash cd made the current directory, hence the cd to MAIN
-// first. From inside another linked worktree, cwd's, it switches only to
-// worktrees under the repository's own .claude/worktrees, so the task goes
-// to a fresh session that agent-spawn starts in the worktree instead. It
-// returns the line naming the fix, or "" when no line holds such a refusal
-// or there is no worktree to enter: NAME is none git knows, as when `git
-// worktree add` was refused, or its .git file is gone, as when `git
-// worktree remove` was refused after deleting it.
+// first. From inside another linked worktree, cwd's, it switches without an
+// approval prompt only to a worktree directly under the repository's own
+// taskworktree.Dir, so the task of any other goes to a fresh session that
+// agent-spawn starts in the worktree. It returns the line naming the fix,
+// or "" when no line holds such a refusal or there is no worktree to enter:
+// NAME is none git knows, as when `git worktree add` was refused, or its
+// .git file is gone, as when `git worktree remove` was refused after
+// deleting it.
 func worktreeRefusal(text, cwd string) string {
 	for _, line := range strings.Split(text, "\n") {
 		main, name := refusedWorktree(line)
@@ -124,9 +126,15 @@ func worktreeRefusal(text, cwd string) string {
 			continue
 		}
 		if own := linkedWorktreeAdmin(cwd); own != "" && own != gitDir {
+			sameRepository := filepath.Dir(own) == filepath.Dir(gitDir)
+			if sameRepository && filepath.Dir(worktree) == filepath.Join(main, filepath.FromSlash(taskworktree.Dir)) {
+				return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task "+
+					"worktree's git directory only once it has entered that worktree. Call EnterWorktree with path "+
+					"%s, then run the git command again; do not hand the commit to the operator.", gitDir, worktree)
+			}
 			return fmt.Sprintf("Claude Code's sandbox refused git a write under %s: a session writes a task worktree's "+
 				"git directory only once it has entered that worktree, and a session working in another worktree "+
-				"cannot enter it. Leave that task to a fresh session: call the `agent_ops` server's "+
+				"cannot enter it without an approval prompt. Leave that task to a fresh session: call the `agent_ops` server's "+
 				"`agent_spawn` tool with `harness` claude, `dir` %s and the task as `prompt`, as the "+
 				"agent-spawn skill says; do not hand the commit to the operator.", gitDir, worktree)
 		}

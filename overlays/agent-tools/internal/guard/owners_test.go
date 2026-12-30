@@ -773,8 +773,9 @@ func TestEnterWorktree(t *testing.T) {
 		// and, where it gives the worktree an owner, that owner.
 		plans []struct{ session, owner string }
 		// via enters through a symlink to the worktree, and byName by
-		// its name under the repository's .claude/worktrees.
-		via, byName bool
+		// its name under the repository's .claude/worktrees. slashed
+		// calls the worktree me/task, whose directory is me+task.
+		via, byName, slashed bool
 		// removed deletes the worktree's directory after the plans name
 		// it; separate gives the repository a git directory outside its
 		// main checkout; outside calls from a directory in no repository.
@@ -782,6 +783,8 @@ func TestEnterWorktree(t *testing.T) {
 		deny                       bool
 	}{
 		{name: "another session's worktree by name", session: "s1", byName: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "another session's worktree by a name with a slash", session: "s1", byName: true, slashed: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
+		{name: "own plan's worktree by a name with a slash", session: "s1", byName: true, slashed: true, plans: []struct{ session, owner string }{{"claude:s1", ""}}},
 		{name: "another session's removed worktree by name", session: "s1", byName: true, removed: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
 		{name: "another session's worktree by name, git directory apart", session: "s1", byName: true, separate: true, plans: []struct{ session, owner string }{{"claude:s2", ""}}, deny: true},
 		{name: "own plan's worktree by name, git directory apart", session: "s1", byName: true, separate: true, plans: []struct{ session, owner string }{{"claude:s1", ""}}},
@@ -811,7 +814,11 @@ func TestEnterWorktree(t *testing.T) {
 				}
 			}
 			r := main(t, filepath.Join(root, "main"), "main")
-			target := filepath.Join(root, "main", ".claude", "worktrees", "task")
+			name, dir := "task", "task"
+			if tc.slashed {
+				name, dir = "me/task", "me+task"
+			}
+			target := filepath.Join(root, "main", ".claude", "worktrees", dir)
 			r.add(target, "task")
 			entered := target
 			if tc.via {
@@ -853,7 +860,7 @@ func TestEnterWorktree(t *testing.T) {
 			}
 			toolInput := map[string]any{"path": entered}
 			if tc.byName {
-				toolInput = map[string]any{"name": "task"}
+				toolInput = map[string]any{"name": name}
 			}
 			cwd := filepath.Join(root, "main")
 			if tc.outside {

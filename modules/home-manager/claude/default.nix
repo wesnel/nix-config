@@ -637,9 +637,8 @@ in {
         ];
 
         # A shell call that failed: when the sandbox refused git a write
-        # under .git/worktrees/NAME, names the fix, entering that worktree
-        # with EnterWorktree or, from a session in another worktree,
-        # starting a fresh session there with agent-spawn; prints nothing
+        # under .git/worktrees/NAME, names the EnterWorktree or agent-spawn
+        # call to make next, if that worktree still exists; prints nothing
         # for any other failure.
         hooks.PostToolUseFailure = [
           {

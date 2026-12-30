@@ -10,7 +10,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
 
-// Detached is the worktree at Dir/name in the main checkout of the
+// Detached is the worktree at Path of name in the main checkout of the
 // repository containing dir, on no branch, with commit checked out and
 // nothing else in it. It is for a tool that owns name: one already there is
 // deleted and made again, so whatever an earlier use left in it is lost.
