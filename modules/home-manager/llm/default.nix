@@ -909,7 +909,7 @@ in {
           docs-and-comments = ./skills/docs-and-comments/SKILL.md;
           design = ./skills/design/SKILL.md;
           restack-branches = ./skills/restack-branches/SKILL.md;
-          review-change = ./skills/review-change/SKILL.md;
+          review-change = ./skills/review-change;
           plan-work = ./skills/plan-work/SKILL.md;
           plan-mirrors = ./skills/plan-mirrors/SKILL.md;
           questions = ./skills/questions/SKILL.md;

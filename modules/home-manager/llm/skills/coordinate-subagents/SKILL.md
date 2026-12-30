@@ -21,9 +21,10 @@ A review loop over a stack, which the operator starts with
 
 ## Where you run
 
-- In Claude Code, coordinate from the main checkout rather than a session
-  that has entered a worktree with `EnterWorktree`: its sub-agents inherit
-  that worktree as the only place they may write, and cannot write in their own.
+- In Claude Code, coordinate from the main checkout, the exception to
+  AGENTS.md's "Session worktree": the sub-agents of a session that has
+  entered a worktree inherit it as the only place they may write, and
+  cannot write in their own.
 - Leave the main checkout on its branch and its files alone: it holds the
   operator's untracked work. Read another branch with
   `git show <branch>:<path>` or in that branch's worktree.
@@ -69,40 +70,32 @@ A review loop over a stack, which the operator starts with
   operator's key, hand over that fetch rather than silently using local
   `main`. Create each worktree with the `git_task_worktree` tool, given
   `branch` and `base`; it makes a new branch without an upstream, which
-  the signing pass needs, and returns the worktree's path. An existing
+  the signing pass needs, and returns its path, WORKTREE below. An existing
   branch is its own base.
 
   A harness's own worktree option (Claude Code's `isolation: "worktree"`)
   invents the branch name, so use it only for read-only investigation.
 - In Claude Code and Codex, once the harness gives a sub-agent its ID, make
   it the worktree's owner, and the guard denies every other agent's edits
-  there, yours included. The `plan-work` skill defines the owner identities.
-  Assign the worktree before the sub-agent starts writing:
+  there, yours included. Assign the worktree before the sub-agent starts
+  writing, since the guard refuses all its edits in repositories until it
+  owns one:
 
   ```sh
-  agent-plan own PLAN --worktree <main checkout>/.claude/worktrees/<branch> --agent <agent ID>
+  agent-plan own PLAN --worktree WORKTREE --agent <agent ID>
   ```
 
-  Once the sub-agent has stopped, hand the worktree back to yourself:
+  Only once the sub-agent has stopped, hand the worktree back to yourself
+  with the same command and `--agent main`, the session's main thread.
 
-  ```sh
-  agent-plan own PLAN --worktree <main checkout>/.claude/worktrees/<branch> --agent main
-  ```
-
-  The guard refuses a sub-agent's
-  edits outside the worktrees it owns, scratch and the plans directory, all
-  of them until it owns one. The guard compares the `agent_id` of the
-  sub-agent's hook events with the owner, and in Codex `spawn_agent` and the
-  agent list may return only task names, which `agent-plan own` records but
-  the guard never matches. Have the sub-agent add a file in its worktree with
-  `apply_patch`, which the guard reads (a shell write it may not), report the
-  ID its refusal names ("Sub-agent ID owns no worktree"), and wait for your
-  word; pass that ID to `--agent`, then tell the sub-agent with
-  `followup_task` that it owns the worktree and goes on. A patch that goes
-  through means the guard hook is not running (Codex skips hooks until they
-  are trusted with `/hooks`): the sub-agent is held to no worktree and cannot
-  stage through `agent-ops`, so stop it and ask the operator to trust the
-  hooks before starting it again.
+  In Codex, `spawn_agent` and the agent list may return only task names,
+  which the guard never matches. Have the sub-agent add a file in its
+  worktree with `apply_patch`, report the ID its refusal names ("Sub-agent
+  ID owns no worktree"), and wait; pass that ID to `--agent`, then tell the
+  sub-agent with `followup_task` to go on. A patch that goes through means
+  the guard hook is not running (Codex skips hooks until they are trusted
+  with `/hooks`): stop the sub-agent and ask the operator to trust the hooks
+  before starting it again.
 
 ## Agent types
 
@@ -123,20 +116,16 @@ what is this work's.
   `agent-review --print-prompt` prints, replying in the form it gives.
 - **`design-reviewer`:** the design reviews (Design review below).
 - **`security-reviewer`**, **`compat-reviewer`**, **`upgrade-reviewer`**
-  and **`perf-reviewer`:** that focus's review of a part's range outside
-  the fresh review loop, or from the prompt
+  and **`perf-reviewer`:** that focus's review, from the prompt
   `agent-review --print-prompt --reviewer ROUTE` prints where agent-review
-  cannot run it headless (its stderr names the type). An
-  `upgrade-reviewer` reads only the upstream text its prompt holds: give
-  it that prompt, never a task to look upstream changes up itself.
+  cannot run it headless, or outside the fresh review loop. An
+  `upgrade-reviewer` always needs that prompt: it reads only the upstream
+  text the prompt holds.
 - **`Explore`:** read-only lookups and inventories.
 
-The reviewers have no editing tools. The guard lets them run git's
-reading commands, and any git command in a repository of their own under
-scratch, and refuses the writes it can see outside scratch; git's
-configuration can still make a read run a program, and a script or a
-program the guard does not know still writes, so a reviewer's task never
-asks for either.
+The reviewers have no editing tools, and the guard refuses the writes it
+can see outside scratch. It cannot see what a script or an unknown program
+writes, so a reviewer's task never asks for one.
 
 In Codex, `builder` is a role in `~/.codex/agents`, built from the same
 definition. Start it with `spawn_agent`, its `agent_type` set to the role
@@ -171,10 +160,11 @@ scratchpad, and name that file in the rules.
 
 ## Each task
 
-The task names the rules file; the plan and the part's ID; the repository,
-branch, base and worktree; the part's goal and what is not its job; the
-decisions already made, as final; and, where you know it, the commit each
-correction folds into. It says what the part must do, not how, as
+The task points at files rather than pasting them. It names the rules
+file; the plan and the part's ID; the repository, branch, base and
+worktree; the part's goal and what is not its job; the decisions already
+made, as final; and, where you know it, the commit each correction folds
+into. It says what the part must do, not how, as
 acceptance criteria each checkable on its own, and gives the report a
 length. The task names the part's steps itself: a part takes no template,
 and `agent-plan new --parent` refuses `--template`.
@@ -201,19 +191,12 @@ feedback list, runs in phases.
 
 ## Design review
 
-Use the `review-change` skill to decide whether a design review is needed.
-A selected review sees every interacting part at once: before splitting,
-the structure, shared files and branch ordering; for a result whose design
-needs another review, cohesion, duplication, contradictions and tooling
-that has drifted apart. Independent parts alone do not require a design
-review.
-
-Settle its questions as the `plan-work` skill's "Questions for the operator"
-says: decide the reversible ones yourself, and merge the one-way doors and
-product direction into the Decide phase's list when there is one. A design
-on which sub-agents, or you and the design review, disagree gets a second
-opinion with `agent-review ask` first, as the `review-change` skill's
-design review says.
+The `review-change` skill says when a design review is needed, what it
+covers and how its questions are settled; independent parts alone do not
+require one. A selected review sees every interacting part at once. Its
+questions for the operator join the Decide phase's list when there is one.
+A design on which sub-agents disagree gets a second opinion as one on which
+you and the design review do.
 
 A finding by one sub-agent that bears on another part goes to that part's
 sub-agent, in its current task or its next one.
@@ -232,22 +215,21 @@ type at the model and effort the list below gives. Start an
 `adversarial-reviewer` with `effort` and no `model`: its definition names
 its model, which through a gateway is of another family than the author's.
 
-- **Haiku 5.5, low effort:** read-only lookups, inventories, running a given
+- **Haiku, low effort:** read-only lookups, inventories, running a given
   command and reporting it.
-- **Sonnet 5.5, medium effort:** well-specified changes with tests and
+- **Sonnet, medium effort:** well-specified changes with tests and
   little judgement, such as a flag from a precise brief, wording edits, or a
   restack with few conflicts.
-- **Opus 5.5, the default:** design reviews, adversarial reviews,
+- **Opus, the default:** design reviews, adversarial reviews,
   security-sensitive code (the guard, the sandbox, `git sign-pass`,
   `agent-pr`), restacks with many conflicts, and anything ambiguous.
 - Reviewers are never given a cheaper model: use the `review-change`
   skill's Harness choice for independence and provider fallback.
 
 Lower the effort before the model: routine work runs on Opus at low or
-medium effort before it moves to Sonnet or Haiku. Prompt caches belong to
-one model, so mixing models loses their reuse; judge the cost of a completed
-task, not of a request. When a cheaper sub-agent's report fails Check every
-report, or a review of its work finds real defects, rerun the task on Opus.
+medium effort before it moves to Sonnet or Haiku. When a cheaper
+sub-agent's report fails Check every report, or a review of its work finds
+real defects, rerun the task on Opus.
 
 ### Codex
 
@@ -268,28 +250,19 @@ using `fork_turns: "none"` so the override is accepted:
   independence and provider fallback.
 
 Use the candidate only when the spawn tool advertises it and the active
-provider supports it. A missing or empty file, or unknown availability or
-provider compatibility, means inheritance. The generated candidate alone
-does not prove which provider the running session uses. A custom role's
-model and effort take precedence over spawn arguments: inspect its
-definition when it pins them.
-The generated roles keep model selection at the call site and fix effort.
+provider supports it; a missing or empty file, or any doubt about either,
+means inheritance. A custom role's model and effort take precedence over
+spawn arguments: inspect its definition when it pins them.
 
-The original coordinator starts reviews and escalation from its own
-session; inheriting inside a cheap worker would keep the cheap model.
-Include this in every cheap worker's brief: return review requests,
-security-sensitive or ambiguous work, and failures to the original
-coordinator for a strong-model spawn.
+A sub-agent of a cheap worker inherits the cheap model, so tell every cheap
+worker to return review requests, security-sensitive or ambiguous work, and
+failures to you, the original coordinator.
 
 When a cheaper sub-agent's report fails Check every report, or review finds
-real defects, the original coordinator stops that worker and spawns a fresh
-one with its own session model. A follow-up retains the cheap model. Give
-the replacement the failed checks and existing worktree, transfer ownership
-with `agent-plan own`, and have it inspect and preserve partial work before
-continuing.
-
-Keep briefs and reports small: a task points at files, such as the rules
-file and the plan, rather than pasting them, and gives the report a length.
+real defects, stop that worker, since a follow-up keeps its model, and spawn
+a fresh one with your session's. Give it the failed checks and the existing
+worktree, transfer ownership with `agent-plan own`, and have it inspect and
+preserve partial work before continuing.
 
 ## Running them
 
@@ -324,27 +297,21 @@ decisions:
   something. Check reports that arrive together in one pass.
 - Run a fix round by continuing the agent that did the work (`SendMessage`,
   `followup_task`), whose context already holds it.
-- Over the plan's usage limits, wait longer between checks, in fewer turns.
 
 **The quota stop.** In Claude Code, once a quota window reaches the
 threshold set in `wgn.home.claude.quotaStop`, every session is refused
-every call but reading, asking the operator, `TaskStop`, `SubagentHandback`,
-the `agent_ops` server's `agent_plan` tools, `agent-plan` alone on its
-line, and a resume scheduled for after the reset,
-until the window resets; the refusal names the window, its share and its
-reset time, and gives the main session the exact `ScheduleWakeup` or
-`CronCreate` call that schedules its resume. Each running sub-agent meets
+nearly every call until the window resets; the refusal says what still
+runs, names the window and its reset time, and gives the main session the
+exact call that schedules its resume. Each running sub-agent meets
 the same stop and hands back. Start and continue no one; log each report
 as it arrives, make that call, then hand back to the operator with the
 window, its reset time and the parts still open. The operator alone lifts
 the stop.
 
-In Codex the same stop holds at `wgn.home.codex.quotaStop`, from the Codex
-account's windows, and lets through only `update_plan`,
-`request_user_input`, `wait_agent`, `close_agent`, the `agent_ops`
-server's `agent_plan` tools and `agent-plan` alone on its line. Codex cannot schedule a resume: log each report as it arrives,
-then end your turn with the window, its reset time and the parts still
-open, for the operator to resume you after the reset.
+In Codex the same stop holds at `wgn.home.codex.quotaStop`. Codex cannot
+schedule a resume: log each report as it arrives, then end your turn with
+the window, its reset time and the parts still open, for the operator to
+resume you after the reset.
 
 ## Check every report
 
@@ -421,4 +388,4 @@ If you are still running once the operator has pushed:
   brought up to the change as it stands.
 - Watch every pull request's CI as the `signing-pass` skill's "After a push"
   says; a fix is coalesced and handed back the same way.
-- When nothing is left to fix, `git worktree remove` each worktree.
+- When nothing is left to fix, hand over the `git worktree remove` of each.

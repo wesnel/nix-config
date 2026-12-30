@@ -6,16 +6,14 @@ description: Select reviews by the change's risks, verify fixes within one revie
 # Reviewing a change
 
 Every session that commits a change runs this pipeline, unless the operator
-opted out of it for the task. Quality does not depend on whether the work
-was split among sub-agents: a coordinator runs the same pipeline, and the
+opted out of it for the task. A coordinator runs the same pipeline, and the
 `coordinate-subagents` skill adds only what several branches need.
 
 ## The pipeline
 
-1. **Plan.** Before coding, write the plan as the `plan-work` skill says:
-   the goal, what is not this change's job, and the items the change is made
-   of, each with an ID. Record every review outcome against the plan item ID
-   it concerns, as "Recording it in the log" below says.
+1. **Plan.** Before coding, write the plan as the `plan-work` skill says.
+   Record every review outcome against the plan item ID it concerns, as
+   "Recording it in the log" below says.
 2. **Select reviews.** Use Review selection below; log the selected reviews
    and the concrete question each must answer. Run a design review before
    coding when that selection calls for one.
@@ -51,9 +49,9 @@ was split among sub-agents: a coordinator runs the same pipeline, and the
 Judge the current change's behaviour and affected callers, not its file
 count. Ordinary prose and mechanical formatting need their checks alone;
 agent instructions, permissions and configuration count by the behaviour
-they control. Other changes get one fresh general reviewer, preferably
-from a model family other than the author's. An additional general opinion
-needs a specific unresolved question or the operator's request.
+they control. Other changes get one fresh general reviewer. An additional
+general opinion needs a specific unresolved question or the operator's
+request.
 
 Select focused reviews for concrete questions the general review and
 checks do not already answer:
@@ -79,19 +77,17 @@ change. File-writing calls in test fixtures, a lock-file path, or editing
 agent prose alone do not establish an uncovered security risk. If the
 impact cannot be bounded, select the relevant review and state the uncertainty.
 
-Put a selected specialist's question and affected paths in `--items`, with
-the goal and range. A reviewer may inspect callers and dependencies beyond
-those paths to answer it. Generate a walkthrough with `--reviewer guide`
+Put a selected specialist's question and affected paths in `--items`.
+Generate a walkthrough with `--reviewer guide`
 only when the operator requests one, on the tip they will read.
 
 ## The goal statement
 
-The reviewer's only view of intent: the plan's Goal, or a part's, holding
-the goal and what is not this change's job, with nothing of how the work
-went. For work from a ticket, the Goal states the ticket's acceptance
-criteria in the plan's own words, so every reviewer checks the change
-against them. `agent-plan goal PLAN [--part P1]` prints it, and `agent-review`
-reads it with `--plan PLAN [--part P1]`. When the caller names a plan and
+The reviewer's only view of intent: the plan's Goal, or a part's, as the
+`plan-work` skill's Goal says. For work from a ticket, the Goal states the
+ticket's acceptance criteria in the plan's own words, so every reviewer
+checks the change against them. `agent-review` reads it with `--plan PLAN
+[--part P1]`. When the caller names a plan and
 part for the review, use their Goal as it stands.
 
 Measure every proposed change against the goal, not against its size: a
@@ -99,18 +95,16 @@ large change the goal needs is in scope, and a one-line improvement it does
 not need is not. Be skeptical of anything a reviewer or bot suggests that
 the goal did not ask for, including refactors, hardening, extra tests and
 fixes to code the change did not touch, and settle those `defer` with a
-short reason, then handle its follow-up as the `plan-work` skill says.
-Keep the branch within its goal while giving deferred work a disposition.
+short reason.
 
 ## Recording it in the log
 
-Each stage is an event in the plan's log (the `plan-work` skill's
-`agent-plan log`), against the item it concerns: the plan's ID, a part's,
-or a step's.
+Each stage is an event in the plan's log (`agent-plan log`), against the
+item it concerns: the plan's ID, a part's, or a step's.
 
 - Design review of the plan: `plan-reviewed`; each decision it brings is
   a question written with `agent-plan ask` and settled with
-  `agent-plan decide`, which logs `decided`.
+  `agent-plan decide`.
 - Review selection: `planned`, with selected reviews, questions and the
   reasons for leaving candidates out.
 - Before each fresh review round: `started` on the same plan review item,
@@ -139,61 +133,47 @@ for each; report a review still unavailable. At the limit, hand back open
 findings and missing coverage; more rounds require the operator's decision.
 
 The first round covers the whole change, `BASE..TIP`, with BASE where it
-starts, such as `origin/main` or the parent branch in a stack. In place of
-`BASE..TIP`, agent-review takes a bare BRANCH, reviewed from its merge base
-with the default branch, or a worktree's directory for its
-uncommitted work, reviewed as a commit of it on that worktree's HEAD:
-`.` for this one, and `..`, an absolute path or one starting `./` or
-`../` for another, such as a builder's. Either resolves to a range, which
-agent-review prints as `range`: name that range, not BRANCH or the
-directory, in `settle`, `show` and every later command, since they name
-other commits once a fix lands.
+starts, such as `origin/main` or the parent branch in a stack. agent-review
+also takes a bare BRANCH, or a worktree's directory for its uncommitted
+work, and prints the range it resolved as `range`: name that range in
+`settle`, `show` and every later command, since a branch or directory
+names other commits once a fix lands.
 
 1. Write the items the change answers (threads, CI checks), with how each
-   was settled, to a file in the worktree, if any. The goal statement is
-   the plan's Goal, or the part's.
-2. The general review runs through `agent-review`, which selects an
-   independent reviewer from the family other than the author's where
-   available and falls back as Harness choice says. Where the clone's settings have test
-   suites or named checks, run
+   was settled, to a file in the worktree, if any. Every file you pass
+   agent-review is a path in the worktree you give it as `worktree`.
+2. Where the clone's settings have test suites or named checks, run
    `git -C WORKTREE red-check BASE..TIP > FILE`, FILE being
-   `red-check.json` in the worktree you give agent-review as `worktree`:
-   every file you pass agent-review is a path in that worktree, which may
-   be any worktree of the repository the sandbox can write. Named checks
-   run once at TIP independently of test
-   suites; a completed failure is evidence to read, while an interruption
-   or execution error needs another run. agent-review requires every
-   configured check's complete results at the exact range and configured
-   commands, and never runs checks itself. Then run
-   `agent-review --plan PLAN [--part P1] [--items ITEMS] [--red-check FILE] BASE..TIP`:
-   it resolves the range from any worktree of the repository. Keep FILE
-   through focused reviews and fallback prompts for this range, then
-   trash it.
-   It runs one general review, as Harness choice says, reports focused
-   review candidates, and keeps findings in the range's review record.
-   Select focused reviews as Review selection says. It exits 0 with
+   `red-check.json` in that worktree. A completed failure is evidence to
+   read; an interruption or execution error needs another run, since
+   agent-review refuses incomplete results and never runs checks itself.
+   Keep FILE through focused reviews and fallback prompts for this range,
+   then trash it.
+3. Run
+   `agent-review --plan PLAN [--part P1] [--items ITEMS] [--red-check FILE] BASE..TIP`.
+   It runs one general review, reports focused review candidates (`routes`),
+   and keeps findings in the range's review record. It exits 0 with
    no open findings, 3 with open findings, 4 when a reviewer could not run
    here, and 5 when the record fails its structure check. On 4, run each
    review in `notRun` as Harness choice says; on 4 or 5, say so in the
    hand-back, with agent-review's reason.
-3. Settle every finding of both as Triage says. A agent-review finding is
-   settled in its record too: `agent-review settle BASE..TIP FINDING
+4. Select focused reviews as Review selection says, and run each as
+   "Focused reviews" says.
+5. Settle every finding as Triage says, and in its record too:
+   `agent-review settle BASE..TIP FINDING
    OUTCOME [--target X] [--reason-file F]`, by the record ID its output
    gives (`finding`, such as F3). `dropped` lists what pointed at no line
    at TIP or did not fit the schema; read it, but it needs no outcome.
-   `routes` lists focused review candidates, from a scan of
-   every commit since the default branch and from the reviewer.
    `agent-review show BASE..TIP` prints the whole record.
-4. After fixes, run the relevant checks and verify the delta from the last
-   reviewed tip to the new tip. Pass the original goal, relevant findings,
+6. After fixes, run the relevant checks and verify the delta from the last
+   reviewed tip to the new tip. Pass the relevant findings,
    their dispositions and the earlier coverage as `--items`; a new range
    starts its own record. Select only reviewers whose earlier conclusions
    the fix could invalidate, considering affected callers, shared contracts
-   and dependencies as well as edited files. A reviewer reads every hunk
-   of this delta and the context needed to judge it. Use the whole change
+   and dependencies as well as edited files. Use the whole change
    again when its impact cannot be bounded, within the same allowance.
    A changed SHA alone does not invalidate completed review coverage.
-5. Stop when in-scope findings are settled, fixes are verified and selected
+7. Stop when in-scope findings are settled, fixes are verified and selected
    coverage is complete, or the allowance is spent. A rebuttal or deferral
    alone needs no new review. Reopen a settled finding only with new
    evidence. Report unresolved findings and unavailable checks explicitly;
@@ -202,106 +182,46 @@ other commits once a fix lands.
 ## Focused reviews
 
 Run a selected focused review with
-`agent-review --reviewer ROUTE --plan PLAN --items ITEMS [--red-check FILE] BASE..TIP`.
-Pass the same evidence file used for the general review; each reviewer
-receives the named check statuses and bounded redacted logs. A changed
-range or command configuration needs fresh evidence.
-`security` reviews what the change lets someone do;
-`compat` reviews what outlives the commit (stored state, flags, output
-others parse, config keys and options, what another host or branch reads),
-and checks the pull request description's `## Rollout and reverting`
-section against the code, so it also takes `--description FILE`, the description as the
-`pull-requests` skill has you write it; for a pull request it reads the
-pull request's own unless `--description` names another. `upgrade`
-reviews what the change's version bumps (lock files, Nix pins, CI
-actions) change here, against upstream's commits, changelogs and
-releases between each pin's two versions, which agent-review gathers on the
-host before the reviewer starts; the reviewer never fetches. An `UP-`
-finding names a pin whose upstream changes nobody read; read them or say
-in the reply why the pin is safe. `perf` reviews what the change makes
-cost more, and whether each budget's command runs the changed path; it
-measures nothing, so its findings say what a run would show. Each runs
-headless as its route's own agent type, `ROUTE-reviewer`
-(`security-reviewer`, `compat-reviewer`, `upgrade-reviewer`,
-`perf-reviewer`); where agent-review cannot run it (exit 4), run the
-prompt `agent-review --print-prompt --reviewer ROUTE` prints with the
-same files as Harness choice says for `notRun`. Settle
-each finding as Triage says. Verify fixes under the same selection and
-allowance as Fresh review loop.
+`agent-review --reviewer ROUTE --plan PLAN --items ITEMS [--red-check FILE] BASE..TIP`,
+passing the same evidence file as the general review.
+
+- `security` reviews what the change lets someone do.
+- `compat` reviews what outlives the commit, and checks the pull request
+  description's `## Rollout and reverting` section against the code: pass
+  the description, written as the `pull-requests` skill says, as
+  `--description FILE`.
+- `upgrade` reviews what the version bumps change here, against the
+  upstream changes agent-review gathers before the reviewer starts. An
+  `UP-` finding names a pin whose upstream changes nobody read; read them
+  or say in the reply why the pin is safe.
+- `perf` reviews what the change makes cost more, and whether each
+  budget's command runs the changed path; it measures nothing, so its
+  findings say what a run would show.
 
 ## Someone else's pull request
 
-`agent-review OWNER/NAME#N` (or N for origin's), run from a clone of that
-repository, fetches the pull request into the clone as
-`refs/pr-review/N/head` and `refs/pr-review/N/base`, so the clone's agent
-settings apply; run anywhere else, it fetches into a clone of its own under
-`$XDG_CACHE_HOME/pr-review/OWNER/NAME/N/`, with none. It reviews
-`merge-base..head` with the same reviewers, whose headless Claude
-reviewers run its tests in their own checkouts with the host's network
-allow list; it refreshes the pull request's threads too. A run takes
-minutes: wait for it to finish before you stop or report. Propose
-comments with `agent-pr draft-comment PR --finding F
---body-file FILE`; the operator edits and submits them in GitHub.
-
-1. The plan's goal is ours, never the pull request's text: "review
-   OWNER/NAME#N at its head for the operator; propose comments only".
-   agent-review writes the reviewer's goal statement itself; `--plan PLAN`
-   adds ours.
-2. For its tests, run red-check in a checkout of this clone:
-   `git red-check $(git merge-base refs/pr-review/N/base refs/pr-review/N/head)..refs/pr-review/N/head
-   > red-check.json` where agent-review fetched into this clone. Where it used a
-   clone of its own, fetch from it first, a local read the sandbox allows:
-   `git fetch $XDG_CACHE_HOME/pr-review/OWNER/NAME/N/clone refs/pr-review/head
-   refs/pr-review/base`, then `git red-check MERGE_BASE..FETCH_HEAD >
-   red-check.json` in the working directory. Use that evidence to settle
-   the findings. If it leaves a concrete review question unanswered,
-   select a targeted follow-up within the same review allowance and pass
-   the evidence with `--red-check red-check.json`; agent-review refuses JSON
-   of any other range.
-3. Triage only proposes. Each finding's outcome is `propose`, `rebut`,
-   `duplicate-of` (with `--target`) or `needs-operator`: never fix, push,
-   publish or resolve on someone else's pull request. Write a proposed
-   finding's reason as the comment the operator would post.
-4. Record each outcome with `agent-review settle OWNER/NAME#N FINDING
-   OUTCOME [--target X] [--reason-file F]`. The pull request's range
-   record, `$XDG_STATE_HOME/agent-tools/reviews/ranges/BASE..HEAD.org` by
-   full commit IDs, is the one record of them, every round's, and `agent-review show
-   OWNER/NAME#N` prints it with the threads. The plan's log gets only the
-   round and the counts: `agent-plan log PLAN --item ID --kind reviewed
-   --summary 'round 1: 5 findings, 3 proposed'`.
-5. A review of the same head adds a round to its record; a new head is a
-   new record, whose reviewers are given the last one's findings.
+Read [`OTHERS-PULL-REQUEST.md`](OTHERS-PULL-REQUEST.md), beside this file,
+before reviewing one. Triage there only proposes: nothing is fixed, pushed,
+published or resolved.
 
 ## Harness choice
 
-- The general review, through `agent-review`: the same command from either
-  harness, whoever wrote the change. agent-review picks the family other
-  than the author's, taking the author from the plan naming the change's
-  branch (its HARNESS, else its first SESSIONS entry), else from the calling
-  harness; `agent-review -h` gives the rule. For a Claude author it is Codex, whose commands can read
-  only the worktree under review, the git objects behind it and the system
-  files they need, with none of the operator's Codex configuration, no
-  network and no writes, so a change cannot steer it into reading
-  credentials. For a Codex author it is Claude Code's
-  `adversarial-reviewer`, given the same contract and confined as the
-  focused reviews are, and Codex, run fresh, where Claude cannot run;
-  disclose that same-family fallback in the hand-back. `agent-review ask`
-  picks the other family by the checked-out branch's author the same way.
-- The focused reviews and the walkthrough, through `agent-review`: Claude
-  Code's reviewer agents, run headless with no settings, MCP server or
-  CLAUDE.md of anyone's, in a sandbox of their own.
+- `agent-review` picks the general reviewer from the model family other
+  than the author's, and falls back to a fresh reviewer of the same family
+  where the other cannot run; disclose that fallback in the hand-back.
+  `agent-review ask` picks the same way. The focused reviews and the
+  walkthrough run as Claude Code's reviewer agents, headless. Each runs
+  confined, with none of the operator's configuration.
 - A provider the operator says is exhausted or must not be called: run
   `agent-review availability --disable claude` (or `codex`) before
-  reviewing. `agent-review availability` shows each provider's hold and
-  calls neither. A failed call records its own hold: a rate limit (a 429)
-  holds its provider for five minutes; an exhausted quota holds it until
-  its reset where Claude's quota windows show one, and otherwise until the
+  reviewing. A failed call records its own hold, which
+  `agent-review availability` shows. One that names no reset lasts until the
   operator reports recovery and you run
   `agent-review availability --clear claude` (or `codex`).
 - Each review in `notRun` (exit 4): run `agent-review --print-prompt
   --reviewer TYPE --out /tmp/NAME.md` with the same plan, range and
   files, including `--red-check FILE` for configured checks; it prints
-  only the file's path, and refuses a file that already exists. Tell the sub-agent stderr names, with none of
+  only the file's path. Tell the sub-agent stderr names, with none of
   your own reasoning, to read that file and do what it says: in Claude
   Code a new one of the reviewer agent type it names; in Codex, whose
   roles cannot hold a reviewer to reading, a default `spawn_agent` whose
@@ -343,8 +263,7 @@ each branch:
   middle man, the same switch in several places, feature envy, and one
   module changed for unrelated reasons.
 
-It may read earlier plans in the same area (`agent-plan find`, or the
-plans directory) to see what kept changing there.
+It may read earlier plans in the same area to see what kept changing there.
 
 While the plan leaves an interface undecided, load the
 `design-it-several-times` skill before choosing one.
@@ -360,41 +279,31 @@ reads, as Harness choice says. The answer goes
 beside your recommendation; it informs your own decision, or the operator's
 on a one-way door, and settles nothing.
 
-It reports in the fresh review's vocabulary where that fits. Settle what
-the goal statement already decides by Triage. Take the rest through the
-`plan-work` skill's "Questions for the operator", which says which are theirs to
-answer and which are yours to decide; those that change the plan are
-settled before the work starts.
+Settle what the goal statement already decides by Triage. Take the rest
+through the `plan-work` skill's "Questions for the operator"; those that
+change the plan are settled before the work starts.
 
 ## Diagrams
 
 A diagram shows the code a change touches, drawn by one model family and
 critiqued by the other. Draw them whenever a change crosses two or more
 packages or modules, or adds a state set or a cross-process protocol, and
-wherever the operator or the design review asks; the pull request's
-`## Visuals` then shows them, as the `pull-requests` skill's description
-says.
+wherever the operator or the design review asks.
 
 Run it once the first round's general review has run, as a command of
-its own over the same range and evidence:
+its own over the same range and evidence, since naming a reviewer replaces
+the general one:
 `agent-review --reviewer diagram --plan PLAN [--part P1] [--red-check FILE] BASE..TIP`.
-Naming a reviewer replaces the general review agent-review would choose,
-so never add `diagram` to that review's command.
-Claude Code's `diagrammer` agent draws at most three diagrams, each element
-citing the lines at TIP it stands for; agent-review holds every citation to the
-code, Codex critiques each element by element, and one the critic faults is
-redrawn once. Those that hold are kept in the review record, where review-guide
-and `agent-review show` render them; the rest are under the round's Dropped.
-agent-review posts nothing to GitHub; a kept diagram reaches a pull request only
-through its description's `## Visuals`.
+Diagrams whose every element holds are kept in the review record, which
+`agent-review show` renders. One reaches a pull request only through its
+description's `## Visuals`, as the `pull-requests` skill says.
 
 ## Triage
 
 The one definition of review outcomes, for bot threads, people's threads
-and reviewers' findings alike. Who posts the answer depends on the thread:
-see Answering. Check each item against the code before judging it. When a
-finding returns after its fix, load the `attack-the-premise` skill before
-fixing it again.
+and reviewers' findings alike. Check each item against the code before
+judging it. When a finding returns after its fix, load the
+`attack-the-premise` skill before fixing it again.
 
 - **fix**: real and inside the goal statement. A fixup of the commit that
   owns the code. Answer with what changed, and resolve once the fix is
@@ -425,67 +334,14 @@ plan item it was found against, so the work stays in view after the
 thread.
 
 A bot whose `resolvesOwnThreads` is set resolves its own threads when it
-reviews again; leave resolving those to it, and answer them all the same:
-`agent-pr reply --from` posts on a thread already resolved. A reviewer's
-finding has no thread: its
-outcome goes against its plan item ID and in the hand-back.
+reviews again; leave resolving those to it, and answer them all the same.
+A reviewer's finding has no thread: its outcome goes against its plan item
+ID and in the hand-back.
 
 ## Answering
 
-- Every fix is a fixup carrying trailers that name what it answers, in a
-  review loop or not; the squash drops them with the fixup's message. They
-  are the only trailers a fixup carries.
-
-  ```sh
-  git -c commit.gpgsign=false commit --fixup=<commit> \
-    -m "<what it changes, why, and where to start reading>" \
-    --trailer "Review-Thread: <thread URL>" \
-    --trailer "Review-Bot: <bot>" \
-    --trailer "Review-Round: <round>"
-  ```
-
-  These three answer a review bot's thread, in that bot's round; a person's
-  thread takes `Review-Thread` alone. For a CI failure,
-  `Review-Check: <check>` replaces all three. For a reviewer's finding,
-  `Review-Finding: <round>.<id>` does, with the fresh review loop's round
-  and the finding's `id`. A fixup that answers several items carries each
-  one's trailers.
-- A reply names commits by subject, never by SHA: the signing pass rewrites
-  every SHA.
-- **Public replies in a loop session:** a thread qualifies when its PR is
-  open, in the checkout's repository and authored by the viewer; none of
-  its comments are pending; and every comment is authored by the viewer or
-  an account whose login matches a configured bot and whose `type` is `Bot`.
-  Check every comment, regardless of the thread's label. Write one reply
-  file per PR, containing only eligible threads
-  (`agent-pr --help`): `=== thread THREAD OUTCOME`, with `resolve`
-  appended when appropriate, then the reply. Once fixes are pushed,
-  `agent-pr reply --from FILE --round N` posts the replies and logs each
-  as `finding-settled`. It has no terminal mode.
-- **Any other reply on an open PR in the checkout's repository:** write its body under
-  the worktree and run `agent-pr draft-comment PR --thread THREAD
-  --body-file FILE`. This appends to the viewer's pending review.
-  Log the outcome separately with `agent-plan log PLAN --item ID --kind
-  finding-settled --review N.THREAD --outcome OUTCOME --evidence TEXT`,
-  where N is the review round.
-  Hand over the PR URL for editing, deleting and submitting in GitHub's
-  UI; resolving threads and re-requesting human reviewers are the
-  operator's there too.
-- **A proposed finding:** `agent-pr draft-comment PR --finding F
-  --body-file FILE` anchors it from the PR's newest range record, whose
-  head must match GitHub. Repeating it updates its linked pending comment,
-  recreates a deleted comment, and refuses a submitted one. `agent-review
-  show` reads its live body and state; a failed read shows `unknown`.
-  Write the review summary in GitHub's submission UI. Drafting never submits.
-- **After bot fixes and published replies:** a loop requests reviews on each moved
-  head once CI is green, as the `review-loop` skill says. Outside a loop,
-  hand over signing and pushing as `signing-pass` says, then the command
-  `gh pr edit N --add-reviewer @copilot` for each PR that needs it.
-  The review-requested timeline event confirms the request; the command's
-  URL and an empty requested-reviewers list do not.
-- **Then wait for requested reviews:** once the push and request are
-  observed, run `agent-pr status PR...`, then `agent-pr wait reviews --timeout
-  3600 PR...` in the background. Restart on exit 3 at most three times;
-  report any other failure. On success, read `agent-pr threads PR` for each
-  selected PR and triage new findings. Stop when each requested bot reviewed the current head
-  without new findings, or after six rounds, handing back what remains.
+Read [`ANSWERING.md`](ANSWERING.md), beside this file, before committing a
+fix for a finding, a thread or a CI failure, and before replying in a
+thread: it has the trailers a fixup carries, which replies a session may
+post, which it drafts for the operator, and how to wait for the next
+review.
