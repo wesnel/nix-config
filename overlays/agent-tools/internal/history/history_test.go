@@ -147,31 +147,30 @@ func TestLintMessage(t *testing.T) {
 }
 
 // gitReads is what git 2.56's interpret-trailers --parse --no-divider printed
-// for each message these tests lint with a step line in its last paragraph,
-// observed outside the tests: gitenv bans git in them.
+// for each message the lint sends it from these tests, observed outside the
+// tests: gitenv bans git in them. The lint sends a message with each line
+// shaped like a step trailer holding a value that names the line.
 var gitReads = map[string]string{
-	"Add x\n\nWhy.\n\nPlan-Step: S9 S10":                                 "Plan-Step: S9 S10\n",
-	"Add x\n\nWhy.\n\nPlan-Step: S2":                                     "Plan-Step: S2\n",
-	"Add x\n\nWhy.\n\nPlan-Step: P1.S2, S3":                              "Plan-Step: P1.S2, S3\n",
-	"Add x\n\nPlan-Step: S2\nplan-step: P1.S2 P2.S1":                     "Plan-Step: S2\nplan-step: P1.S2 P2.S1\n",
-	"amend! A\n\nA\n\nWhy.\n\nPlan-Step: P1.S2":                          "Plan-Step: P1.S2\n",
-	"Add x\n\nAs D188 settled.\n\nPlan-Step: P1.S2":                      "Plan-Step: P1.S2\n",
-	"Add x\n\nWhy.\n\nPlan-Step: P1.S2":                                  "Plan-Step: P1.S2\n",
-	"Add x\n\nPlan-Step: P1.S2":                                          "Plan-Step: P1.S2\n",
-	"Add x\n\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2":                  "Signed-off-by: T <t@e>\nPlan-Step: P1.S2\n",
-	"Add x\nPlan-Step: P1.S2":                                            "",
-	"Add x\n\nOrdinary prose.\nPlan-Step: P1.S2":                         "",
-	"Add x\n\nPlan-Step: P1.S2\n\nIt runs.":                              "",
-	"Add x\n\nRefs_x: abc\nPlan-Step: P1.S2":                             "",
-	"Add x\n\n Plan-Step: P1.S2":                                         "",
-	"Add x\n\nPlan-Step: P1.S2\n \nRefs: abc":                            "Refs: abc\n",
-	"Add x\n\nPlan-Step: P1.S2\n \nPlan-Step: P1.S3":                     "Plan-Step: P1.S3\n",
-	"Add x\n\nWhy.\n\n" + scissors + "\n\nPlan-Step: P1.S2":              "",
-	"Add x\n\nOrdinary prose.\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2": "Signed-off-by: T <t@e>\nPlan-Step: P1.S2\n",
-	"Add x\n\nOrdinary prose.\n  \nPlan-Step: P1.S2":                     "Plan-Step: P1.S2\n",
-	"Add x\n\nPlan-Step : P1.S2":                                         "Plan-Step: P1.S2\n",
-	"Add x\n\nPlan-Step: P1.S2\n P1.S3":                                  "Plan-Step: P1.S2 P1.S3\n",
-	"Add x\n\nPlan-Step: P1.S2\n# note":                                  "Plan-Step: P1.S2\n",
+	"Add x\nPlan-Step: step-line-1":                                                           "",
+	"Add x\n\nAs D188 settled.\n\nPlan-Step: step-line-4":                                     "Plan-Step: step-line-4\n",
+	"Add x\n\nOrdinary prose.\n  \nPlan-Step: step-line-4":                                    "Plan-Step: step-line-4\n",
+	"Add x\n\nOrdinary prose.\nPlan-Step: step-line-3":                                        "",
+	"Add x\n\nOrdinary prose.\nSigned-off-by: T <t@e>\nPlan-Step: step-line-4":                "Signed-off-by: T <t@e>\nPlan-Step: step-line-4\n",
+	"Add x\n\nPlan-Step: step-line-2":                                                         "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n P1.S3":                                                 "Plan-Step: step-line-2 P1.S3\n",
+	"Add x\n\nPlan-Step: step-line-2\n \nPlan-Step: step-line-4":                              "Plan-Step: step-line-4\n",
+	"Add x\n\nPlan-Step: step-line-2\n \nRefs: abc":                                           "Refs: abc\n",
+	"Add x\n\nPlan-Step: step-line-2\n# note":                                                 "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n\n# note\n":                                             "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n\nIt runs.":                                             "",
+	"Add x\n\nPlan-Step: step-line-2\nplan-step: step-line-3":                                 "Plan-Step: step-line-2\nplan-step: step-line-3\n",
+	"Add x\n\nPlan-Step: xstep-line-2\n\nPlan-Step: step-line-2":                              "Plan-Step: step-line-2\n",
+	"Add x\n\nRefs_x: abc\nPlan-Step: step-line-3":                                            "",
+	"Add x\n\nSigned-off-by: T <t@e>\nPlan-Step: step-line-3":                                 "Signed-off-by: T <t@e>\nPlan-Step: step-line-3\n",
+	"Add x\n\nWhy.\n\n" + scissors + "\n\nPlan-Step: step-line-6":                             "",
+	"Add x\n\nWhy.\n\nPlan-Step: step-line-4":                                                 "Plan-Step: step-line-4\n",
+	"Add x\n\n```\n\nPlan-Step: step-line-4\n" + scissors + "\n```\n\nPlan-Step: step-line-8": "Plan-Step: step-line-4\n",
+	"amend! A\n\nA\n\nWhy.\n\nPlan-Step: step-line-6":                                         "Plan-Step: step-line-6\n",
 }
 
 // scissors is the line git cuts a message at when it reads trailers.
@@ -200,29 +199,25 @@ func TestStepTrailersAsGitReads(t *testing.T) {
 		{"below prose and another trailer", "Add x\n\nOrdinary prose.\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2", true},
 		{"below a line of spaces", "Add x\n\nOrdinary prose.\n  \nPlan-Step: P1.S2", true},
 		{"above a comment line", "Add x\n\nPlan-Step: P1.S2\n# note", true},
+		{"above a closing paragraph of comments", "Add x\n\nPlan-Step: P1.S2\n\n# note\n", true},
+		{"below a scissors line with its copy fenced above", "Add x\n\n```\n\nPlan-Step: P1.S2\n" + scissors + "\n```\n\nPlan-Step: P1.S2", false},
+		{"above a trailer holding the value the lint would give its line", "Add x\n\nPlan-Step: P1.S2\n\nPlan-Step: step-line-2", false},
 		// Git reads these too; the lint refuses them.
 		{"a space before the colon", "Add x\n\nPlan-Step : P1.S2", false},
 		{"a continuation line naming a step", "Add x\n\nPlan-Step: P1.S2\n P1.S3", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			reads, ok := gitReads[c.message]
-			if !ok {
-				t.Fatalf("gitReads holds no reading of %q", c.message)
-			}
 			problems := strings.Join(LintMessage(outsideRepository(t), c.message), "; ")
 			if exempt := problems == ""; exempt != c.exempt {
 				t.Errorf("LintMessage(%q) finds nothing: %t, want %t (%q)", c.message, exempt, c.exempt, problems)
-			}
-			if problems == "" && !strings.Contains("\n"+reads, "\nPlan-Step: P1.S2\n") {
-				t.Errorf("LintMessage(%q) passes step IDs where git reads the trailers %q", c.message, reads)
 			}
 		})
 	}
 	t.Run("a git that fails", func(t *testing.T) {
 		t.Parallel()
 		ctx := git.Fake(t.Context(), func(string, []string, []byte, []string) ([]byte, string, int) {
-			return []byte("Plan-Step: P1.S2\n"), "fatal: unusable\n", 128
+			return []byte("Plan-Step: step-line-2\n"), "fatal: unusable\n", 128
 		})
 		if got := strings.Join(LintMessage(ctx, "Add x\n\nPlan-Step: P1.S2"), "; "); !strings.Contains(got, `"P1.S2" (a plan's ID)`) {
 			t.Errorf("LintMessage = %q, want the step ID refused", got)
