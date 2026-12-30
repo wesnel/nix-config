@@ -1,12 +1,17 @@
 package history
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
+	"github.com/wesnel/agent-tools/internal/plans"
 )
 
 func TestFold(t *testing.T) {
@@ -88,26 +93,160 @@ func TestLintMessage(t *testing.T) {
 		{"a fixup's Review trailers", "fixup! A\n\nReview-Thread: https://github.com/o/r/pull/1#discussion_r2\nReview-Round: 3\nReview-Finding: 2.Q12", ""},
 		{"a fixup's body", "fixup! A\n\nFor D188.\n\nReview-Round: 3", `"D188"`},
 		{"commits, tickets and code", "Resolve symlinks first\n\nAfter 1a2b3c4, `filepath.EvalSymlinks` runs first (AGENT-1191).", ""},
+		{"a step in the closing trailer", "Add x\n\nWhy.\n\nPlan-Step: S2", ""},
+		{"a part's step in the closing trailer", "Add x\n\nWhy.\n\nPlan-Step: P1.S2, S3", ""},
+		{"closing trailers in any case of the key", "Add x\n\nPlan-Step: S2\nplan-step: P1.S2 P2.S1", ""},
+		{"an amend's closing trailer", "amend! A\n\nA\n\nWhy.\n\nPlan-Step: P1.S2", ""},
+		{"a plan's ID beside the trailer", "Add x\n\nAs D188 settled.\n\nPlan-Step: P1.S2", `"D188" (a plan's ID)`},
+		{"a trailer holding more than steps", "Add x\n\nPlan-Step: P1.S2 as D188 settled", `"D188"`},
+		{"a trailer above the closing paragraph", "Add x\n\nPlan-Step: P1.S2\n\nIt runs.", `"P1.S2" (a plan's ID)`},
+		{"a step line ending a paragraph of prose", "Add x\n\nOrdinary prose.\nPlan-Step: P1.S2", `"P1.S2" (a plan's ID)`},
+		{"a step line directly under the subject", "Add x\nPlan-Step: P1.S2", `"P1.S2" (a plan's ID)`},
+		{"a step trailer below another trailer", "Add x\n\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2", ""},
+		{"fixup with a step trailer", "fixup! A\n\nPlan-Step: S2", `trailer "Plan-Step" is not a Review-* trailer`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			// The harness's own repository is publictext's to test; here
-			// git answers as outside any repository, wherever -C aims it.
-			ctx := git.Fake(t.Context(), func(_ string, _ []string, _ []byte, args []string) ([]byte, string, int) {
-				if len(args) > 2 && args[0] == "-C" {
-					args = args[2:]
-				}
-				if strings.Join(args, " ") != "rev-parse --show-toplevel" {
-					t.Errorf("git %q has no answer", args)
-				}
-				return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
-			})
-			got := strings.Join(LintMessage(ctx, c.message), "; ")
+			got := strings.Join(LintMessage(outsideRepository(t), c.message), "; ")
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Errorf("LintMessage(%q) = %q, want %q", c.message, got, c.want)
 			}
 		})
 	}
+	t.Run("a step of the session's plan", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		c := plans.Config{Dir: filepath.Join(home, "agents"), Host: "box"}
+		config := filepath.Join(home, "config.json")
+		if err := os.WriteFile(config, []byte(`{"plans":{"dir":"`+c.Dir+`","host":"box"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := env.With(outsideRepository(t), env.New(t.TempDir(), "HOME="+home, "AGENT_TOOLS_CONFIG="+config, "CLAUDE_CODE_SESSION_ID=lint"))
+		now := time.Date(2026, 5, 4, 10, 0, 0, 0, time.UTC)
+		made, err := c.New(ctx, plans.NewOptions{Title: "Add the loop", Slug: "loop", Sessions: []string{"claude:lint"}, Harness: "claude"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Open(made.Plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 10 {
+			if _, err := p.AddEntry(plans.EntryOptions{Section: "Steps", Title: "Tag it"}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The plan is found: its tenth step is refused in prose.
+		if got := strings.Join(LintMessage(ctx, "Add x\n\nS10 is next."), "; "); !strings.Contains(got, `"S10" (a plan's ID)`) {
+			t.Errorf("LintMessage with S10 in the body = %q, want S10 named as a plan's ID", got)
+		}
+		if got := LintMessage(ctx, "Add x\n\nWhy.\n\nPlan-Step: S9 S10"); got != nil {
+			t.Errorf("LintMessage with S10 in the closing trailer = %q, want none", got)
+		}
+	})
+}
+
+// gitReads is what git 2.56's interpret-trailers --parse --no-divider printed
+// for each message the lint sends it from these tests, observed outside the
+// tests: gitenv bans git in them. The lint sends a message with each line
+// shaped like a step trailer holding a value that names the line.
+var gitReads = map[string]string{
+	"Add x\nPlan-Step: step-line-1":                                                           "",
+	"Add x\n\nAs D188 settled.\n\nPlan-Step: step-line-4":                                     "Plan-Step: step-line-4\n",
+	"Add x\n\nOrdinary prose.\n  \nPlan-Step: step-line-4":                                    "Plan-Step: step-line-4\n",
+	"Add x\n\nOrdinary prose.\nPlan-Step: step-line-3":                                        "",
+	"Add x\n\nOrdinary prose.\nSigned-off-by: T <t@e>\nPlan-Step: step-line-4":                "Signed-off-by: T <t@e>\nPlan-Step: step-line-4\n",
+	"Add x\n\nPlan-Step: step-line-2":                                                         "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n P1.S3":                                                 "Plan-Step: step-line-2 P1.S3\n",
+	"Add x\n\nPlan-Step: step-line-2\n \nPlan-Step: step-line-4":                              "Plan-Step: step-line-4\n",
+	"Add x\n\nPlan-Step: step-line-2\n \nRefs: abc":                                           "Refs: abc\n",
+	"Add x\n\nPlan-Step: step-line-2\n# note":                                                 "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n\n# note\n":                                             "Plan-Step: step-line-2\n",
+	"Add x\n\nPlan-Step: step-line-2\n\nIt runs.":                                             "",
+	"Add x\n\nPlan-Step: step-line-2\nplan-step: step-line-3":                                 "Plan-Step: step-line-2\nplan-step: step-line-3\n",
+	"Add x\n\nPlan-Step: xstep-line-2\n\nPlan-Step: step-line-2":                              "Plan-Step: step-line-2\n",
+	"Add x\n\nRefs_x: abc\nPlan-Step: step-line-3":                                            "",
+	"Add x\n\nSigned-off-by: T <t@e>\nPlan-Step: step-line-3":                                 "Signed-off-by: T <t@e>\nPlan-Step: step-line-3\n",
+	"Add x\n\nWhy.\n\n" + scissors + "\n\nPlan-Step: step-line-6":                             "",
+	"Add x\n\nWhy.\n\nPlan-Step: step-line-4":                                                 "Plan-Step: step-line-4\n",
+	"Add x\n\n```\n\nPlan-Step: step-line-4\n" + scissors + "\n```\n\nPlan-Step: step-line-8": "Plan-Step: step-line-4\n",
+	"amend! A\n\nA\n\nWhy.\n\nPlan-Step: step-line-6":                                         "Plan-Step: step-line-6\n",
+}
+
+// scissors is the line git cuts a message at when it reads trailers.
+const scissors = "# ------------------------ >8 ------------------------"
+
+// TestStepTrailersAsGitReads holds the lint to git's reading of a message:
+// it leaves a step line alone only where git reads that line as a trailer,
+// which is where the commit hook logs it.
+func TestStepTrailersAsGitReads(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, message string
+		exempt        bool
+	}{
+		{"a closing paragraph of its own", "Add x\n\nWhy.\n\nPlan-Step: P1.S2", true},
+		{"the paragraph under the subject's", "Add x\n\nPlan-Step: P1.S2", true},
+		{"below another trailer", "Add x\n\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2", true},
+		{"directly under the subject", "Add x\nPlan-Step: P1.S2", false},
+		{"ending a paragraph of prose", "Add x\n\nOrdinary prose.\nPlan-Step: P1.S2", false},
+		{"above the closing paragraph", "Add x\n\nPlan-Step: P1.S2\n\nIt runs.", false},
+		{"beside a key git does not take", "Add x\n\nRefs_x: abc\nPlan-Step: P1.S2", false},
+		{"indented under the subject's paragraph", "Add x\n\n Plan-Step: P1.S2", false},
+		{"above a line of spaces and another trailer", "Add x\n\nPlan-Step: P1.S2\n \nRefs: abc", false},
+		{"above a line of spaces and a step line git reads", "Add x\n\nPlan-Step: P1.S2\n \nPlan-Step: P1.S3", false},
+		{"below a scissors line", "Add x\n\nWhy.\n\n" + scissors + "\n\nPlan-Step: P1.S2", false},
+		{"below prose and another trailer", "Add x\n\nOrdinary prose.\nSigned-off-by: T <t@e>\nPlan-Step: P1.S2", true},
+		{"below a line of spaces", "Add x\n\nOrdinary prose.\n  \nPlan-Step: P1.S2", true},
+		{"above a comment line", "Add x\n\nPlan-Step: P1.S2\n# note", true},
+		{"above a closing paragraph of comments", "Add x\n\nPlan-Step: P1.S2\n\n# note\n", true},
+		{"below a scissors line with its copy fenced above", "Add x\n\n```\n\nPlan-Step: P1.S2\n" + scissors + "\n```\n\nPlan-Step: P1.S2", false},
+		{"above a trailer holding the value the lint would give its line", "Add x\n\nPlan-Step: P1.S2\n\nPlan-Step: step-line-2", false},
+		// Git reads these too; the lint refuses them.
+		{"a space before the colon", "Add x\n\nPlan-Step : P1.S2", false},
+		{"a continuation line naming a step", "Add x\n\nPlan-Step: P1.S2\n P1.S3", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			problems := strings.Join(LintMessage(outsideRepository(t), c.message), "; ")
+			if exempt := problems == ""; exempt != c.exempt {
+				t.Errorf("LintMessage(%q) finds nothing: %t, want %t (%q)", c.message, exempt, c.exempt, problems)
+			}
+		})
+	}
+	t.Run("a git that fails", func(t *testing.T) {
+		t.Parallel()
+		ctx := git.Fake(t.Context(), func(string, []string, []byte, []string) ([]byte, string, int) {
+			return []byte("Plan-Step: step-line-2\n"), "fatal: unusable\n", 128
+		})
+		if got := strings.Join(LintMessage(ctx, "Add x\n\nPlan-Step: P1.S2"), "; "); !strings.Contains(got, `"P1.S2" (a plan's ID)`) {
+			t.Errorf("LintMessage = %q, want the step ID refused", got)
+		}
+	})
+}
+
+// outsideRepository is a context whose git answers as outside any
+// repository, wherever -C aims it: the harness's own repository is
+// publictext's to test. It reads a message's trailers as gitReads says.
+func outsideRepository(t *testing.T) context.Context {
+	t.Helper()
+	return git.Fake(t.Context(), func(_ string, _ []string, stdin []byte, args []string) ([]byte, string, int) {
+		if len(args) > 2 && args[0] == "-C" {
+			args = args[2:]
+		}
+		switch strings.Join(args, " ") {
+		case "interpret-trailers --parse --no-divider":
+			reads, ok := gitReads[string(stdin)]
+			if !ok {
+				t.Errorf("gitReads holds no reading of %q", stdin)
+			}
+			return []byte(reads), "", 0
+		case "rev-parse --show-toplevel":
+		default:
+			t.Errorf("git %q has no answer", args)
+		}
+		return nil, "fatal: not a git repository (or any of the parent directories): .git\n", 128
+	})
 }
 
 // squashCommit is a commit of a history TestSquashed folds; an empty

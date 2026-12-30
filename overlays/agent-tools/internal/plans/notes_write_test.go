@@ -57,7 +57,7 @@ func TestWriteDigest(t *testing.T) {
 	t.Run("writes and rewrites", func(t *testing.T) {
 		c, repo := notesConfig(t)
 		file := filepath.Join(repo, "digests", "2026", "11-06-demo.org")
-		// The sync's watcher sees the plans directory's entries change.
+		// The mirrors' watcher sees the plans directory's entries change.
 		old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 		touched := func() bool {
 			info, err := os.Stat(c.Dir)

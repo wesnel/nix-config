@@ -63,7 +63,8 @@ func TestRecordCommit(t *testing.T) {
 		t.Parallel()
 		ctx, c := testCtx(t), testConfig(t)
 		repo := commitRepo(ctx, t)
-		p, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, day)
+		r, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x", Branch: "main"}, nil, day)
+		p, created := r.Plan, r.Created
 		if err != nil || !created {
 			t.Fatalf("created %v, %v", created, err)
 		}
@@ -81,7 +82,8 @@ func TestRecordCommit(t *testing.T) {
 		if goal, err := p.Goal(""); err != nil || goal != "Unplanned work in o/r.\n" {
 			t.Errorf("goal %q, %v", goal, err)
 		}
-		again, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, day)
+		r, err = c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add y", Summary: "Add y"}, nil, day)
+		again, created := r.Plan, r.Created
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit: %s, created %v, %v", again.File(), created, err)
 		}
@@ -95,7 +97,8 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, _, created, err := c.RecordCommit(ctx, "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, day)
+		r, err := c.RecordCommit(ctx, "s1", linked[0], Event{Commit: "Add x", Summary: "Add x"}, nil, day)
+		p, created := r.Plan, r.Created
 		if err != nil || created || p.File() != made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want %s", p.File(), created, err, made.Plan)
 		}
@@ -111,7 +114,8 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, _, created, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, day)
+		r, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: "Add x", Summary: "Add x"}, nil, day)
+		p, created := r.Plan, r.Created
 		if err != nil || !created || p.File() == made.Plan {
 			t.Errorf("recorded in %s, created %v, %v; want a new plan, not %s", p.File(), created, err, made.Plan)
 		}
@@ -132,11 +136,13 @@ func TestRecordCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p, _, _, err := c.RecordCommit(ctx, "s1", main, Event{Commit: "Add x", Summary: "Add x"}, day); err != nil || p.File() != made.Plan {
-			t.Errorf("commit in the plan's repository went to %s, %v; want %s", p.File(), err, made.Plan)
+		r, err := c.RecordCommit(ctx, "s1", main, Event{Commit: "Add x", Summary: "Add x"}, nil, day)
+		if err != nil || r.Plan.File() != made.Plan {
+			t.Errorf("commit in the plan's repository went to %s, %v; want %s", r.Plan.File(), err, made.Plan)
 		}
 		other := commitRepo(ctx, t)
-		p, _, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe", Summary: "Probe"}, day)
+		r, err = c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe", Summary: "Probe"}, nil, day)
+		p, created := r.Plan, r.Created
 		if err != nil || !created || p.File() == made.Plan {
 			t.Fatalf("commit in another repository went to %s, created %v, %v", p.File(), created, err)
 		}
@@ -144,7 +150,8 @@ func TestRecordCommit(t *testing.T) {
 		if props := items[p.Name].Props; props["SESSIONS"] != "" || props["WORKTREES"] != other {
 			t.Errorf("unplanned plan names sessions %q, worktrees %q", props["SESSIONS"], props["WORKTREES"])
 		}
-		again, _, created, err := c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, day)
+		r, err = c.RecordCommit(ctx, "s1", other, Event{Commit: "Probe again", Summary: "Probe again"}, nil, day)
+		again, created := r.Plan, r.Created
 		if err != nil || created || again.File() != p.File() {
 			t.Errorf("second commit there: %s, created %v, %v; want %s", again.File(), created, err, p.File())
 		}
@@ -168,7 +175,7 @@ func TestRecordCommit(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				subject := "Commit " + string(rune('a'+i))
-				if _, _, _, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: subject, Summary: subject}, day); err != nil {
+				if _, err := c.RecordCommit(ctx, "s1", repo, Event{Commit: subject, Summary: subject}, nil, day); err != nil {
 					t.Error(err)
 				}
 			}()
@@ -455,9 +462,6 @@ func TestBranchChangedStillReads(t *testing.T) {
 	if err := os.WriteFile(p.log(), append(data, old...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Reseal(day); err != nil {
-		t.Fatal(err)
-	}
 	events, err := p.Events()
 	if err != nil {
 		t.Fatal(err)
@@ -475,10 +479,10 @@ func TestBranchChangedStillReads(t *testing.T) {
 	}
 }
 
-// Unstarted names the steps still TODO: a step blocked before its work
-// began is one, as stepState leaves it TODO; a step started, done,
+// Unsettled names the steps still TODO or STARTED: a step blocked before
+// its work began is one, as stepState leaves it TODO; a step done,
 // verified, abandoned or carried is not.
-func TestUnstarted(t *testing.T) {
+func TestUnsettled(t *testing.T) {
 	t.Parallel()
 	var events []Event
 	for i, kind := range []string{"started", "blocked", "done", "verified", "abandoned", "carried", ""} {
@@ -488,7 +492,7 @@ func TestUnstarted(t *testing.T) {
 			events = append(events, Event{Kind: kind, Item: id})
 		}
 	}
-	if got := strings.Join(Unstarted(events, ""), " "); got != "S2 S7" {
-		t.Errorf("unstarted %q, want %q", got, "S2 S7")
+	if got := strings.Join(Unsettled(events, ""), " "); got != "S1 S2 S7" {
+		t.Errorf("unsettled %q, want %q", got, "S1 S2 S7")
 	}
 }

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/git"
+	"github.com/wesnel/agent-tools/internal/plans"
 	"github.com/wesnel/agent-tools/internal/publictext"
 	"github.com/wesnel/agent-tools/internal/refusal"
 )
@@ -178,14 +180,57 @@ func Body(message string) string {
 	return strings.TrimSpace(strings.Join(paragraphs, "\n\n"))
 }
 
+// withoutStepTrailers is message less each line git reads as a Plan-Step
+// trailer holding step IDs alone. Git decides what a trailer is, as it does
+// for the commit hook, and is asked about the lines themselves: each line
+// shaped like such a trailer is given a value found nowhere else in
+// message, and is one when git prints a trailer of that value. That takes
+// one git process, and none for a message with no such line.
+func withoutStepTrailers(ctx context.Context, message string) string {
+	mark := "step-line-"
+	for strings.Contains(message, mark) {
+		mark = "x" + mark
+	}
+	lines := strings.Split(message, "\n")
+	asked := slices.Clone(lines)
+	marked := map[string]int{}
+	for i, line := range lines {
+		if m := trailer.FindStringSubmatch(line); m != nil && namesSteps(m[1], line[len(m[0]):]) {
+			value := mark + strconv.Itoa(i)
+			asked[i], marked[value] = m[0]+value, i
+		}
+	}
+	if len(marked) == 0 {
+		return message
+	}
+	// A git that fails prints nothing, so it reads no trailer.
+	out, _ := git.In(ctx).Bytes([]byte(strings.Join(asked, "\n")), "interpret-trailers", "--parse", "--no-divider")
+	read := map[int]bool{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		_, value, _ := strings.Cut(line, ": ")
+		if i, ok := marked[value]; ok {
+			read[i] = true
+		}
+	}
+	var kept []string
+	for i, line := range lines {
+		if !read[i] {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // LintMessage lists what is wrong with a commit message, each as a phrase
 // naming the problem; nil when nothing is. A kept commit's subject is at most
 // MaxSubject characters, without a trailing period. No line credits a tool
 // or links a session. A fixup! carries only Review-* trailers. Nothing else
-// names what publictext finds, since GitHub shows every message pushed. A
-// fold's subject is not a subject the history keeps, so a caller that can
-// lints the messages Squashed leaves. What publictext finds depends on the
-// repository of ctx's Env.
+// names what publictext finds, since GitHub shows every message pushed, but
+// the step IDs in the Plan-Step trailers git reads in any other commit's
+// message, which takes one git process when a line of it is shaped like
+// one. A fold's subject is not a subject the history keeps, so a caller
+// that can lints the messages Squashed leaves. What publictext finds depends
+// on the repository of ctx's Env.
 func LintMessage(ctx context.Context, message string) []string {
 	var problems []string
 	subject := Subject(message)
@@ -204,28 +249,40 @@ func LintMessage(ctx context.Context, message string) []string {
 			problems = append(problems, fmt.Sprintf("the line %q is attribution", strings.TrimSpace(line)))
 		}
 	}
-	public := message
-	if kind == Fixup {
-		paragraphs := strings.Split(body, "\n\n")
-		var kept []string
-		for _, line := range strings.Split(paragraphs[len(paragraphs)-1], "\n") {
-			m := trailer.FindStringSubmatch(line)
-			if m != nil && !strings.HasPrefix(m[1], "Review-") && !attribution.MatchString(line) {
-				problems = append(problems, fmt.Sprintf("the trailer %q is not a Review-* trailer", m[1]))
-			}
-			if m == nil || !strings.HasPrefix(m[1], "Review-") {
-				kept = append(kept, line)
-			}
-		}
-		// The Review-* trailers record the loop's own bookkeeping, and the
-		// signing pass drops them with the fixup's message.
-		paragraphs[len(paragraphs)-1] = strings.Join(kept, "\n")
-		public = subject + "\n\n" + strings.Join(paragraphs, "\n\n")
+	// Any commit's but a fixup's Plan-Step trailers name the steps it
+	// completes by the IDs publictext refuses elsewhere, where git reads
+	// them as trailers and the commit hook so logs them.
+	if kind != Fixup {
+		body = strings.TrimSpace(strings.TrimPrefix(withoutStepTrailers(ctx, message), subject))
 	}
+	paragraphs := strings.Split(body, "\n\n")
+	var kept []string
+	for _, line := range strings.Split(paragraphs[len(paragraphs)-1], "\n") {
+		m := trailer.FindStringSubmatch(line)
+		review := m != nil && strings.HasPrefix(m[1], "Review-")
+		if kind == Fixup && m != nil && !review && !attribution.MatchString(line) {
+			problems = append(problems, fmt.Sprintf("the trailer %q is not a Review-* trailer", m[1]))
+		}
+		// A fixup's Review-* trailers record the loop's own bookkeeping,
+		// and the signing pass drops them with the fixup's message.
+		if kind == Fixup && review {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	paragraphs[len(paragraphs)-1] = strings.Join(kept, "\n")
+	public := subject + "\n\n" + strings.Join(paragraphs, "\n\n")
 	if problem := publictext.Problem(publictext.Check(public, publicContext(ctx))); problem != "" {
 		problems = append(problems, problem)
 	}
 	return problems
+}
+
+// namesSteps is whether a trailer of this key and value is a Plan-Step
+// trailer that holds step IDs alone.
+func namesSteps(key, value string) bool {
+	_, ok := plans.TrailerSteps(value)
+	return ok && strings.EqualFold(key, plans.StepTrailer)
 }
 
 var contexts sync.Map

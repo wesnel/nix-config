@@ -58,12 +58,12 @@ type Waiting struct {
 	On []string `json:"on"`
 }
 
-// started reports whether part has begun: an event that starts or ends it
-// or any of its items.
+// started reports whether part has begun: a commit in its worktree, or an
+// event that starts or ends it or any of its items.
 func started(part string, events []Event) bool {
 	for _, e := range events {
 		if (e.Item == part || strings.HasPrefix(e.Item, part+".")) &&
-			(e.Kind == "started" || e.Kind == "done" || e.Kind == "verified") {
+			(e.Kind == "committed" || e.Kind == "started" || e.Kind == "done" || e.Kind == "verified") {
 			return true
 		}
 	}

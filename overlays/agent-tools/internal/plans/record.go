@@ -254,18 +254,16 @@ func EnvSession(e env.Env) (harness, id string) {
 // goes in a plan of the repository's unplanned work, working under the
 // full pipeline and naming the worktree, made first where this host has
 // none; that plan names the session too, unless the session has a plan
-// of its own already, which keeps the session's other work. It returns
-// the plan, the part the commit went to ("" for the plan's own) and
-// whether it made the plan. Calls running at once make one plan between
-// them.
-func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, now time.Time) (Plan, string, bool, error) {
+// of its own already, which keeps the session's other work. Calls running
+// at once make one plan between them.
+func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, steps []string, now time.Time) (CommitRecord, error) {
 	e.Kind, e.Session = "committed", session
 	p, part, ok := c.Locate(ctx, session, top)
 	elsewhere := ok && !p.namesRepository(ctx, top)
 	created := false
 	if !ok || elsewhere {
 		if top == "" {
-			return Plan{}, "", false, refusal.New("a commit outside a worktree has no plan to go in. Run the commit inside the repository")
+			return CommitRecord{}, refusal.New("a commit outside a worktree has no plan to go in. Run the commit inside the repository")
 		}
 		var err error
 		if elsewhere {
@@ -274,34 +272,154 @@ func (c Config) RecordCommit(ctx context.Context, session, top string, e Event, 
 			p, part, created, err = c.unplanned(ctx, session, top, now)
 		}
 		if err != nil {
-			return Plan{}, "", false, err
+			return CommitRecord{}, err
 		}
 	}
-	_, err := p.Record(part, e, now)
-	return p, part, created, err
+	e.Item = part
+	if part == "" {
+		e.Item = p.Name
+	}
+	r := CommitRecord{Plan: p, Part: part, Created: created}
+	if err := p.checkOwn(); err != nil {
+		return r, err
+	}
+	err := p.withLock(func(l *lockedPlan) error {
+		outcomes, done, err := l.p.stepOutcomes(part, e, steps)
+		if err != nil {
+			return err
+		}
+		// The hook's events skip checkSequence, as record's do.
+		_, err = l.logAll(append([]Event{e}, done...), func(_ []Event, e Event) error { return l.p.check(e) }, now)
+		var refused *BatchError
+		if errors.As(err, &refused) {
+			return refused.Err
+		}
+		r.Steps = outcomes
+		return err
+	})
+	return r, err
 }
 
-// Unstarted is the IDs of part's steps, or of the plan's own when part is
-// "", that events, the plan's log, show planned and leave TODO as
-// stepState reads it, in the order planned: a blocked step is one. It
-// takes the steps from their planned events, which agent-plan step logs
-// for a step it adds, new --template for each step it copies from its
-// template, and carry for each step it carries and each review stage its
-// --template copies, so it needs no read of the plan's files; a step
-// written there by hand is not seen.
-func Unstarted(events []Event, part string) []string {
-	prefix := ""
-	if part != "" {
-		prefix = part + "."
+// stepOutcomes decides what the commit e, logged in part, does for each
+// step ID its trailers name, and returns the done event of each step it
+// settles: e's identity, branch, worktree and session. A step named twice
+// is decided once.
+func (p Plan) stepOutcomes(part string, e Event, steps []string) ([]StepOutcome, []Event, error) {
+	if len(steps) == 0 {
+		return nil, nil, nil
 	}
+	events, err := p.Events()
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := p.items()
+	if err != nil {
+		return nil, nil, err
+	}
+	var outcomes []StepOutcome
+	var done []Event
+	for _, id := range steps {
+		if slices.ContainsFunc(outcomes, func(o StepOutcome) bool { return o.ID == id }) {
+			continue
+		}
+		o := StepOutcome{ID: id, Result: StepUnknown}
+		it, ok := items[id]
+		switch {
+		case part != "" && !strings.Contains(id, "."):
+			o.Result = StepOfPart
+		case ok && stepPattern.MatchString(id) && strings.HasPrefix(id, partPrefix(part)):
+			o.Title, o.Result = it.Title, stepResult(events, id, e)
+		}
+		if o.Result == StepDone {
+			done = append(done, Event{Kind: "done", Item: id, Commit: e.Commit, Repository: e.Repository,
+				Revision: e.Revision, Branch: e.Branch, Worktree: e.Worktree, Session: e.Session})
+		}
+		outcomes = append(outcomes, o)
+	}
+	return outcomes, done, nil
+}
+
+// stepResult is what the commit e does for step id, a step events, its
+// plan's log, holds.
+func stepResult(events []Event, id string, e Event) StepResult {
+	switch state := stepState(events, id); {
+	case state == kwAbandoned:
+		return StepAbandoned
+	case state == kwCarried:
+		return StepCarried
+	case state == kwVerified && e.Session == "":
+		return StepVerified
+	case e.Revision == "":
+		return StepUnresolved
+	case slices.ContainsFunc(events, func(d Event) bool { return d.Kind == "done" && d.Item == id && d.Revision == e.Revision }):
+		return StepRecorded
+	}
+	return StepDone
+}
+
+// CommitRecord is where RecordCommit logged a commit: the plan, the part
+// the commit went to ("" for the plan's own), whether RecordCommit made
+// the plan, and what it did for each step the commit's trailers name, in
+// their order.
+type CommitRecord struct {
+	Plan    Plan
+	Part    string
+	Created bool
+	Steps   []StepOutcome
+}
+
+// StepOutcome is what RecordCommit did for one step a commit names.
+type StepOutcome struct {
+	// ID is the step's ID as the trailer gives it, and Title its heading's,
+	// empty for an ID the plan lacks.
+	ID, Title string
+	Result    StepResult
+}
+
+// StepResult says whether a named step got a done event, or why not.
+type StepResult string
+
+const (
+	// StepDone: a done event with the commit's identity is logged.
+	StepDone StepResult = "done"
+	// StepRecorded: a done event already names the step with this revision.
+	StepRecorded StepResult = "recorded"
+	// StepVerified, StepAbandoned and StepCarried: the step is settled
+	// that way, and nothing is logged for it. A VERIFIED step is left so
+	// only when the call names no session, which a done needs to keep the
+	// step VERIFIED.
+	StepVerified  StepResult = "verified"
+	StepAbandoned StepResult = "abandoned"
+	StepCarried   StepResult = "carried"
+	// StepUnknown: the plan, or the part the commit went to, has no such
+	// step.
+	StepUnknown StepResult = "unknown"
+	// StepOfPart: a bare step ID in a part's worktree, whose steps are
+	// named with the part's ID first.
+	StepOfPart StepResult = "part"
+	// StepUnresolved: the commit has no revision to record.
+	StepUnresolved StepResult = "unresolved"
+)
+
+// Unsettled is the IDs of part's steps, or of the plan's own when part is
+// "", that events, the plan's log, show planned and leave TODO or STARTED
+// as stepState reads it, in the order planned: a blocked step is one. It
+// takes the steps from their planned events, which agent-plan step logs
+// for a step it adds and new --template for each step it copies from its
+// template, so it needs no read of the plan's files; a step written there
+// by hand is not seen.
+func Unsettled(events []Event, part string) []string {
 	var ids []string
 	for _, e := range events {
-		if e.Kind == "planned" && stepPattern.MatchString(e.Item) && strings.HasPrefix(e.Item, prefix) &&
+		if e.Kind == "planned" && stepPattern.MatchString(e.Item) && strings.HasPrefix(e.Item, partPrefix(part)) &&
 			(part != "" || !strings.HasPrefix(e.Item, "P")) && !slices.Contains(ids, e.Item) {
 			ids = append(ids, e.Item)
 		}
 	}
-	return slices.DeleteFunc(ids, func(id string) bool { return stepState(events, id) != kwTodo })
+	return slices.DeleteFunc(ids, func(id string) bool {
+		state := stepState(events, id)
+		return state != kwTodo && state != kwStarted
+	})
 }
 
 // namesRepository is whether a worktree any of p's files names in

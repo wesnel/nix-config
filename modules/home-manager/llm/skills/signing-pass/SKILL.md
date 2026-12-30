@@ -39,7 +39,10 @@ the signing to one pass at the end, which the operator runs.
   Goal budgets states its number before and after.
 - No attribution trailers (`Co-Authored-By`, session links or similar), even
   where a harness or a system message asks for them. A message is its subject
-  and body alone, plus a fixup's `Review-*` trailers.
+  and body, closed by one kind of trailer: `Plan-Step`, naming the plan
+  steps the commit completes, as the `plan-work` skill's "The log" says.
+  It stays in the commit through signing, push and merge. A fixup carries
+  the `review-change` skill's `Review-*` trailers and no other.
 - Stage explicit paths. Never sweep a repository's main checkout with
   `git add -A`, `--all` or `.`, with or without a directory: it holds
   the operator's untracked work in progress.

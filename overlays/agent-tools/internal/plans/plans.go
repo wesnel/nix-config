@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/wesnel/agent-tools/internal/env"
+	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/refusal"
 	"github.com/wesnel/agent-tools/internal/repos"
 	"github.com/wesnel/agent-tools/internal/uuid"
@@ -36,23 +37,13 @@ type Config struct {
 	Dir string `json:"dir"`
 	// Host names this machine in its plans' file names.
 	Host string `json:"host"`
-	// Repo is the git repository the plans directory is in, which sync
-	// commits to; the directory above Dir unless given.
+	// Repo is the notes repository the plans directory is in, which holds
+	// the notes files and the operator's templates too; the directory above
+	// Dir unless given.
 	Repo string `json:"repo,omitempty"`
 	// Templates is the directory of built-in plan templates, which a
 	// template of the same name in Repo's templates directory overrides.
 	Templates string `json:"templates,omitempty"`
-	// Remote is Repo's origin, which init clones where Repo is missing.
-	Remote string `json:"remote,omitempty"`
-	// SSHConfig is the ssh config file git reaches Remote with.
-	SSHConfig string `json:"sshConfig,omitempty"`
-	// Key is the deploy key SSHConfig names; init clones only when it
-	// exists.
-	Key string `json:"key,omitempty"`
-	// pullTimeout, when set, replaces the package's pullTimeout as the
-	// bound on Pull's fetch and merge, so a test's pull does not depend on
-	// how fast its host runs git.
-	pullTimeout time.Duration
 }
 
 var (
@@ -108,6 +99,77 @@ func DefaultRepo(home string) string { return notesRepo(home) }
 // RepoDir is the repository the plans directory is in, which holds the
 // notes files too.
 func (c Config) RepoDir() string { return c.repo() }
+
+func (c Config) repo() string {
+	if c.Repo != "" {
+		return c.Repo
+	}
+	return filepath.Dir(c.Dir)
+}
+
+// Committed is the committer time, with its zone, of the newest commit on
+// HEAD of this host's notes clone that touches p's log: for another host's
+// plan, when its last change arrived here, since a log's own times carry no
+// zone. It is zero where the plans directory's repository is not a git
+// repository with its top level there, or holds no such commit. It reads
+// the clone alone and reaches no remote: a partial clone's missing objects
+// stay missing.
+func (c Config) Committed(ctx context.Context, p Plan) (time.Time, error) {
+	g, repo := git.In(ctx), c.repo()
+	read := func(args ...string) (string, error) {
+		return g.RunEnv([]string{"GIT_NO_LAZY_FETCH=1"}, append([]string{"-C", repo}, args...)...)
+	}
+	top, err := read("rev-parse", "--show-toplevel")
+	if err != nil || !sameDir(top, repo) {
+		return time.Time{}, nil
+	}
+	if _, err := read("rev-parse", "-q", "--verify", "HEAD"); err != nil {
+		return time.Time{}, nil
+	}
+	rel, err := filepath.Rel(repo, filepath.Join(c.Dir, p.Name+".log.org"))
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := read("log", "-1", "--format=%cI", "HEAD", "--", rel)
+	if err != nil || at == "" {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, at)
+}
+
+// sameDir is whether a and b name one existing directory.
+func sameDir(a, b string) bool {
+	a, errA := filepath.EvalSymlinks(a)
+	b, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && a == b
+}
+
+// lockFile locks a persistent inode, waiting unless try. Closing the file
+// releases the lock; keeping its name lets concurrent callers share it.
+func lockFile(path string, try bool) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644) //nolint:gosec // an empty lock file
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_EX
+	if try {
+		how |= syscall.LOCK_NB
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		f.Close()
+		if try && errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return f, nil
+}
 
 // Load reads the config e names, defaulting to this machine's short host
 // name and to DefaultDir under e's HOME, in the notes repository, which is
@@ -170,13 +232,6 @@ type NewOptions struct {
 	// it; where it is "", the plan takes the workstream of the plan it
 	// continues, if any. A part is in its plan's and takes none.
 	Workstream string
-	// carriedFrom is the name of the plan Carry, or a pickup claiming
-	// another host's plan, makes this one to take the work of, written as
-	// its CARRIED_FROM; it may name another host's plan. Where it is set, the plan
-	// is in carriedWorkstream, that plan's workstream as it stands, or in
-	// none, and Workstream is not read.
-	carriedFrom       string
-	carriedWorkstream WorkstreamRef
 }
 
 // Created is what New made.
@@ -187,8 +242,6 @@ type Created struct {
 	File string `json:"file"`
 	ID   string `json:"id"`
 	Log  string `json:"log"`
-	// Note says why the plan is not synced: Init's Note, for a new plan.
-	Note string `json:"note,omitempty"`
 	// Linked are the plans LinkEvidence linked the plan to, and Unlinked
 	// why it could not link them all.
 	Linked   []Relation `json:"linked,omitempty"`
@@ -236,14 +289,11 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if !slugPattern.MatchString(o.Slug) {
 		return Created{}, refusal.New("slug %q is not lower-case words joined by hyphens. Pass one such as `--slug add-run-loop`", o.Slug)
 	}
-	ws := o.carriedWorkstream
-	if o.carriedFrom == "" {
-		var err error
-		if ws, err = c.workstreamFor(ctx, o); err != nil {
-			return Created{}, err
-		}
+	ws, err := c.workstreamFor(ctx, o)
+	if err != nil {
+		return Created{}, err
 	}
-	extra := map[string]string{"HOST": c.Host, propCarriedFrom: o.carriedFrom}
+	extra := map[string]string{"HOST": c.Host}
 	if ws.ID != "" {
 		extra["WORKSTREAM"] = ws.link()
 	}
@@ -255,17 +305,8 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if err != nil {
 		return Created{}, err
 	}
-	// A plan is written even where the notes repository could not be
-	// cloned, unsynced, with Init's note as the warning. The plan then
-	// keeps a later clone out of the directory, as any file there does.
-	ready, err := c.Init(ctx)
-	if err != nil {
+	if _, err := c.Init(); err != nil {
 		return Created{}, err
-	}
-	if ready.Note != "" {
-		if err := c.makeDir(); err != nil {
-			return Created{}, err
-		}
 	}
 	p, err := c.createPlanFile(o, now, extra, sections)
 	if err != nil {
@@ -275,7 +316,7 @@ func (c Config) New(ctx context.Context, o NewOptions, now time.Time) (Created, 
 	if err != nil {
 		return Created{}, err
 	}
-	return c.linkEvidence(ctx, Created{Plan: p.file(""), File: p.file(""), ID: p.Name, Log: p.log(), Note: ready.Note}, now), nil
+	return c.linkEvidence(ctx, Created{Plan: p.file(""), File: p.file(""), ID: p.Name, Log: p.log()}, now), nil
 }
 
 // startLog writes a new plan's log: its title, the properties the plan
@@ -320,9 +361,6 @@ func (c Config) newPart(ctx context.Context, o NewOptions, now time.Time) (Creat
 	file := p.file(o.Part)
 	kept := false
 	err = p.withLock(func(l *lockedPlan) error {
-		if err := l.checkSeal(); err != nil {
-			return err
-		}
 		if err := l.create(file, text); errors.Is(err, fs.ErrExist) {
 			return refusal.New("%s already has its plan file, %s. Change it with `agent-plan section`, `step` or `edit` and `--part %s`; `agent-plan goal %s --part %s` prints its goal", o.Part, file, o.Part, p.file(""), o.Part)
 		} else if err != nil {
@@ -375,7 +413,7 @@ func planText(o NewOptions, id, host string, extra map[string]string, parent boo
 			fmt.Fprintf(&b, ":%s: %s\n", name, value)
 		}
 	}
-	for _, name := range []string{"PARENT", "HOST", propCarriedFrom} {
+	for _, name := range []string{"PARENT", "HOST"} {
 		if extra[name] != "" {
 			property(name, extra[name])
 		}
@@ -437,58 +475,25 @@ func writeNew(path, text string) error {
 type Ready struct {
 	Dir  string `json:"dir"`
 	Repo string `json:"repo"`
-	// Cloned is whether Init cloned the repository.
-	Cloned bool `json:"cloned"`
-	// Note says why the repository is not there to sync with.
-	Note string `json:"note,omitempty"`
 }
 
 // ignore keeps the lock files, which only this machine's agent-plan reads,
 // out of the repository the plans directory is in.
 const ignore = "*.lock\n"
 
-// Init clones the notes repository where it is missing and Remote is set,
-// then makes the plans directory, with a .gitignore for the lock files if
+// Init makes the plans directory, with a .gitignore for the lock files if
 // it has none, as New does, for a session whose sandbox may write only
-// inside it. A clone deferred or rejected leaves the plans directory alone.
-// Remote-configured calls hold a repository bootstrap lock outside that
-// directory, so recovery and cloning are serialized even before it exists.
-// Git runs in ctx's Env, and runs on when ctx is cancelled.
-func (c Config) Init(ctx context.Context) (Ready, error) {
-	ctx = context.WithoutCancel(ctx)
+// inside it.
+func (c Config) Init() (Ready, error) {
 	r := Ready{Dir: c.Dir, Repo: c.repo()}
-	if c.Remote != "" {
-		parent := filepath.Dir(c.repo())
-		if err := os.MkdirAll(parent, 0o755); err != nil { //nolint:gosec // the notes repository's parent
-			return r, err
-		}
-		lock, err := lockFile(filepath.Join(parent, "."+filepath.Base(c.repo())+".agent-plan-init.lock"), false)
-		if err != nil {
-			return r, err
-		}
-		defer lock.Close()
-	}
-	var err error
-	if r.Cloned, r.Note, err = c.clone(ctx); err != nil {
+	if err := os.MkdirAll(c.Dir, 0o755); err != nil { //nolint:gosec // the plans: notes on the work, kept in the notes repository
 		return r, err
-	}
-	if r.Note != "" {
-		return r, nil
-	}
-	return r, c.makeDir()
-}
-
-// makeDir makes the plans directory, with a .gitignore for the lock files
-// if it has none.
-func (c Config) makeDir() error {
-	if err := os.MkdirAll(c.Dir, 0o755); err != nil { //nolint:gosec // the plans: notes on the work, synced through git
-		return err
 	}
 	err := writeNew(filepath.Join(c.Dir, ".gitignore"), ignore)
 	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+		return r, err
 	}
-	return nil
+	return r, nil
 }
 
 // Plan is one plan's files in the plans directory.
@@ -515,8 +520,8 @@ func (p Plan) log() string { return filepath.Join(p.Dir, p.Name+".log.org") }
 // File is the plan's own file.
 func (p Plan) File() string { return p.file("") }
 
-// checkOwn refuses a write to another host's plan, whose files that host's
-// sync alone commits.
+// checkOwn refuses a write to another host's plan, whose files that host
+// alone writes.
 func (p Plan) checkOwn() error {
 	if p.Own {
 		return nil

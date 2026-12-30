@@ -297,7 +297,7 @@ refusal names what it found:
 
 None runs a program its arguments name, and the guard refuses a file
 argument that names a credential. Every other command runs in the sandbox,
-`agent-plan sync`, `init` and `reseal` among them.
+`agent-plan init` among them.
 
 In Codex a shell command that writes what its sandbox denies asks first:
 task-worktree creation, `codex queue` and `agent-plan`'s writes, `own`
@@ -554,7 +554,7 @@ the `suites` key to put in their place. A flake check is a suite whose test
 command builds the check and whose test files are the check's own test program. For
 example, settings in the ngrok Mac's clone of this repository, where the
 `aarch64-darwin` checks build, could name the Go tests and the
-`agent-plan-sync` check:
+`git-fetch-urls` check:
 
 ``` json
 {
@@ -566,10 +566,10 @@ example, settings in the ngrok Mac's clone of this repository, where the
       "testFiles": ["overlays/agent-tools/**/*_test.go", "overlays/agent-tools/**/testdata/**"]
     },
     {
-      "name": "agent-plan-sync",
-      "test": "nix build --no-link .#checks.aarch64-darwin.agent-plan-sync",
-      "build": "nix eval --raw .#checks.aarch64-darwin.agent-plan-sync.drvPath",
-      "testFiles": ["overlays/nix-checks/cmd/plan-activation-tests/**"]
+      "name": "git-fetch-urls",
+      "test": "nix build --no-link .#checks.aarch64-darwin.git-fetch-urls",
+      "build": "nix eval --raw .#checks.aarch64-darwin.git-fetch-urls.drvPath",
+      "testFiles": ["overlays/nix-checks/cmd/fetch-urls-tests/**"]
     }
   ],
   "checks": [
@@ -628,64 +628,31 @@ agent-plan link PLAN OTHER --why TEXT    # an org-roam link to a related plan, u
 Ask an agent only to plan, and it writes the plan and stops.
 
 `~/git/github.com/wesnel/notes` is a clone of the private `wesnel/notes`,
-which activation (`agent-plan init`) clones where it is missing. On every
-switch, init also points the clone's `origin` at `plans.remote` and sets it
-never to sign; it sets no `core.sshCommand`, with which `git sign-pass`
-refuses a repository. Its `agents/plans/` directory
-holds the plans, which only `agent-plan` writes; the rest of `agents/` holds
-notes agents write with the file tools, beside the operator's own org-roam
-notes. A few seconds after a plan changes, and every 5 minutes besides, a
-watcher (a launchd agent on macOS, a systemd path unit and timer on Linux)
-runs `agent-plan sync`: it first takes the other hosts' plans by fast-forwarding the
-checked-out branch to the remote's. Then, only if HEAD holds the remote's
-branch, it commits this host's plan files, unsigned, as "Sync plans from
-HOST", on top of the remote's branch, building the commit in an index of
-its own, pushes that commit, and fast-forwards again. Before committing,
-it settles each claim another host's pickup made on this host's plans,
-writing those plans as a carry would, and logs what it settled or could
-not. Sync authors
-the commit as the notes clone's `user.name` and `user.email`, so GitHub
-links it to the operator's account, and falls back to
-`agent-plan sync <agent-plan@HOST.invalid>` as author where git has no
-`user.email`. It commits as `agent-plan sync <agent-plan@HOST.invalid>`, not
-as `user.email`, so `git-push-guard`, which judges the committer, lets its
-unsigned commits through. It
-never rebases or commits on the checked-out branch, so no commit of
-the operator's is sent or re-committed. It stages only this host's plan
-files that the working tree already holds as the remote does, so that git
-fast-forwards over them, and only while nothing at a plan path is staged
-and no merge, rebase, cherry-pick, revert or bisect is in progress. Where
-the branch cannot fast-forward (it holds commits the remote lacks, another
-branch or an older commit is checked out, or the index or uncommitted
-edits are in the way), it stays where it is, sync says why, and sync sends
-nothing while HEAD lacks the remote's branch, whose plan files may be older
-than the remote's. The exception is a plan file written after sync pushed
-it, which git will not fast-forward over: if the commits the branch lacks
-change nothing but this host's plan files, nothing is staged, the branch
-holds no commit the remote lacks and nothing is in progress, sync moves the
-branch and the index to the remote's, as `git reset` does, leaves the
-working tree, whose plan files are then as sent or newer, and sends them.
-It holds the index's lock meanwhile, and changes nothing if the branch
-moved. Otherwise bringing the branch level with the remote is the
-operator's. Sync's log is `/tmp/agent-plan-sync.log` on macOS and
-`journalctl --user -u agent-plan-sync` on Linux. Agents never sync: the
-guard denies `agent-plan sync`, and `agent-plan reseal PLAN`, which accepts
-a log edited by hand.
+which the operator alone clones, commits, pushes and pulls. Its
+`agents/plans/` directory holds the plans, which only `agent-plan` writes;
+the rest of `agents/` holds notes agents write with the file tools, beside
+the operator's own org-roam notes. Each plan's files are named for the host
+that wrote them: `agent-plan` writes only this host's, and another host's
+are as old here as the clone's last pull.
 
-git reaches the repository as `git@github-notes:wesnel/notes.git` through
-its own ssh config, `~/.config/agent-tools/notes-ssh-config`, whose only key
-is a deploy key installed from the `notes-deploy-key` secret at
-`~/.ssh/id_notes_deploy`. Sync passes that config to each command; on a
-host with `programs.ssh` enabled, `~/.ssh/config` includes it, so a plain
-`git push` in the clone reaches `github-notes` too. Until `secrets/wgn.yaml` holds that secret, the
-secret is not declared and activation says the key is missing. To set it
-up once:
+Activation (`agent-plan init`) makes the plans directory where it is
+missing, with a `.gitignore` for the logs' lock files. Clone the notes
+repository before a host's first switch: `git clone` refuses a directory
+that already holds the plans directory.
+
+The clone's origin is `git@github-notes:wesnel/notes.git`. `github-notes`
+is a host of the ssh config `~/.config/agent-tools/notes-ssh-config`,
+whose only key is a deploy key installed from the `notes-deploy-key`
+secret at `~/.ssh/id_notes_deploy`; on a host with `programs.ssh` enabled,
+`~/.ssh/config` includes it, so `git push` in the clone reaches
+`github-notes`. Until `secrets/wgn.yaml` holds that secret, the secret is
+not declared. To set it up once:
 
 ``` sh
 gh repo create wesnel/notes --private
 d=$(mktemp -d)
 ssh-keygen -q -t ed25519 -N '' -C notes-deploy -f "$d/key"
-gh repo deploy-key add "$d/key.pub" --repo wesnel/notes --title agent-plan-sync --allow-write
+gh repo deploy-key add "$d/key.pub" --repo wesnel/notes --title notes-deploy --allow-write
 sops set secrets/wgn.yaml '["notes-deploy-key"]' "$(jq -Rs . < "$d/key")"
 trash "$d"
 ```

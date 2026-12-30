@@ -36,20 +36,20 @@ type Status struct {
 	State string `json:"status"`
 	Steps []Step `json:"steps"`
 	// Unsettled are the steps the log leaves TODO or STARTED, which a
-	// hand-back waits for; DoneNotVerified those it leaves DONE; Carried
-	// those it carried to the next plan. Abandoned steps are in none.
-	Unsettled       []string `json:"unsettled"`
-	DoneNotVerified []string `json:"doneNotVerified"`
-	Carried         []string `json:"carried"`
-	// Implemented is Verified of Total, the steps neither abandoned nor
-	// carried.
+	// hand-back waits for; Carried those it carried to the next plan.
+	// Abandoned steps are in neither.
+	Unsettled []string `json:"unsettled"`
+	Carried   []string `json:"carried"`
+	// Implemented is the steps the log leaves DONE or VERIFIED, of Total,
+	// the steps neither abandoned nor carried, as "N/M"; Verified counts
+	// the VERIFIED ones.
 	Verified    int    `json:"verified"`
 	Total       int    `json:"total"`
 	Implemented string `json:"implemented"`
 	// Ready are the parts that wait for nothing, are not scheduled for
-	// later, and have no started, done or verified event, for them or their
-	// items; Waiting are the parts and open questions that still wait, with
-	// what for.
+	// later, and have not begun: no commit in their worktree, and no event
+	// that starts or ends them or their items. Waiting are the parts and
+	// open questions that still wait, with what for.
 	Ready   []string  `json:"ready"`
 	Waiting []Waiting `json:"waiting"`
 	// ReadySteps are the open steps that can be worked on now: none of
@@ -81,10 +81,6 @@ type Status struct {
 	// StructureDrift are the headings of the plan's files that its
 	// structure has no place for, such as a dated section of events.
 	StructureDrift []StructureDrift `json:"structureDrift"`
-	// Claims and ClaimProblems are the plan's Claims, which only
-	// Plan.WithClaims fills, since they read every other host's plans.
-	Claims        []ClaimState `json:"claims,omitempty"`
-	ClaimProblems []string     `json:"claimProblems,omitempty"`
 }
 
 // Drift is an item whose heading keyword, File, is not Log, the one its
@@ -223,6 +219,11 @@ func stale(list []item, events []Event, now time.Time) []string {
 
 var rewritePrefix = regexp.MustCompile(`^(?:fixup|amend|squash)! `)
 
+// RewritesCommit is whether subject is a fixup!, amend! or squash!
+// commit's: one folded into the commit it names, which completes no step
+// of its own.
+func RewritesCommit(subject string) bool { return rewritePrefix.MatchString(subject) }
+
 // rewriteTarget is the subject of the commit a fixup!, amend! or squash!
 // subject names, every such prefix removed, and any other subject itself.
 func rewriteTarget(subject string) string {
@@ -322,7 +323,7 @@ func (p Plan) StatusAt(now time.Time) (Status, error) {
 		return Status{}, err
 	}
 	s := Status{Plan: p.file(""), Title: orgTitle(string(data)), Steps: []Step{}, Unsettled: []string{},
-		DoneNotVerified: []string{}, Carried: []string{}, Ready: []string{}, Waiting: []Waiting{}, KeywordDrift: []Drift{}, Followups: []string{}}
+		Carried: []string{}, Ready: []string{}, Waiting: []Waiting{}, KeywordDrift: []Drift{}, Followups: []string{}}
 	open, err := p.Questions(true)
 	if err != nil {
 		return Status{}, err
@@ -346,16 +347,44 @@ func (p Plan) StatusAt(now time.Time) (Status, error) {
 		return Status{}, err
 	}
 	index := s.indexItems(p.Name, list, events, isOpen, isSettled, now)
+	markOutcomes(s.Steps, index, events)
+	workTime(s.Steps, index, events, now)
+	for _, step := range s.Steps {
+		switch step.Keyword {
+		case kwAbandoned:
+			continue
+		case kwCarried:
+			s.Carried = append(s.Carried, step.ID)
+			continue
+		case kwDone:
+		case kwVerified:
+			s.Verified++
+		default:
+			s.Unsettled = append(s.Unsettled, step.ID)
+		}
+		s.Total++
+	}
+	s.Implemented = fmt.Sprintf("%d/%d", s.Total-len(s.Unsettled), s.Total)
+	return s, nil
+}
+
+// markOutcomes sets on each of steps, located by index, what its done,
+// verified and abandoned events say: Done, Verified, Abandoned, and the
+// subjects of the commits its events record (recordsCommit), one for each
+// revision and subject: the hook logs done again for an amended commit, an
+// agent may log done for the revision the hook did, and a step logged done
+// and then verified with the same commit names it once.
+func markOutcomes(steps []Step, index map[string]int, events []Event) {
+	listed := map[[3]string]bool{}
 	for _, e := range events {
 		i, ok := index[e.Item]
 		if !ok {
 			continue
 		}
-		step := &s.Steps[i]
-		// A step logged done and then verified with the same commit names
-		// it once.
-		if recordsCommit(e) && !slices.Contains(step.Commits, e.Commit) {
+		step := &steps[i]
+		if at := [3]string{e.Item, e.Revision, e.Commit}; recordsCommit(e) && !listed[at] {
 			step.Commits = append(step.Commits, e.Commit)
+			listed[at] = true
 		}
 		switch e.Kind {
 		case "done":
@@ -366,25 +395,6 @@ func (p Plan) StatusAt(now time.Time) (Status, error) {
 			step.Abandoned = true
 		}
 	}
-	workTime(s.Steps, index, events, now)
-	for _, step := range s.Steps {
-		switch step.Keyword {
-		case kwAbandoned:
-			continue
-		case kwCarried:
-			s.Carried = append(s.Carried, step.ID)
-			continue
-		case kwDone:
-			s.DoneNotVerified = append(s.DoneNotVerified, step.ID)
-		case kwVerified:
-			s.Verified++
-		default:
-			s.Unsettled = append(s.Unsettled, step.ID)
-		}
-		s.Total++
-	}
-	s.Implemented = fmt.Sprintf("%d/%d", s.Verified, s.Total)
-	return s, nil
 }
 
 // worked is the step's Minutes as the status table shows them: "<1m", "12m",
@@ -475,9 +485,10 @@ func (s Status) GapsText() string {
 		return ""
 	}
 	return fmt.Sprintf("agent-plan status %s shows what its log lacks:\n- %s\n"+
-		"Log `done` with `--revision REF` in its worktree for each commit that completes a step, "+
-		"or `verified` with it where the step is already VERIFIED, or say why none does, "+
-		"and log where each stale step stands.", s.Plan, strings.Join(gaps, "\n- "))
+		"For each commit that completes a step, amend it to close with a `%s: ID` trailer naming the step, "+
+		"or log `done` with `--revision REF` in its worktree, or `verified` with it where the step is already VERIFIED; "+
+		"say why for a commit that completes none, "+
+		"and log where each stale step stands.", s.Plan, strings.Join(gaps, "\n- "), StepTrailer)
 }
 
 // Org is s as Org: a table of steps, and what is left.
@@ -496,8 +507,8 @@ func (s Status) Org() string {
 		}
 		b.WriteString(row(step.ID, step.Title, done, yes(step.Verified), strings.Join(step.Commits, "; ")))
 	}
-	fmt.Fprintf(&b, "\n- Status: %s\n- Implemented: %s verified\n- Unsettled: %s\n- Done, not verified: %s\n- Carried: %s\n",
-		s.State, s.Implemented, list(s.Unsettled), list(s.DoneNotVerified), list(s.Carried))
+	fmt.Fprintf(&b, "\n- Status: %s\n- Implemented: %s\n- Unsettled: %s\n- Carried: %s\n",
+		s.State, s.Implemented, list(s.Unsettled), list(s.Carried))
 	fmt.Fprintf(&b, "- Parts ready to start: %s\n", list(s.Ready))
 	fmt.Fprintf(&b, "- Steps ready: %s\n", list(s.ReadySteps))
 	fmt.Fprintf(&b, "- Follow-ups open: %s\n", list(s.Followups))
@@ -519,9 +530,6 @@ func (s Status) Org() string {
 			waits = append(waits, w.ID+" for "+strings.Join(w.On, ", "))
 		}
 		fmt.Fprintf(&b, "- Waiting: %s\n", strings.Join(waits, "; "))
-	}
-	for _, line := range claimLines(strings.TrimSuffix(filepath.Base(s.Plan), ".org"), s.Claims, s.ClaimProblems) {
-		fmt.Fprintf(&b, "- %s\n", line)
 	}
 	s.writeDrift(&b)
 	return b.String()

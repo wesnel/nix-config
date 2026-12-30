@@ -35,8 +35,8 @@ tests pass unchanged.
 :STAGE: review
 :END:
 The =review-change= skill's selection and pipeline over the change,
-including the hand-back, once every other step is settled or carried as
-the =plan-work= skill says.
+including the hand-back, once every other step is settled as the
+=plan-work= skill says.
 Done when it is logged done, before the hand-back, which waits on it.
 
 ** Verification

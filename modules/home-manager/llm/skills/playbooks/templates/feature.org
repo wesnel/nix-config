@@ -32,7 +32,7 @@ The build steps S1 added, each test first as the =tests-that-can-fail=
 skill says, and committed as the =signing-pass= skill says. Before the
 first, run each command the Goal's =Qualities:= line names for a baseline;
 after the last, run them again the same way.
-Done when every build step is logged =verified= or =abandoned=, and this
+Done when every build step is done or abandoned, and this
 step's evidence holds each budgeted quality's result before and after:
 a number as the =explain-a-number= skill says, or what a check found.
 *** TODO Fresh review loop
@@ -59,7 +59,7 @@ Done when it is logged and each decision it brought is settled or asked.
 :STAGE: review
 :END:
 What the =review-change= pipeline's hand-back lists, once every other
-step is settled or carried as the =plan-work= skill says.
+step is settled as the =plan-work= skill says.
 Done when the pipeline's agent-owned publication steps are complete, or a
 refusal is reported with the remaining step; it is logged done before the
 hand-back, which waits on it.

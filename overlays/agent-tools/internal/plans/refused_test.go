@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,9 +17,9 @@ import (
 	"github.com/wesnel/agent-tools/internal/git"
 )
 
-// A command refused writes nothing: not when the log's seal is broken,
-// which refuses its event, and not when anything else it checks after
-// writing the plan file refuses.
+// A command that fails writes nothing: not when its event cannot be
+// appended to the log, and not when anything else it checks after writing
+// the plan file refuses.
 func TestRefusedWritesNothing(t *testing.T) {
 	t.Parallel()
 	text := func(s string) *string { return &s }
@@ -64,24 +65,31 @@ func TestRefusedWritesNothing(t *testing.T) {
 			return p.RemoveFromProperty("", "BRANCHES", "main..loop", "It is plan y's work.", day)
 		},
 		"new part": func(p Plan) error {
-			_, err := Config{Dir: p.Dir, Host: p.Host}.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1"}, day)
+			_, err := Config{Dir: p.Dir, Host: p.Host}.New(testCtx(t), NewOptions{Title: "Part", Parent: p.file(""), Part: "P1", Branches: []string{"loop..flag"}}, day)
 			return err
 		},
 	}
 	for name, run := range commands {
-		t.Run("a broken seal/"+name, func(t *testing.T) {
+		t.Run("a log that cannot be written/"+name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root writes a read-only file: run the tests as another user")
+			}
 			_, p := entryPlan(t)
 			os.Remove(p.file("P1"))
 			plan, log := fileText(t, p.file("")), fileText(t, p.log())
-			appendTo(t, p.log(), "by hand\n")
-			isRefusal(t, name, run(p))
+			if err := os.Chmod(p.log(), 0o444); err != nil {
+				t.Fatal(err)
+			}
+			if err := run(p); !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("%s: %v, want the log's permission error", name, err)
+			}
 			if after := fileText(t, p.file("")); after != plan {
 				t.Errorf("%s wrote the plan:\n%s", name, after)
 			}
 			if _, err := os.Stat(p.file("P1")); err == nil {
 				t.Errorf("%s made the part's file", name)
 			}
-			if after := fileText(t, p.log()); after != log+"by hand\n" {
+			if after := fileText(t, p.log()); after != log {
 				t.Errorf("%s wrote the log", name)
 			}
 		})

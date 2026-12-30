@@ -24,8 +24,9 @@ type Wait struct {
 	Time  string `json:"time"`
 }
 
-// unsettling events leave commands pending: observations and changes to
-// plan text, properties, schedule or the log seal.
+// unsettling events leave commands pending: observations, changes to plan
+// text, properties or schedule, and the resealed event a stored log holds
+// for each time its seal was renewed.
 var unsettling = set("planned", propertyKind, "resealed", "referenced", linkedKind, "postponed", "observed")
 
 // Waiting are the plan's items whose newest event, of the kinds that

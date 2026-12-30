@@ -588,12 +588,6 @@ func checkSectionGoal(name string, body []string) error {
 // Verification, of the plan's file or the part's, and logs it as planned.
 // It refuses a Goal without the lines goalLines names.
 func (p Plan) SetSection(part, name, text string, now time.Time) (Event, error) {
-	return p.setSection(part, name, text, true, now)
-}
-
-// setSection is SetSection, checking a Goal's lines only where check says:
-// a Goal carry takes from an older plan may predate a line now required.
-func (p Plan) setSection(part, name, text string, check bool, now time.Time) (Event, error) {
 	if err := p.checkOwn(); err != nil {
 		return Event{}, err
 	}
@@ -605,7 +599,7 @@ func (p Plan) setSection(part, name, text string, check bool, now time.Time) (Ev
 	if err != nil {
 		return Event{}, err
 	}
-	if err := checkSectionGoal(name, body); check && err != nil {
+	if err := checkSectionGoal(name, body); err != nil {
 		return Event{}, err
 	}
 	file, err := p.partFile(part)

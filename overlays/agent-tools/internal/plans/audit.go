@@ -44,7 +44,7 @@ type Audit struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
-// Audit reads all hosts' plans without syncing, repairing or resealing them.
+// Audit reads all hosts' plans and changes none.
 // A plan that cannot be read becomes a diagnostic; only enumeration errors
 // fail the scan. Supported legacy forms are informational. Of this host's
 // plans it also reads, with git, the clones their WORKTREES name.
@@ -159,8 +159,9 @@ func (p Plan) auditSequence(events []Event, own bool) []Diagnostic {
 	var left []string
 	for _, e := range events {
 		before := state(e.Item)
+		after := nextState(before, e)
 		switch {
-		case e.Kind == "done" && before == kwVerified:
+		case before == kwVerified && after == kwDone:
 			out = append(out, Diagnostic{Kind: DoneAfterVerified, File: p.log(), Item: e.Item, Event: e.ID,
 				Message: fmt.Sprintf("done follows verified, which put %s back to DONE", e.Item)})
 			left = append(left, kwDone)
@@ -169,7 +170,7 @@ func (p Plan) auditSequence(events []Event, own bool) []Diagnostic {
 				Message: fmt.Sprintf("handed-back while %s was TODO", e.Item)})
 			left = append(left, kwTodo)
 		}
-		states[e.Item] = nextState(before, e.Kind)
+		states[e.Item] = after
 	}
 	for i := range out {
 		d := &out[i]

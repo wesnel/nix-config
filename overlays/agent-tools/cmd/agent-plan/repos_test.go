@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -72,11 +71,6 @@ func newCheckout(ctx context.Context, t *testing.T, branch string, replies ...gi
 	t.Helper()
 	top, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatal(err)
-	}
-	// agent-plan writes in the git directory, as Pull's check that it may
-	// does.
-	if err := os.Mkdir(filepath.Join(top, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gitDir := filepath.Join(top, ".git")

@@ -71,8 +71,7 @@ footer{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line)}
 {{template "sections" .Sections}}</main></body></html>
 {{end}}{{define "aggregate"}}{{template "head" .}}<body><header><h1>{{.Title}}</h1>
 <p>Collected <time id="collected">{{.Collected}}</time> on {{.Host}}.
-Read from {{.Sources}} locally available plan sources. Other hosts reflect received files, not live host state.
-Last notes fetch: {{if .Fetched}}{{.Fetched}}{{else}}unknown{{end}}.</p></header>
+Read from {{.Sources}} locally available plan sources. Other hosts reflect received files, not live host state.</p></header>
 <main>{{if .Unreadable}}<p>Not read: {{range $i, $n := .Unreadable}}{{if $i}}, {{end}}{{$n}}{{end}}. agent-plan open names why.</p>
 {{end}}{{if .More}}<p>{{.More}} more: agent-plan open{{if .Omitted}}; {{if eq .Omitted 1}}the oldest plan is{{else}}the oldest {{.Omitted}} plans are{{end}} not shown{{end}}</p>
 {{end}}{{range .Plans}}<article><h2>{{.Title}}</h2>

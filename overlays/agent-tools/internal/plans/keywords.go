@@ -54,18 +54,23 @@ func stepState(events []Event, id string) string {
 	state := kwTodo
 	for _, e := range events {
 		if e.Item == id {
-			state = nextState(state, e.Kind)
+			state = nextState(state, e)
 		}
 	}
 	return state
 }
 
-// nextState is the keyword an event of kind leaves an item in state at.
-func nextState(state, kind string) string {
-	switch kind {
+// nextState is the keyword the event e leaves an item in state at. A done
+// that names a session is the commit hook's, logged for a commit whose
+// trailer names the step: it leaves a verified step verified.
+func nextState(state string, e Event) string {
+	switch e.Kind {
 	case "started":
 		return kwStarted
 	case "done":
+		if state == kwVerified && e.Session != "" {
+			return state
+		}
 		return kwDone
 	case "verified":
 		return kwVerified

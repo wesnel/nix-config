@@ -1,6 +1,6 @@
 ---
 name: plan-work
-description: Keep a plan file and its event log for a change with agent-plan - where plans live, their format and item IDs, what to log and when, finding a plan again after a compaction, a resume or a hand-off, carrying what a session leaves open to the next plan and picking that up in a fresh session, and planning without acting when the operator asks only for a plan. Use before starting any change, when picking one up again, before handing back, and whenever the operator asks for a plan.
+description: Keep a plan file and its event log for a change with agent-plan - where plans live, their format and item IDs, what to log and when, finding a plan again after a compaction, a resume or a hand-off, going on with one in a fresh session, and planning without acting when the operator asks only for a plan. Use before starting any change, when picking one up again, before handing back, and whenever the operator asks for a plan.
 ---
 
 # Plans
@@ -10,9 +10,9 @@ plans directory, `<time>-<slug>.<host>.org`, a
 `<time>-<slug>.<host>.<part>.org` per sub-agent's part, and
 `<time>-<slug>.<host>.log.org`, `<time>` being when it was made, as
 `YYYYMMDDHHMMSS`; plans named `YYYY-MM-DD-<slug>` are read alike. A plan
-covers one session's work: you work from it and keep it true, and what
-you leave open goes on in the next plan, as "Carrying and picking up"
-says.
+covers its change, through every session that works on it: you work from
+it and keep it true, and a later session goes on from it, as "Across
+sessions" says.
 
 At plan creation, meaningful progress, a settled decision, and hand-back,
 load the `plan-mirrors` skill to update the session’s hosted plan view.
@@ -86,8 +86,8 @@ your report for the operator.
   work runs under beyond this one, such as `coordinate-subagents` or
   `review-loop`), `WORKSTREAM` (an `id:` link to the plan's workstream,
   in the plan's file alone), once `agent-plan own` sets one,
-  `OWNERS` (`worktree=agent`), and on a plan `agent-plan carry` made or
-  carried from, `CARRIED_FROM` or `CARRIED_TO`, the other plan's name.
+  `OWNERS` (`worktree=agent`), and on a plan whose work came from another
+  plan or went on in one, `CARRIED_FROM` or `CARRIED_TO`, that plan's name.
   For `own --agent`, use the literal `main` for the session's main
   thread, or the ID returned by the harness when spawning a sub-agent; in
   Codex, where spawning returns only a task name, the ID the
@@ -135,8 +135,8 @@ your report for the operator.
   `design` skill before writing the steps: its principles and checks are
   what the design review checks them against.
 - `** Steps`: `*** TODO <step>` headings with `:CUSTOM_ID: S1`, `S2`…; a part's
-  are `P1.S1`, `P1.S2`… Each says what observable result marks it done,
-  which its `verified` evidence then shows. Add one with
+  are `P1.S1`, `P1.S2`… Each says what observable result marks it done.
+  Add one with
   `agent-plan step PLAN --title 'Add the run loop' --text 'Done when ...'
   [--after S1]... [--part P1]`, which gives it the next ID; change its title
   or text with `agent-plan edit PLAN S1 [--title T] [--text TEXT]`. A step
@@ -219,14 +219,12 @@ A question or a part that cannot start before others are settled lists
 their IDs in `:AFTER:`, separated by spaces (through `agent-plan ask
 --after`, `step --after` or `part --after`, and `agent-plan after` once
 written): a question is settled once its keyword is a
-done one, a part or step once `done`, `verified`, `abandoned` or
-`carried` is logged for it. Until then the question is not put to the
+done one, a part or step once `done`, `verified` or `abandoned` is
+logged for it. Until then the question is not put to the
 operator and the part is not ready.
 
-An ID is never reused or renumbered, along every plan the work was carried
-through, except while another host's claim waits, as "Carrying and picking
-up" says: a carried item keeps its ID, and a new one continues past the
-highest of them. A step dropped from the work keeps its ID and gets an
+An ID is never reused or renumbered: a new item continues past the
+highest. A step dropped from the work keeps its ID and gets an
 `abandoned` event, whose `--summary` gives the reason. Change only your own plan file, in the
 same step as what it describes: a new step (through `agent-plan step`), a
 decision (`agent-plan ask` or `decide`), a moved base (`agent-plan set`).
@@ -237,25 +235,30 @@ The log is append-only, and only agent-tools' commands and hooks write
 it, each its own events: `agent-plan log` those you log, `step` and
 `new --template` a step's `planned`, the hooks `committed` and `pushed`,
 and `agent-pr push` and `open` their own `pushed`. The guard denies any
-other write. Once agent-plan has appended to a log, a log changed
-another way refuses every further append, though it is still read,
-until the operator reseals it (`agent-plan reseal`).
+other write.
 
-```sh
-agent-plan log PLAN --item S1 --kind started
-agent-plan log PLAN --item S1 --kind done --revision HEAD --evidence 'go test ./... passes'
-agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-asserted'
-```
+- The commit that completes a step settles it: its message closes with a
+  `Plan-Step` trailer naming the step, and the commit hook logs the
+  step's `done` with the commit's revision.
 
-- Log `started`, `done` and `verified` for every step, each as it
-  happens: `started` before the step's work, `done` with its evidence
-  once it is done, never in a batch after the commit. `verified` names
-  evidence you observed, never one you expect.
+  ```sh
+  git -c commit.gpgsign=false commit -m 'Add the run loop' --trailer 'Plan-Step: S1'
+  ```
+
+  Write each ID as the plan does (`S2`, a part's `P1.S2`), several
+  separated by spaces or commas; several `Plan-Step` trailers add up. In
+  a part's worktree the trailer names that part's steps, as `P1.S2`. The
+  hook's reply names each `done` it logged, and each ID it logged nothing
+  for with the reason; amend the commit to correct its trailer, and the
+  amended commit logs its own `done`.
+- A step no commit completes (a search, a measurement, a review) takes
+  one call, with evidence you observed:
+  `agent-plan log PLAN --item S3 --kind done --evidence 'go test ./... passes'`.
 - Use `observed` with a summary or evidence to record a finding without
   moving execution state, clearing a pending command or checkpoint, or
   refreshing a stale step. It leaves heading keywords unchanged.
 - `log` writes a step's or part's heading keyword from its log
-  (`STARTED`, `DONE`, `VERIFIED`, `ABANDONED`, `CARRIED`, with `CLOSED`
+  (`STARTED`, `DONE`, `VERIFIED`, `ABANDONED`, with `CLOSED`
   as Org writes it); never change those keywords by hand. When it cannot, the
   event is still logged, its output says why, and `agent-plan status`
   lists the item under keyword drift.
@@ -270,25 +273,25 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   a plan "Unplanned work in" its repository, made where there is none,
   which names the worktree, and the session too when the session had no
   plan; give it a goal and steps, or say in your report which plan the
-  work belongs to. Which step a commit completes stays yours to log.
-- For a step completed by a commit, run `log --revision REF` in its
-  worktree. It resolves the full commit ID, the commit's identity in any
-  repository, and derives the subject; `--kind done` and `verified` take
-  it. Its `REPOSITORY` is a label: origin's GitHub owner/name, else
+  work belongs to.
+- For a commit that completes a step and cannot be amended to name it,
+  run `log --kind done --revision REF` in its worktree. It resolves the
+  full commit ID, the commit's identity in any repository, and derives
+  the subject, as the hook does for a trailer. Its `REPOSITORY` is a
+  label: origin's GitHub owner/name, else
   `local/` and the base name of the repository's main checkout, the same
   from each of its worktrees, each character an owner/name does not take
   replaced by `-`. Matching a commit by its revision ignores the label;
   `status` compares it when a linked plan's done event names a fixup's
   target, where two different labels do not match and an empty one
-  matches any. A supplied `--commit` must match that subject. The commit
-  hook records the same exact identity for the plan or part.
+  matches any. A supplied `--commit` must match that subject.
   `--commit SUBJECT` alone is a subject-only record, useful for existing
   logs but not exact navigation.
 - `git sign-pass` records private rewrite aliases before clearing its
   pending state, including fixups that become one commit. If it cannot
   record them, it warns on stderr and the pass still succeeds; the
   associations then name the unsigned commits. Other rebases
-  have no automatic alias capture. No plan metadata enters commit messages.
+  have no automatic alias capture.
 - `agent-plan commits [PLAN] [--repo OWNER/NAME] [--revision FULL-OID]
   [--item ID]` prints exact associations as JSON: owning file and item,
   repository label, original revision, resolved revision and subject,
@@ -321,8 +324,8 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   Acknowledgement derives the item, executes no command and leaves its
   execution state unchanged. A retry returns the existing acknowledgement;
   it never settles a newer command. A sandbox cannot name a hand-back.
-- `agent-plan audit --json` reads every host's local plans without syncing
-  or writing. Its diagnostics separate supported legacy form, invalid
+- `agent-plan audit --json` reads every host's local plans and writes
+  nothing. Its diagnostics separate supported legacy form, invalid
   historical reference summaries, real drift and unreadable plans. Of
   this host's plans it also warns on a working or planning plan once
   every branch has its own pull request or hand-back and all are merged
@@ -336,7 +339,8 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   exits nonzero. Inspect drift with `agent-plan status PLAN`; a current
   property assignment belongs through `set`. Report historical findings
   without rewriting their events.
-- The review pipeline's events are the `review-change` skill's.
+- The review pipeline's events are the `review-change` skill's, each
+  review round's `started` on the review step among them.
 - When you know the plan for a signing hand-back, mint its notification ID
   with `agent-plan sign-id --plan PLAN --branch BRANCH`. `--plan` chooses
   the notification log; `--worktree` and `--base` still name where the pass
@@ -344,19 +348,19 @@ agent-plan log PLAN --item S1 --kind verified --evidence 'red-check: fails-as-as
   worktree.
 
 `agent-plan status PLAN` lists the unsettled steps (neither done,
-verified, abandoned nor carried), those done but not `verified`, those
-carried, the parts ready to start, the steps ready now, what still
+verified nor abandoned), the parts ready
+to start, the steps ready now, what still
 waits on an `:AFTER:` item, keyword, property and structure drift, steps
 started with nothing logged for a day, and commits no `done` or
 `verified` event names (a `fixup!`, `amend!` or `squash!` commit counts
 as itself or as the one it names, which a plan this one links under
 Related or was carried from may record instead, by such an event whose
 `REPOSITORY` label is the fixup's or is empty on either). For each listed
-commit that completes a step, log it with `--revision REF` in the
-worktree: `done`, or `verified` with its evidence if the step is already
-VERIFIED, where `log` refuses `done`. Otherwise say why none does. A
-legacy subject-only event can still be accounted for with
-`--commit SUBJECT`.
+commit that completes a step, amend it to close with the step's
+`Plan-Step` trailer, or log it with `--revision REF` in the worktree:
+`done`, or `verified` with its evidence if the step is already VERIFIED,
+where `log` refuses `done`. Otherwise say why none does. A legacy
+subject-only event can still be accounted for with `--commit SUBJECT`.
 
 ## Finding it again
 
@@ -364,10 +368,7 @@ After a compaction, a /clear, a resume or a hand-off, find the plan before
 anything else, then read it, load the skills its `SKILLS` names, and run
 `agent-plan status PLAN`:
 
-- Claude Code names it when the session resumes, compacts or is cleared;
-  after /clear, the plan the work was last carried to.
-- Given a line that runs `agent-plan pickup`, the plan it names, as
-  "Carrying and picking up" says.
+- Claude Code names it when the session resumes, compacts or is cleared.
 - Elsewhere, `agent-plan find` lists the plans that match this session,
   or the linked worktree it runs in or that worktree's branch, never a
   repository's main checkout; `--session`, `--worktree` or `--branch` matches the
@@ -379,8 +380,8 @@ with `grep -n '^\*' PLAN` and read that range of lines. Claude Code refuses
 a `sed` with a pattern address, such as `sed -n '/A/,/B/p'`, on a plan.
 
 After a compaction the hooks also add the plan's brief: its goal,
-decisions, ready steps and parts, questions for the operator, steps done but not
-verified, open follow-ups, and a line on any structure drift, which "The
+decisions, ready steps and parts, questions for the operator, open
+follow-ups, and a line on any structure drift, which "The
 plan file" says what to do about. `agent-plan brief PLAN` prints it any
 time.
 Claude Code adds `agent-plan brief PLAN --resume` after a compaction or
@@ -392,66 +393,33 @@ operator when the context is large or its cache cold.
 
 Only this host's plans, the files named for it, are yours to change; another
 host's beside them are read-only here, and `agent-plan` refuses to write
-them. To go on with one here, pick it up, as "Carrying and picking up"
-says.
+them. Work that moves here from another host's plan gets a plan of this
+host, linked to that one under Related.
 
-## Carrying and picking up
+## Across sessions
 
-A plan covers one session's work. Before you hand back, settle every
-step: done, verified, abandoned with its reason, or carried. A
-`handed-back` event on the plan's ID is refused while a step is
-unsettled, and names it; a part's hand-back waits on the part's steps
-alone. Before carrying, run the review stages over this session's
-commits and log the hand-back step done, so only the work left moves.
-Then carry it to the next session:
+A `handed-back` event on the plan's ID says the plan is finished: it is
+refused while a step is unsettled, and names the step; a part's hand-back
+waits on the part's steps alone. Settle each step first: done, or
+abandoned with its reason. When you stop with steps still open, log no
+hand-back and leave the plan `working`, so the next session finds it.
 
-```sh
-agent-plan carry PLAN --template NAME
-```
-
-It moves every unsettled step, open follow-up and open question, under
-the same IDs, to a new plan with this one's title, goal, branches,
-workstream, pull requests and skills, and settles each here as
-`CARRIED`, the questions `DROPPED`. A step done but not verified stays
-here, to be verified here, and the new plan's brief names it.
-`--template` is the template this plan started from: the new plan takes
-the steps it marks `:STAGE: review` under fresh IDs, waiting on the
-carried steps, its own review stages for the rest of the work. A part's
-sub-agent settles or hands back its steps first. Run again, carry
-finishes a run that stopped and otherwise changes nothing. The carried
-plan then takes no new work, only its hand-back and events about the
-items it kept. Give the operator the `prompt` carry prints, word for
-word: a line to paste into a fresh session in a new terminal tab, which
-takes the work from there.
-
-Given such a line, run it before anything else:
+Told to go on with a plan another session left, join it before anything
+else, then load the skills its `SKILLS` names, read it, and go on from
+its ready steps:
 
 ```sh
-agent-plan pickup PLAN
+agent-plan set PLAN SESSIONS CURRENT... HARNESS:ID
 ```
 
-It adds this session to the plan, sets it working, and prints the skills
-to load, the open follow-ups and the plan's brief, with the decisions
-made before the carry and the steps left to verify in the plan carried
-from. Load those skills, read the plan, and go on
-from its ready steps. A plan halted after planning is picked up as it
-stands, without a carry.
+CURRENT is every session its `SESSIONS` names now, since `set` replaces
+the whole list. A `halted` plan also takes `agent-plan set PLAN STATUS
+working`. Claude Code joins the new session itself after a /clear.
 
-Another host's plan X is picked up the same way, and claimed: pickup
-takes X's open work into a plan Z of this host carried from X, picks Z
-up, and last logs a `claimed` event on Z, writing nothing of X's; a Z
-without one is half-made, and the next pickup of X finishes it. It names
-X's branches origin lacks, which stay on X's host, or says it could not
-check. X's host settles X
-to Z at its next sync, pickup or carry of X, as a carry would, and that
-carry then refuses, naming Z; work logged in X
-since the claim first becomes a question in X. Until then, `status` and
-`brief` on either host show the claim. Meanwhile X and Z each give new
-items their own next IDs, so one ID can name different items in each:
-neither pickup nor settling copies X's over Z's, and X's stays open in X
-after settling, for you to move into Z by hand. `agent-plan withdraw Z` takes the
-claim back while X is unsettled; once X is settled to Z, picking Z up on
-X's host moves the work back.
+A plan whose `* Plan` holds `CARRIED_TO` takes no new work: its work
+went on in the plan that property names, its `CARRIED` steps are settled,
+and `agent-plan` refuses a new step, question or follow-up there, naming
+the plan to run the command on.
 
 ## Questions for the operator
 
@@ -516,8 +484,7 @@ agent-plan followup PLAN --title 'Guard accepts --draft=false' --found-in S1 \
 
 It becomes a `TODO` under Follow-ups with the next `F` ID (`--part P1`
 for a part's file), and its keyword then follows `agent-plan log` as a
-step's does. `agent-plan status` lists those still open, and `carry`
-moves them to the next plan, still follow-ups.
+step's does. `agent-plan status` lists those still open.
 
 A test that fails only because the sandbox denies a path or a tool is a
 papercut for the `retro` skill, not a follow-up. Read the failing helper
@@ -532,7 +499,7 @@ that. Personal repositories keep the capture-only workflow above.
 
 - **Address:** if inspection shows the follow-up belongs to the current
   goal, add the needed step, implement and verify it on the appropriate
-  branch, then log the follow-up `done` and `verified` with that evidence.
+  branch, then log the follow-up `done` with that evidence.
   Keep unrelated work outside the branch even when the fix is small.
 - **Dismiss:** if it is unnecessary or already resolved, log `abandoned`
   with the evidence. Keep the item and its reason in the record.
@@ -563,12 +530,9 @@ hand-back names each disposition and any approval or filing still pending.
 
 ## Other hosts
 
-Plans reach every host through the notes repository around the plans
-directory: a watcher outside the session commits and pushes this host's
-files a few seconds after one changes, and `find`, `status` and `new` pull
-first. Never commit, push or pull there yourself; `agent-plan sync` is the
-watcher's and `agent-plan reseal` is the operator's, and the guard denies
-both. A log refused as changed stays as it is: name it in your report.
+The plans directory sits in the operator's notes repository, which the
+operator alone commits, pushes and pulls: another host's plans are as old
+here as that clone's last pull. Never commit, push or pull there yourself.
 
 ## Spikes
 
@@ -591,9 +555,8 @@ first edit, and its questions and decisions through `agent-plan ask`.
 If the operator asks you to plan, write the plan and stop: no edits outside the
 plan's files, and no commits. Log `planned` for the plan's ID, run
 `agent-plan set PLAN STATUS halted`, and report the plan's path with its
-open questions and the line that picks it up, `agent-plan pickup PLAN`.
-The session that builds it picks it up as it stands; a halted plan is not
-carried.
+open questions. The session that builds it joins it as "Across sessions"
+says.
 
 ## The pipeline
 

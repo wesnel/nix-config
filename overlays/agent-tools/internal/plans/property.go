@@ -229,8 +229,7 @@ func loggedProperty(events []Event, item, name string) (string, bool) {
 
 // planHeading is the properties of file's `* Plan` heading. Where that is
 // the file's first heading, as in every plan agent-plan writes, it parses
-// only up to the next heading, since the claim scan reads every other
-// host's plan's heading on each status and brief.
+// only up to the next heading.
 func planHeading(file string) (map[string]string, error) {
 	data, err := readPlan(file)
 	if err != nil {

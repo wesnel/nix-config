@@ -21,8 +21,7 @@ import (
 // The notes files are the files agent-plan writes in the notes repository
 // outside the plans directory: each demo digest, DigestFile, and each
 // year's brag file, BragFile. Their names hold no host: every host writes
-// them and its sync sends its changes to them, and catchUp never sends one
-// host's copy over another writer's change.
+// them.
 
 var (
 	// digestName is a demo digest's file name in its year's directory
@@ -317,7 +316,7 @@ func (c Config) WriteBrag(o BragOptions) (NotesWrite, error) {
 // content as it was. It writes only through directories that are not
 // links, making those missing, and replaces only a regular file, by
 // renaming a new one over it; then it touches the plans directory, which
-// the sync's watcher watches.
+// the mirrors' watcher watches.
 func (c Config) writeNotesFile(rel string, next func(old []byte) (string, error)) (NotesWrite, error) {
 	file := filepath.Join(c.repo(), filepath.FromSlash(rel))
 	w := NotesWrite{File: file}

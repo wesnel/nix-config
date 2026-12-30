@@ -27,8 +27,9 @@ Load the `pull-requests` skill before opening, describing or answering one.
 
 Every change has a plan (`agent-plan new`), started from the template the
 `playbooks` skill gives for its kind and kept true as the work changes,
-with each step's start, completion and verification logged
-(`agent-plan log`). Every question for the operator goes in the plan through
+with each step settled by the commit that completes it, whose message
+closes with a `Plan-Step` trailer naming the step, or by one
+`agent-plan log` call where no commit does. Every question for the operator goes in the plan through
 `agent-plan ask`, is presented through the `questions` skill, and is never
 restated in messages. Asked to plan, write the plan and stop: no edits
 outside its files, no commits. The `plan-work` skill has the format and the

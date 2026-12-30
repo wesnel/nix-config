@@ -397,34 +397,6 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
-	// Without the notes repository's deploy key, new still writes the
-	// plan, and warns on stderr that it is not synced.
-	t.Run("new without the deploy key", func(t *testing.T) {
-		t.Parallel()
-		dir, _ := filepath.EvalSymlinks(t.TempDir())
-		key := filepath.Join(dir, "missing-key")
-		c := plans.Config{Dir: filepath.Join(dir, "notes", "agents"), Host: "box", Remote: filepath.Join(dir, "origin"), Key: key}
-		data, _ := json.Marshal(map[string]any{"plans": c})
-		config := filepath.Join(dir, "config.json")
-		os.WriteFile(config, data, 0o644)
-		ctx := faked(t, env.With(t.Context(), env.Process().Set("AGENT_TOOLS_CONFIG="+config,
-			"XDG_STATE_HOME="+filepath.Join(dir, "state"), "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=")))
-		code, out, errs := agentPlan(ctx, t, "", "new", "--title", "Check", "--slug", "check")
-		if code != 0 {
-			t.Fatalf("new without the key: %d %s", code, errs)
-		}
-		var made plans.Created
-		if err := json.Unmarshal([]byte(out), &made); err != nil || filepath.Dir(made.Plan) != c.Dir {
-			t.Errorf("new printed %s, %v", out, err)
-		}
-		if _, err := os.Stat(made.Plan); err != nil {
-			t.Errorf("plan not written: %v", err)
-		}
-		if !strings.Contains(errs, "agent-plan: ") || !strings.Contains(errs, key) {
-			t.Errorf("no warning naming the key on stderr: %q", errs)
-		}
-	})
-
 	t.Run("Codex new and find retain harness identity", func(t *testing.T) {
 		t.Parallel()
 		ctx, c := setup(t)
@@ -498,7 +470,7 @@ func TestCommands(t *testing.T) {
 		}
 		code, out, _ = agentPlan(ctx, t, "", "status", plan, "--format", "json")
 		var s plans.Status
-		if code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.Implemented != "0/2" {
+		if code != 0 || json.Unmarshal([]byte(out), &s) != nil || s.Implemented != "1/2" {
 			t.Errorf("status as JSON: %d\n%s", code, out)
 		}
 		code, out, _ = agentPlan(ctx, t, "", "find", "--session", "s-1")
@@ -545,112 +517,6 @@ func TestCommands(t *testing.T) {
 		data, _ = os.ReadFile(plan)
 		if want := "** Related\n- [[id:" + id + "][Other plan]]: It splits work out of this one\n"; !strings.Contains(string(data), want) {
 			t.Errorf("the plan lacks %q:\n%s", want, data)
-		}
-	})
-
-	t.Run("carry", func(t *testing.T) {
-		t.Parallel()
-		ctx, plan := sessionPlan(t)
-		code, out, errs := agentPlan(ctx, t, "", "carry", plan)
-		if code != 0 {
-			t.Fatalf("carry: %d %s", code, errs)
-		}
-		var carried plans.Carried
-		if err := json.Unmarshal([]byte(out), &carried); err != nil {
-			t.Fatalf("carry's output %q: %v", out, err)
-		}
-		if carried.Plan == plan || strings.Join(carried.Steps, " ") != "S1 S2" {
-			t.Errorf("carried %+v", carried)
-		}
-		code, out, errs = agentPlan(ctx, t, "", "carry", plan)
-		var again plans.Carried
-		json.Unmarshal([]byte(out), &again)
-		if code != 0 || again.Plan != carried.Plan {
-			t.Errorf("carry again: %d %s %s", code, out, errs)
-		}
-		// The line carry prints is what a fresh session runs, naming the
-		// plan by its name.
-		name := strings.TrimSuffix(filepath.Base(carried.Plan), ".org")
-		if !strings.Contains(carried.Prompt, "`agent-plan pickup "+name+"`") {
-			t.Errorf("carry's prompt %q", carried.Prompt)
-		}
-		code, out, errs = agentPlan(ctx, t, "", "pickup", name, "--session", "claude:fresh")
-		if code != 0 || !strings.HasPrefix(out, "Picked up plan "+carried.Plan+" in session claude:fresh.\n") {
-			t.Errorf("pickup: %d %q %s", code, out, errs)
-		}
-	})
-
-	t.Run("withdraw", func(t *testing.T) {
-		t.Parallel()
-		ctx, c := setup(t)
-		x, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code, _, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh"); code != 0 {
-			t.Fatalf("pickup: %d %s", code, errs)
-		}
-		all, _, err := c.Plans()
-		if err != nil {
-			t.Fatal(err)
-		}
-		z := slices.IndexFunc(all, func(p plans.Plan) bool { return p.Host == "box" })
-		if z < 0 {
-			t.Fatal("pickup made no plan of this host")
-		}
-		code, out, errs := agentPlan(ctx, t, "", "withdraw", all[z].File())
-		if code != 0 || !strings.Contains(out, "Withdrew "+all[z].Name+"'s claim on "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
-			t.Errorf("withdraw: %d %q %s", code, out, errs)
-		}
-		if code, _, errs := agentPlan(ctx, t, "", "withdraw"); code != 2 || !strings.Contains(errs, "withdraw PLAN") {
-			t.Errorf("withdraw without a plan: %d %s", code, errs)
-		}
-	})
-
-	t.Run("pickup of a claimed plan says it settled it before refusing", func(t *testing.T) {
-		t.Parallel()
-		ctx, c := setup(t)
-		x, err := c.New(ctx, plans.NewOptions{Title: "Mine", Slug: "mine"}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		other := plans.Config{Dir: c.Dir, Host: "other"}
-		if _, err := other.Pickup(ctx, x.Plan, plans.PickupOptions{Session: "claude:away"}, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		code, out, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh")
-		if code == 0 || !strings.Contains(out, "Settled "+strings.TrimSuffix(filepath.Base(x.Plan), ".org")) {
-			t.Errorf("pickup: %d %q %s", code, out, errs)
-		}
-	})
-
-	t.Run("status names a claim on both sides", func(t *testing.T) {
-		t.Parallel()
-		ctx, c := setup(t)
-		x, err := (plans.Config{Dir: c.Dir, Host: "other"}).New(ctx, plans.NewOptions{Title: "Foreign", Slug: "foreign"}, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code, _, errs := agentPlan(ctx, t, "", "pickup", x.Plan, "--session", "claude:fresh"); code != 0 {
-			t.Fatalf("pickup: %d %s", code, errs)
-		}
-		all, _, err := c.Plans()
-		if err != nil {
-			t.Fatal(err)
-		}
-		z := slices.IndexFunc(all, func(p plans.Plan) bool { return p.Host == "box" })
-		if z < 0 {
-			t.Fatal("pickup made no plan of this host")
-		}
-		xName := strings.TrimSuffix(filepath.Base(x.Plan), ".org")
-		if code, out, errs := agentPlan(ctx, t, "", "status", all[z].File()); code != 0 || !strings.Contains(out, "Claims "+xName+": other has not settled it") {
-			t.Errorf("status of the claiming plan: %d %s %s", code, out, errs)
-		}
-		if code, out, errs := agentPlan(ctx, t, "", "status", x.Plan); code != 0 || !strings.Contains(out, "Claimed by "+all[z].Name+" on box") {
-			t.Errorf("status of the claimed plan: %d %s %s", code, out, errs)
-		}
-		if code, out, errs := agentPlan(ctx, t, "", "status", "--format", "json", x.Plan); code != 0 || !strings.Contains(out, `"plan": "`+all[z].Name+`"`) {
-			t.Errorf("status --json of the claimed plan: %d %s %s", code, out, errs)
 		}
 	})
 
@@ -1414,34 +1280,6 @@ func TestCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("sync outside a repository", func(t *testing.T) {
-		t.Parallel()
-		ctx, _ := sessionPlan(t)
-		code, out, errs := agentPlan(ctx, t, "", "sync", "--settle", "0s")
-		if code != 0 || !strings.Contains(out, `"skipped"`) {
-			t.Errorf("sync outside a repository: %d %s %s", code, out, errs)
-		}
-	})
-
-	t.Run("reseal", func(t *testing.T) {
-		t.Parallel()
-		ctx, plan := sessionPlan(t)
-		// An intact log with events in it, as agent-plan left it.
-		if code, _, errs := agentPlan(ctx, t, "", "log", plan, "--item", "S1", "--kind", "done", "--summary", "Add the loop"); code != 0 {
-			t.Fatalf("log: %d %s", code, errs)
-		}
-		code, _, errs := agentPlan(ctx, t, "", "reseal", plan)
-		if code != 2 || !strings.Contains(errs, "nothing to reseal") {
-			t.Errorf("reseal of an intact log: %d %s", code, errs)
-		}
-		log := strings.TrimSuffix(plan, ".org") + ".log.org"
-		data, _ := os.ReadFile(log)
-		os.WriteFile(log, append(data, "by hand\n"...), 0o644)
-		code, out, errs := agentPlan(ctx, t, "", "reseal", plan)
-		if code != 0 || !strings.Contains(out, `"kind": "resealed"`) {
-			t.Errorf("reseal: %d %s %s", code, out, errs)
-		}
-	})
 }
 
 func TestLog(t *testing.T) {

@@ -236,11 +236,11 @@ let
   # repository's .git/worktrees, Codex's own state, the plans directory)
   # and an approved run completes. agent-plan's are its subcommands that
   # write a plan's files, its log or its lock, or a digest or brag file;
-  # never sync, init or reseal: sync pushes and init clones with the notes
-  # deploy key, and reseal is the operator's. agent-pr, agent-review and
-  # agent-spawn are left out: they need the gh login, the reviewers'
-  # credentials or the Emacs server, which no command in the profile
-  # reaches, approved or not, so they run as agent-ops mcp's tools.
+  # never init, which activation runs. agent-pr, agent-review and
+  # agent-spawn are left out: they need the
+  # gh login, the reviewers' credentials or the Emacs server, which no
+  # command in the profile reaches, approved or not, so they run as
+  # agent-ops mcp's tools.
   mirrorPrefixes = map (command: ["plan-dash" command]) llm.planMirrorCommands;
   promptPrefixes =
     [["git" "task-worktree"] ["git-task-worktree"] ["codex" "queue"]]
@@ -248,9 +248,6 @@ let
       "new"
       "log"
       "link"
-      "carry"
-      "pickup"
-      "withdraw"
       "ask"
       "decide"
       "followup"

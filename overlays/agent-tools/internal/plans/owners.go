@@ -70,8 +70,8 @@ func (c Config) ownerPairs() ([]ownerPair, error) {
 //     is matched by its cleaned spelling.
 //
 // Each is cleaned, its symlinks resolved where it exists. It reads the
-// plan files alone: it takes no lock and runs no git, so it never waits on
-// the plans' remote or a sync. A main checkout a plan names is among them.
+// plan files alone: it takes no lock and runs no git. A main checkout a
+// plan names is among them.
 func (c Config) SessionWorktrees(session string) ([]string, error) {
 	if harness, id, ok := strings.Cut(session, ":"); !ok || harness == "" || id == "" {
 		return nil, refusal.New("worktrees needs the session as HARNESS:ID, not %q. Pass `--session HARNESS:ID`, such as `--session claude:$CLAUDE_CODE_SESSION_ID`", session)

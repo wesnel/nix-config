@@ -379,23 +379,19 @@ func TestAudit(t *testing.T) {
 	})
 	// A carried plan refuses edit, so its proposals are not flagged; the
 	// open one it carried is flagged in the plan that now holds it, with
-	// an edit that works there.
+	// an edit that works there. The two plans are written as a carry left
+	// them.
 	t.Run("unmarked retro in a carried plan", func(t *testing.T) {
 		t.Parallel()
 		ctx := testCtx(t)
 		c := testConfig(t)
-		p := newPlan(t, c, "retro")
-		insertUnder(t, p.file(""), "** Questions",
-			"*** ASK Retro: deny git add -A?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: a guard rule\n:END:\n"+
-				"*** DECIDED Add a review check for stale help? :ARCHIVE:\nCLOSED: [2026-10-13 Tue 10:00]\n:PROPERTIES:\n:ID: Q2\n:RECOMMENDATION: yes\n:ANSWER: yes\n:END:\n")
-		got, err := c.Carry(ctx, p.File(), CarryOptions{}, later)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, err := c.Open(got.Plan)
-		if err != nil {
-			t.Fatal(err)
-		}
+		p, n := newPlan(t, c, "retro"), newPlan(t, c, "next")
+		open := "*** ASK Retro: deny git add -A?\n:PROPERTIES:\n:ID: Q1\n:RECOMMENDATION: a guard rule\n:END:\n"
+		insertUnder(t, p.file(""), "** Questions", open+
+			"*** DECIDED Add a review check for stale help? :ARCHIVE:\nCLOSED: [2026-10-13 Tue 10:00]\n:PROPERTIES:\n:ID: Q2\n:RECOMMENDATION: yes\n:ANSWER: yes\n:END:\n")
+		insertUnder(t, n.file(""), "** Questions", open)
+		insertUnder(t, p.file(""), ":HOST: box", ":CARRIED_TO: "+n.Name+"\n")
+		insertUnder(t, n.file(""), ":HOST: box", ":CARRIED_FROM: "+p.Name+"\n")
 		var ids []string
 		for _, d := range auditOf(ctx, t, c, UnmarkedRetro) {
 			if !strings.HasPrefix(d, "unmarked-retro warning "+n.Name+" ") {

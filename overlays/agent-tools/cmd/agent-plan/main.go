@@ -123,7 +123,7 @@ have (see status) is refused and writes nothing.
                      deriving its item from EVENT. Executes nothing and
                      leaves step keywords unchanged. A retry returns the
                      existing acknowledgement; an obsolete handoff is refused
-  audit [--json]     read all hosts' local plans without syncing or writing.
+  audit [--json]     read all hosts' local plans without writing.
                      Typed diagnostics distinguish informational legacy form,
                      invalid historical references, drift and unreadable plans.
                      It names a log's done after verified on the same item
@@ -175,16 +175,14 @@ have (see status) is refused and writes nothing.
   goal PLAN [--part P1]
                      the goal statement, the text under "** Goal"
   status PLAN [--format org|json]
-                     steps without done, done without verified, parts ready
-                     to start, steps ready now (no open AFTER item, earlier
+                     steps neither done nor abandoned, parts ready to
+                     start, steps ready now (no open AFTER item, earlier
                      ORDERED siblings settled, not scheduled for later),
                      what still waits, keyword drift, property drift (a
                      WORKTREES, BRANCHES, PULL_REQUESTS or OWNERS value, or a
                      References entry or Related link, the log does not
                      give), Related links to no file-level ID of an Org file
-                     in the plans' repository, another host's claim on PLAN
-                     not yet settled, or PLAN's own claim and whether its
-                     owner settled it (also in brief), and structure
+                     in the plans' repository, and structure
                      drift (a top-level heading but one * Plan; a section
                      not a plan's, or twice; a heading under Goal, Related or
                      Verification; a References entry without a URL; an
@@ -248,34 +246,10 @@ have (see status) is refused and writes nothing.
                      an argument open takes none of (exit 2), a plans
                      directory it cannot read, or workstream
                      titles it cannot read, after printing the items
-  pickup PLAN [--session HARNESS:ID]
-                     pick PLAN up in a fresh session, as the line carry
-                     prints says: add this session (from the environment,
-                     or --session) to its SESSIONS once, set it working,
-                     and print the skills it works under, its open
-                     follow-ups and its brief. Refused for a plan whose
-                     work was carried on, naming the plan that holds it.
-                     It pulls the plans first. A plan of this host that
-                     another host claimed is first settled to that claim,
-                     as sync does, so it is refused naming the claiming
-                     plan; work logged in PLAN since the claim becomes a
-                     question in PLAN first. Another host's plan is
-                     claimed: its open work goes to a plan of this host
-                     carried from it, made the first time, with the
-                     worktree pickup runs in, which is picked up; that
-                     host settles its plan to it. It names each branch
-                     origin lacks, or says it could not check
-  withdraw PLAN      withdraw the claim of PLAN, a plan of this host that
-                     pickup took another host's plan's work into: log a
-                     withdrawn event on it, keeping its CARRIED_FROM, so
-                     the other host settles nothing to it; a later pickup
-                     claims again. Refused once the other host settled
-                     its plan to PLAN: picking PLAN up there moves the
-                     work back. It pulls the plans first
-  brief PLAN         what an agent needs to go on after a compaction: the goal,
+  brief PLAN        what an agent needs to go on after a compaction: the goal,
                      the decisions, the steps and parts ready, the questions
-                     the operator can answer now, the steps done but not
-                     verified, the open follow-ups, and any structure drift;
+                     the operator can answer now, the open follow-ups, and
+                     any structure drift;
                      Codex's hook adds it after one
   brief PLAN --resume
                      what a session needs to go on after /clear or a
@@ -390,11 +364,7 @@ have (see status) is refused and writes nothing.
                      approved QID (DECIDED by decide, not ask --answer,
                      which a brag item refuses). An entry for the same pull
                      request again writes nothing, and is refused where it
-                     differs.
-                     Any host writes them, and its sync sends them; a
-                     digest or brag file changed on two hosts at once
-                     leaves sync behind origin, saying so, rather than
-                     send either over the other
+                     differs
   reference PLAN URL [--note TEXT]
                      keep URL under References, or set its note: what it was
                      used for and which decisions (Q IDs) it fed; log it as
@@ -406,25 +376,6 @@ have (see status) is refused and writes nothing.
                      it as linked; nothing when PLAN already links OTHER.
                      Refused for PLAN itself, a part's file, and a plan in
                      the old form, which has no file-level ID
-  carry PLAN [--title T] [--slug S] [--text GOAL] [--template NAME]
-                     move what PLAN leaves open, its unsettled steps, open
-                     follow-ups and open questions, under the same IDs to
-                     the plan it is carried to, made the first time with
-                     PLAN's title, slug, goal, repositories, branches,
-                     worktrees, harness, pull requests, skills and pipeline
-                     unless given, and with --template, while it has no
-                     steps, the review stages of template NAME (the steps
-                     it marks :STAGE: review) under fresh IDs, waiting on
-                     the carried steps; CARRIED_TO and CARRIED_FROM name each
-                     other, and the new plan links PLAN under Related. Each
-                     step and follow-up becomes CARRIED in PLAN and each
-                     question DROPPED; PLAN then takes no new work. Run
-                     again, it finishes a run that stopped and otherwise
-                     changes nothing. Refused while a part's steps are open,
-                     for a plan with nothing open, for another host's
-                     plan, whose work pickup takes to this host, and,
-                     once it has settled PLAN to it, for a plan another
-                     host's pickup claimed
   related PLAN [--json]
                      the plans, any host's, related to PLAN, and why, as
                      "- hard|soft [linked] NAME (TITLE): EVIDENCE"; writes
@@ -533,32 +484,8 @@ have (see status) is refused and writes nothing.
                      one is logged. --wait first waits for one, for at most
                      --timeout (default 24h), and exits 1 if none comes:
                      a session's waiter, run in the background
-  init               clone the plans' repository where it is missing and
-                     "plans.remote" names it, and point its origin at
-                     "plans.remote"; then make the plans directory, with a
-                     .gitignore for the lock files, as new does
-  sync [--pull] [--settle DURATION]
-                     take the other hosts' plans by fast-forwarding the
-                     checked-out branch; then, if HEAD holds the remote's
-                     branch, settle the claims other hosts' pickups made on
-                     this host's plans, as a carry would, and commit this
-                     host's plan files and workstreams
-                     and nothing else
-                     onto it, authored by the git user.name and user.email
-                     (agent-plan sync <agent-plan@HOST.invalid> where there
-                     is no user.email) and committed by agent-plan sync
-                     <agent-plan@HOST.invalid>, and push that commit; --pull only takes them. It never
-                     rebases or commits on the checked-out branch, and leaves
-                     it where it is when it cannot fast-forward, unless the
-                     remote is ahead only by this host's plan files, with
-                     nothing staged: then it moves the branch and the index
-                     to the remote's and keeps the working tree. The watcher
-                     runs it, never an agent
-  reseal PLAN        accept a log edited outside agent-plan, recording that in
-                     it; the operator's to run
-
-find, status, new and workstream first take the other hosts' plans, quietly,
-if they can.
+  init               make the plans directory, with a .gitignore for the lock
+                     files, as new does
 
 Values are single lines but --text and --context, which may span lines as
 section says; list values hold no whitespace. --text-file FILE gives --text,
@@ -816,13 +743,11 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		format   = flags.String("format", "org", "")
 		hook     = flags.Bool("hook", false, "")
 		chosen   = flags.Bool("chosen", false, "")
-		pull     = flags.Bool("pull", false, "")
 		all      = flags.Bool("all", false, "")
 		asJSON   = flags.Bool("json", false, "")
 		count    = flags.Bool("count", false, "")
 		waiting  = flags.Bool("waiting", false, "")
 		answer   = flags.String("answer", "", "")
-		settle   = flags.Duration("settle", 0, "")
 		question = flags.String("question", "", "")
 		context  = flags.String("context", "", "")
 		advice   = flags.String("recommendation", "", "")
@@ -922,9 +847,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		}
 		return p, true
 	}
-	if command == "new" || command == "status" || command == "workstream" || (command == "find" && !*hook) {
-		c.Pull(ctx)
-	}
 	switch command {
 	case "workstream":
 		return runWorkstream(ctx, *title, *summary, *asJSON, c, positional, stdout, stderr, report)
@@ -957,10 +879,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runQuestions(*kind, *all, *asJSON, *count, *waiting, stdout, report, wantPlan)
 	case "open":
 		return runOpen(plans.OpenFilter{Kind: *kind, Plans: planArgs, Workstreams: streams, Repos: repos}, *since, *before, *asJSON, c, positional, stdout, stderr, report)
-	case "pickup":
-		return runPickup(ctx, lastValue(sessions), c, positional, stdout, stderr, report)
-	case "withdraw":
-		return runWithdraw(ctx, c, positional, stdout, stderr, report)
 	case "brief":
 		return runBrief(*resume, stdout, report, wantPlan)
 	case "decisions":
@@ -992,14 +910,10 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runReference(*note, c, positional, stderr, report)
 	case "link":
 		return runLink(*why, c, positional, stderr, report)
-	case "carry":
-		return runCarry(ctx, plans.CarryOptions{Title: *title, Slug: *slug, Goal: *text, Template: *template}, c, positional, stderr, report)
 	case "postpone":
 		return runPostpone(*until, *unset, c, positional, stderr, report)
 	case "init":
-		return runInit(ctx, c, stderr, report)
-	case "sync":
-		return runSync(ctx, *pull, *settle, c, positional, stderr, report)
+		return report(c.Init())
 	case "own":
 		return runOwn(*agent, worktree, report, wantPlan)
 	case "set":
@@ -1008,8 +922,6 @@ func run(ctx context.Context, command string, args []string, stdin io.Reader, st
 		return runRelated(ctx, *asJSON, c, stdout, stderr, report, wantPlan)
 	case "unfile":
 		return runUnfile(*part, *reason, c, positional, stderr, report)
-	case "reseal":
-		return runReseal(report, wantPlan)
 	case "sign-id":
 		return runSignID(ctx, plans.SignRequest{Plan: signPlan, Session: session, Worktree: worktree, Branches: branches, Base: *signBase}, c, positional, stdout, stderr, report)
 	case "sign-result":
@@ -1103,9 +1015,6 @@ func runNew(ctx context.Context, o plans.NewOptions, c plans.Config, positional 
 		}
 	}
 	made, err := c.New(ctx, o, time.Now())
-	if made.Note != "" {
-		fmt.Fprintf(stderr, "agent-plan: %s\n", made.Note)
-	}
 	if made.Unlinked != "" {
 		fmt.Fprintf(stderr, "agent-plan: linking related plans: %s\n", made.Unlinked)
 	}
@@ -1365,9 +1274,6 @@ func runStatus(format string, stdout io.Writer, report func(any, error) int, wan
 		return 2
 	}
 	s, err := p.Status()
-	if err == nil {
-		s = p.WithClaims(s)
-	}
 	if err != nil || format == "json" {
 		return report(s, err)
 	}
@@ -1435,48 +1341,6 @@ func runOpen(f plans.OpenFilter, since, before string, asJSON bool, c plans.Conf
 		fmt.Fprintf(stderr, "agent-plan: %s\n", err)
 		return 1
 	}
-	return 0
-}
-
-// runPickup joins this session, or the one --session names, to a plan
-// carried to it, or claims another host's plan into one of this host's,
-// as plans.Config.Pickup says, and prints what the session starts from.
-func runPickup(ctx context.Context, session string, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "agent-plan pickup: takes one PLAN")
-		return 2
-	}
-	if session == "" {
-		if h, id := plans.EnvSession(env.From(ctx)); id != "" {
-			session = h + ":" + id
-		}
-	}
-	top, _ := checkout(ctx)
-	if strings.ContainsAny(top, " \t") {
-		top = ""
-	}
-	c.Pull(ctx)
-	out, err := c.Pickup(ctx, positional[0], plans.PickupOptions{Session: session, Worktree: top}, time.Now())
-	io.WriteString(stdout, out)
-	if err != nil {
-		return report(nil, err)
-	}
-	return 0
-}
-
-// runWithdraw withdraws the claim of a plan a pickup took another host's
-// plan's work into.
-func runWithdraw(ctx context.Context, c plans.Config, positional []string, stdout, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprint(stderr, commandUsage("withdraw"))
-		return 2
-	}
-	c.Pull(ctx)
-	out, err := c.Withdraw(positional[0], time.Now())
-	if err != nil {
-		return report(nil, err)
-	}
-	fmt.Fprintln(stdout, out)
 	return 0
 }
 
@@ -1649,14 +1513,6 @@ func runLink(why string, c plans.Config, positional []string, stderr io.Writer, 
 	return report(c.Link(positional[0], positional[1], why, time.Now()))
 }
 
-func runCarry(ctx context.Context, o plans.CarryOptions, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 1 {
-		fmt.Fprint(stderr, "agent-plan carry: takes PLAN [--title T] [--slug S] [--text GOAL] [--template NAME]\n")
-		return 2
-	}
-	return report(c.Carry(ctx, positional[0], o, time.Now()))
-}
-
 func runPostpone(until string, unset bool, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
 	if len(positional) != 2 || (until == "") == !unset {
 		fmt.Fprint(stderr, "agent-plan postpone: takes PLAN ID and --until TIME or --clear\n")
@@ -1667,22 +1523,6 @@ func runPostpone(until string, unset bool, c plans.Config, positional []string, 
 		return report(nil, err)
 	}
 	return report(p.Postpone(positional[1], until, time.Now()))
-}
-
-func runInit(ctx context.Context, c plans.Config, stderr io.Writer, report func(any, error) int) int {
-	r, err := c.Init(ctx)
-	if r.Note != "" {
-		fmt.Fprintf(stderr, "agent-plan: %s\n", r.Note)
-	}
-	return report(r, err)
-}
-
-func runSync(ctx context.Context, pull bool, settle time.Duration, c plans.Config, positional []string, stderr io.Writer, report func(any, error) int) int {
-	if len(positional) != 0 {
-		fmt.Fprint(stderr, commandUsage("sync"))
-		return 2
-	}
-	return report(c.Sync(ctx, plans.SyncOptions{PullOnly: pull, Settle: settle}))
 }
 
 func runOwn(agent string, worktree string, report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
@@ -1750,14 +1590,6 @@ func runUnfile(part string, reason string, c plans.Config, positional []string, 
 		return report(nil, err)
 	}
 	return report(map[string]any{"property": name, "removed": value, "reason": reason}, nil)
-}
-
-func runReseal(report func(any, error) int, wantPlan func() (plans.Plan, bool)) int {
-	p, ok := wantPlan()
-	if !ok {
-		return 2
-	}
-	return report(p.Reseal(time.Now()))
 }
 
 func runSignID(ctx context.Context, request plans.SignRequest, c plans.Config, positional []string, stdout io.Writer, stderr io.Writer, report func(any, error) int) int {
