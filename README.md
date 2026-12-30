@@ -292,8 +292,7 @@ refusal names what it found:
 - `agent-plan own`, which records in the plan's file the thread that may
   edit a worktree.
 - `codex queue`, which queues a message for a Codex session.
-- `plan-dash snapshot`, `claim` and `release`, which write a plan mirror's
-  state.
+- `plan-dash snapshot`, which writes a plan mirror's state.
 
 None runs a program its arguments name, and the guard refuses a file
 argument that names a credential. Every other command runs in the sandbox,
@@ -302,8 +301,7 @@ argument that names a credential. Every other command runs in the sandbox,
 In Codex a shell command that writes what its sandbox denies asks first:
 task-worktree creation, `codex queue` and `agent-plan`'s writes, `own`
 among them, which has no tool because it changes the edit guard's worktree
-boundary. `plan-dash`'s three mirror commands run there once escalated,
-without asking.
+boundary. `plan-dash snapshot` runs there once escalated, without asking.
 
 In Codex the server's `git_stage` tool stages literal paths in a task
 worktree the caller owns without giving commands write access to the
@@ -670,29 +668,26 @@ Artifact or Pages tools; the post-tool hook records the native creation
 receipt. Later checkpoints update the same destination. References in the Org plan
 remain navigation links; the session binding determines where updates go.
 
-The aggregate view is configured separately under
-`wgn.home.llm.agentPlans`. The operator creates the destination, sets
-`claudePage` to its artifact URL or `spacePage` to its page ID, then
-activates the configuration. An unset target publishes nothing.
+The global page, the open items of all plans, is configured separately under
+`wgn.home.llm.agentPlans`. The operator creates a Space page, sets
+`spacePage` to its ID, then activates the configuration. Unset, nothing is
+published.
 
-On ngrok, `wgn.home.llm.agentPlans.enable` enables a launchd watcher on the
-plans directory with a five-minute timer. It runs `plan-dash refresh`, a
-bounded command that serializes updates to the configured Space page.
-It starts no model turn and fetches no GitHub data, and it writes to
-`/tmp/plan-mirrors.log` only when its result changes, an unconfigured page
-or a failure included. It needs Codex signed in
-and the Space plugin connected; the hosted page belongs to that service,
-while launchd only refreshes its content.
-
-A working Claude session updates the configured aggregate artifact through
-`plan-dash claim`, `plan-dash snapshot --open`, a native Artifact publish,
-and `plan-dash release` after confirmed success. Claims have no automatic
-expiry. If publication fails or its result is uncertain, preserve the claim
-and reconcile the hosted artifact before retrying or releasing it.
+Its one writer is on ngrok, where `wgn.home.llm.agentPlans.enable` enables a
+launchd watcher on the plans directory with a five-minute timer. It runs
+`plan-dash refresh`, a bounded command that serializes updates to that page.
+The page shows another host's plans as of ngrok's last pull of the notes
+repository, and keeps its last content while ngrok is asleep. The refresh
+starts no model turn and fetches no GitHub data. It writes a line to
+`/tmp/plan-mirrors.log` when its result changes, an unconfigured page or a
+failure included, and on every run that cannot save the result to compare
+the next with. It needs Codex signed in and the Space plugin connected; the
+hosted page belongs to that service, while launchd only refreshes its
+content.
 
 Session-start and user-turn hooks run `plan-dash remind`. They provide a
-bounded reminder when a session has a plan; publication happens at the
-skill’s checkpoints.
+bounded reminder when a session has exactly one plan; publication happens at
+the skill’s checkpoints.
 
 ## pushing: private history stays private
 

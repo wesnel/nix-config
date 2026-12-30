@@ -25,14 +25,6 @@ func mirrorHome(t *testing.T, harness, id string) {
 	} else {
 		t.Setenv("CLAUDE_CODE_SESSION_ID", id)
 	}
-	config := filepath.Join(dir, "config", "agent-tools", "config.json")
-	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(config, []byte(`{"agentPlans":{"claudePage":"https://claude.ai/artifact/aggregate"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AGENT_TOOLS_CONFIG", config)
 }
 
 func TestMirrorPreparation(t *testing.T) {
@@ -69,66 +61,6 @@ func TestMirrorPreparation(t *testing.T) {
 	b, err := os.ReadFile(n.File)
 	if err != nil || string(b) != "second" {
 		t.Fatalf("first session changed: %s %v", b, err)
-	}
-}
-
-func TestAggregateOwner(t *testing.T) {
-	mirrorHome(t, "claude", "one")
-	current, err := PrepareMirror("claude:one", "plan", "Current plan", "current", []byte("current"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := PrepareAggregate("claude:one", "all", []byte("all")); err == nil {
-		t.Fatal("unowned aggregate prepared")
-	}
-	for range 2 {
-		if status, err := ClaimAggregate("claude:one"); err != nil || status != "claimed" {
-			t.Fatalf("claim: %s %v", status, err)
-		}
-	}
-	agg, err := PrepareAggregate("claude:one", "all", []byte("all"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if agg.File == current.File || agg.Page != "https://claude.ai/artifact/aggregate" || agg.Title != "All open plan items" {
-		t.Fatalf("aggregate: %+v", agg)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "two")
-	if status, err := ClaimAggregate("claude:two"); err != nil || status != "busy" {
-		t.Fatalf("other claim: %s %v", status, err)
-	}
-	if _, err := PrepareAggregate("claude:two", "other", []byte("other")); err == nil {
-		t.Fatal("other owner prepared")
-	}
-	if err := ReleaseAggregate("claude:two"); err == nil {
-		t.Fatal("other owner released")
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "one")
-	in, _ := json.Marshal(map[string]any{"url": agg.Page, "file_path": agg.File, "capabilities": map[string]any{}})
-	if err := BeginMirror("claude:one", "Artifact", "publish", in); err != nil {
-		t.Fatal(err)
-	}
-	if err := ReleaseAggregate("claude:one"); err == nil {
-		t.Fatal("pending aggregate released")
-	}
-	if _, err := PrepareAggregate("claude:one", "replacement", []byte("replacement")); err == nil {
-		t.Fatal("pending aggregate overwritten")
-	}
-	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(in), "tool_response": artifactReceipt(agg.File, "https://claude.ai/artifact/aggregate")})
-	if err := RecordMirror(event); err != nil {
-		t.Fatal(err)
-	}
-	if err := ReleaseAggregate("claude:one"); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "two")
-	if status, err := ClaimAggregate("claude:two"); err != nil || status != "claimed" {
-		t.Fatalf("claim after release: %s %v", status, err)
-	}
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "one")
-	loaded, err := LoadMirror("claude:one")
-	if err != nil || loaded.Pending != nil || loaded.File != current.File {
-		t.Fatalf("aggregate altered current: %+v %v", loaded, err)
 	}
 }
 
@@ -188,6 +120,11 @@ func TestMirrorArtifact(t *testing.T) {
 				"unknown":         map[string]any{"unknown": "success"},
 				"another file":    artifactReceipt("/tmp/other.html", "https://claude.ai/artifact/current"),
 				"not an artifact": artifactReceipt(m.File, "https://example.com/artifact/current"),
+				"lookalike host":  artifactReceipt(m.File, "https://claude.ai.example.com/artifact/current"),
+				"plain http":      artifactReceipt(m.File, "http://claude.ai/artifact/current"),
+				"no artifact ID":  artifactReceipt(m.File, "https://claude.ai/artifact/"),
+				"path after ID":   artifactReceipt(m.File, "https://claude.ai/artifact/current/../../other"),
+				"query after ID":  artifactReceipt(m.File, "https://claude.ai/artifact/current?y"),
 				"tool error text": "Error: refused",
 			} {
 				event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "call", "tool_input": json.RawMessage(in), "tool_response": response})
@@ -278,89 +215,45 @@ func TestMirrorArtifactReceipt(t *testing.T) {
 }
 
 func TestMirrorRevision(t *testing.T) {
-	for _, scope := range []string{"current", "aggregate"} {
-		t.Run(scope, func(t *testing.T) {
-			mirrorHome(t, "claude", "one")
-			if scope == "aggregate" {
-				if _, err := ClaimAggregate("claude:one"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			prepare := func(revision, html string) Mirror {
-				t.Helper()
-				var m Mirror
-				var err error
-				if scope == "aggregate" {
-					m, err = PrepareAggregate("claude:one", revision, []byte(html))
-				} else {
-					m, err = PrepareMirror("claude:one", "plan", "Current plan", revision, []byte(html))
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				return m
-			}
-			first := prepare("revision-one", "content one; refreshed at 10:00")
-			args := map[string]any{"file_path": first.File, "capabilities": map[string]any{}}
-			url := first.Page
-			if url != "" {
-				args["url"] = url
-			} else {
-				url = "https://claude.ai/artifact/current"
-			}
-			input, _ := json.Marshal(args)
-			if err := BeginMirror("claude:one", "Artifact", "publish", input); err != nil {
-				t.Fatal(err)
-			}
-			var pendingErr error
-			if scope == "aggregate" {
-				_, pendingErr = PrepareAggregate("claude:one", "revision-one", []byte("new timestamp"))
-			} else {
-				_, pendingErr = PrepareMirror("claude:one", "plan", "Current plan", "revision-one", []byte("new timestamp"))
-			}
-			if pendingErr == nil {
-				t.Fatal("same revision bypassed pending publication")
-			}
-			event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(input), "tool_response": artifactReceipt(first.File, url)})
-			if err := RecordMirror(event); err != nil {
-				t.Fatal(err)
-			}
-			repeated := prepare("revision-one", "content one; refreshed at 10:01")
-			b, err := os.ReadFile(repeated.File)
-			if err != nil || string(b) != "content one; refreshed at 10:00" || repeated.Hash != first.Hash || repeated.Revision != "revision-one" || repeated.PublishedHash != first.Hash || repeated.Page != url {
-				t.Fatalf("same revision replaced timestamp: %q %+v %v", b, repeated, err)
-			}
-			changed := prepare("revision-two", "content two; refreshed at 10:02")
-			b, err = os.ReadFile(changed.File)
-			if err != nil || string(b) != "content two; refreshed at 10:02" || changed.Hash == first.Hash || changed.Revision != "revision-two" {
-				t.Fatalf("changed revision reused snapshot: %q %+v %v", b, changed, err)
-			}
-			if err := os.WriteFile(changed.File, []byte("corrupt"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			repaired := prepare("revision-two", "content two; refreshed at 10:03")
-			b, err = os.ReadFile(repaired.File)
-			if err != nil || string(b) != "content two; refreshed at 10:03" || repaired.Hash == changed.Hash {
-				t.Fatalf("corrupted snapshot reused: %q %+v %v", b, repaired, err)
-			}
-			if scope == "aggregate" {
-				if err := ReleaseAggregate("claude:one"); err != nil {
-					t.Fatal(err)
-				}
-				t.Setenv("CLAUDE_CODE_SESSION_ID", "two")
-				if _, err := ClaimAggregate("claude:two"); err != nil {
-					t.Fatal(err)
-				}
-				transferred, err := PrepareAggregate("claude:two", "revision-two", []byte("content two; refreshed at 10:04"))
-				if err != nil || transferred.Session != "claude:two" || transferred.Hash != repaired.Hash {
-					t.Fatalf("owner transition failed: %+v %v", transferred, err)
-				}
-				b, err = os.ReadFile(transferred.File)
-				if err != nil || string(b) != "content two; refreshed at 10:03" {
-					t.Fatalf("owner transition replaced bytes: %q %v", b, err)
-				}
-			}
-		})
+	mirrorHome(t, "claude", "one")
+	prepare := func(revision, html string) Mirror {
+		t.Helper()
+		m, err := PrepareMirror("claude:one", "plan", "Current plan", revision, []byte(html))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := prepare("revision-one", "content one; refreshed at 10:00")
+	const url = "https://claude.ai/artifact/current"
+	input, _ := json.Marshal(map[string]any{"file_path": first.File, "capabilities": map[string]any{}})
+	if err := BeginMirror("claude:one", "Artifact", "publish", input); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareMirror("claude:one", "plan", "Current plan", "revision-one", []byte("new timestamp")); err == nil {
+		t.Fatal("same revision bypassed pending publication")
+	}
+	event, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "session_id": "one", "tool_name": "Artifact", "tool_use_id": "publish", "tool_input": json.RawMessage(input), "tool_response": artifactReceipt(first.File, url)})
+	if err := RecordMirror(event); err != nil {
+		t.Fatal(err)
+	}
+	repeated := prepare("revision-one", "content one; refreshed at 10:01")
+	b, err := os.ReadFile(repeated.File)
+	if err != nil || string(b) != "content one; refreshed at 10:00" || repeated.Hash != first.Hash || repeated.Revision != "revision-one" || repeated.PublishedHash != first.Hash || repeated.Page != url {
+		t.Fatalf("same revision replaced timestamp: %q %+v %v", b, repeated, err)
+	}
+	changed := prepare("revision-two", "content two; refreshed at 10:02")
+	b, err = os.ReadFile(changed.File)
+	if err != nil || string(b) != "content two; refreshed at 10:02" || changed.Hash == first.Hash || changed.Revision != "revision-two" {
+		t.Fatalf("changed revision reused snapshot: %q %+v %v", b, changed, err)
+	}
+	if err := os.WriteFile(changed.File, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repaired := prepare("revision-two", "content two; refreshed at 10:03")
+	b, err = os.ReadFile(repaired.File)
+	if err != nil || string(b) != "content two; refreshed at 10:03" || repaired.Hash == changed.Hash {
+		t.Fatalf("corrupted snapshot reused: %q %+v %v", b, repaired, err)
 	}
 }
 

@@ -35,25 +35,18 @@ func TestLoadTargets(t *testing.T) {
 	if _, err := LoadTargets(e); err == nil || !strings.Contains(err.Error(), file) {
 		t.Errorf("without the file: %v", err)
 	}
-	for _, c := range []struct{ body, claude, space string }{
-		{`{"agentPlans": {"claudePage": "https://claude.ai/artifact/XrwFbuUrFW9ctBGqveAFqq", "spacePage": "page_0123abcd"}}`,
-			"https://claude.ai/artifact/XrwFbuUrFW9ctBGqveAFqq", "page_0123abcd"},
-		{`{"agentPlans": {"claudePage": "https://claude.ai/code/artifact/0b7f5c1e-1d2a-4c3b-9e8f-123456789abc", "spacePage": null}}`,
-			"https://claude.ai/code/artifact/0b7f5c1e-1d2a-4c3b-9e8f-123456789abc", ""},
-		{`{"agentPlans": {"claudePage": null, "spacePage": "page_x"}}`, "", "page_x"},
-		{`{"plans": {}}`, "", ""},
+	for _, c := range []struct{ body, space string }{
+		{`{"agentPlans": {"spacePage": "page_0123abcd"}}`, "page_0123abcd"},
+		{`{"agentPlans": {"spacePage": null}}`, ""},
+		{`{"plans": {}}`, ""},
 	} {
 		os.WriteFile(file, []byte(c.body), 0o600)
-		if got, err := LoadTargets(e); got.ClaudePage != c.claude || got.SpacePage != c.space || err != nil {
+		if got, err := LoadTargets(e); got.SpacePage != c.space || err != nil {
 			t.Errorf("%s: %+v %v", c.body, got, err)
 		}
 	}
-	for _, body := range []string{`{"agentPlans": {"claudePage": "https://claude.ai/artifact/X/../../other"}}`,
-		`{"agentPlans": {"claudePage": "https://claude.ai/artifact/X?y"}}`, `{"agentPlans": {"claudePage": "http://claude.ai/artifact/X"}}`,
-		`{"agentPlans": {"claudePage": "https://claude.ai.example.com/artifact/X"}}`, `{"agentPlans": {"claudePage": "https://claude.ai/artifact/"}}`,
-		`{"agentPlans": {"claudePage": "https://claude.ai/artifact/X "}}`, `{"agentPlans": {"claudePage": ""}}`,
-		`{"agentPlans": {"spacePage": "page/../x"}}`, `{"agentPlans": {"spacePage": ""}}`,
-		`not json`, `{"agentPlans": {"claudePage": ["x"]}}`} {
+	for _, body := range []string{`{"agentPlans": {"spacePage": "page/../x"}}`, `{"agentPlans": {"spacePage": ""}}`,
+		`not json`, `{"agentPlans": {"spacePage": ["x"]}}`} {
 		os.WriteFile(file, []byte(body), 0o600)
 		if got, err := LoadTargets(e); got != (Targets{}) || err == nil {
 			t.Errorf("%s: %+v %v", body, got, err)

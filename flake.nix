@@ -2079,12 +2079,12 @@
             | select(. as $n | $d | any(.serverName == $n)) | "kept connector is denied: \(.)"'
           # The shell commands that run outside the sandbox, each without a
           # prompt, are these and no other: the waits a session leaves in
-          # the background, agent-plan own, codex queue and plan-dash's
-          # mirror commands. Whatever else needs the operator's login, the
+          # the background, agent-plan own, codex queue and plan-dash
+          # snapshot. Whatever else needs the operator's login, the
           # plans directory, .git/worktrees or the Emacs server is an
           # agent_ops tool.
           check '["agent-plan own *", "agent-plan sign-result *", "agent-pr wait *", "codex queue *",
-              "plan-dash claim *", "plan-dash release *", "plan-dash snapshot *"] as $want
+              "plan-dash snapshot *"] as $want
             | .sandbox.excludedCommands as $excluded
             | [.permissions.allow[] | select(startswith("Bash(")) | ltrimstr("Bash(") | rtrimstr(")")] as $allowed
             | (($want - $excluded)[] | "not excluded from the sandbox: \(.)"),

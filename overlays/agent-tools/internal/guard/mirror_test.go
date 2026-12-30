@@ -59,8 +59,8 @@ func TestMirrorBoundary(t *testing.T) {
 			}
 		}
 	})
-	t.Run("subagent cannot prepare or claim", func(t *testing.T) {
-		for _, cmd := range []string{"plan-dash snapshot", "plan-dash claim", "plan-dash release", "sh -c 'plan-dash snapshot --open'"} {
+	t.Run("subagent cannot prepare", func(t *testing.T) {
+		for _, cmd := range []string{"plan-dash snapshot", "sh -c 'plan-dash snapshot PLAN'"} {
 			args, _ := json.Marshal(map[string]string{"command": cmd})
 			if reason := judgeInput(ctx, input{ToolName: "Bash", ToolInput: args, AgentID: "child", SessionID: "main", Cwd: root}, baseline); reason == "" {
 				t.Errorf("subagent mutation allowed: %s", cmd)
@@ -77,13 +77,6 @@ func TestMirrorBoundary(t *testing.T) {
 func TestArtifactMirrorScope(t *testing.T) {
 	ctx, root := fakeHome(t)
 	ctx = bake(t, ctx, filepath.Join(root, "config"), filepath.Join(root, "state"))
-	config := filepath.Join(root, "config", "agent-tools", "config.json")
-	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(config, []byte(`{"agentPlans":{"claudePage":"https://claude.ai/artifact/aggregate"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("CODEX_THREAD_ID", "")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "owner")
 	judgeArtifact := func(raw string, session string) string {
@@ -137,7 +130,7 @@ func TestArtifactMirrorScope(t *testing.T) {
 		t.Fatalf("unrelated receipt altered pending mirror: %+v %v", pending, err)
 	}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "other")
-	for _, url := range []string{"https://claude.ai/artifact/mirror", "https://claude.ai/code/artifact/mirror", "https://CLAUDE.ai/artifact/%6dirror/?x=y#z", "https://claude.ai/artifact/aggregate"} {
+	for _, url := range []string{"https://claude.ai/artifact/mirror", "https://claude.ai/code/artifact/mirror", "https://CLAUDE.ai/artifact/%6dirror/?x=y#z"} {
 		raw, _ := json.Marshal(map[string]any{"url": url, "file_path": "/tmp/ordinary.html"})
 		if reason := judgeArtifact(string(raw), "other"); reason == "" {
 			t.Errorf("cross-session mirror target allowed: %s", url)

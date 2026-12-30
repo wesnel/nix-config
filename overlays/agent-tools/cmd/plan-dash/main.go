@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/wesnel/agent-tools/internal/cli"
 	"github.com/wesnel/agent-tools/internal/env"
@@ -17,24 +18,20 @@ const usage = `plan-dash: read-only mirrors of the plans.
   snapshot [PLAN]  prepare the current session's read-only plan mirror;
                    without PLAN, require one exact session match. Print
                    the immutable HTML file, digest and owned destination.
-  snapshot --open prepare the aggregate for the Claude aggregate's owner:
-                   each plan with the items agent-plan open lists for it,
-                   the oldest collapsed to counts until the page fits
-                   256 KiB, and left out where all collapsed do not.
-  refresh          prepare the aggregate as snapshot --open does and update
-                   the configured Space page under one local lock. Uses no
+  refresh          prepare the global page and update the configured Space
+                   page with it under one local lock. The page holds each
+                   plan with the items agent-plan open lists for it, the
+                   oldest collapsed to counts until the page fits 256 KiB,
+                   and left out where all collapsed do not. Uses no
                    model turn or GitHub status lookup; bounded and safe to
                    retry unless a prior publication outcome needs
                    reconciliation. Prints its result as one line, with
                    the page's bytes and revision, only when it differs
                    from the last, which refresh.json in
-                   $XDG_STATE_HOME/agent-plans keeps;
-                   an unchanged failure prints nothing and still exits 1.
+                   $XDG_STATE_HOME/agent-plans keeps, or cannot be
+                   kept there. An unchanged failure still exits 1.
                    While another refresh holds the lock it prints nothing
                    and keeps refresh.json.
-  claim            claim the configured Claude aggregate for this session.
-  release          release this session's aggregate claim after confirmed
-                   completion. An uncertain write keeps its claim.
   remind           lifecycle hook: remind an owning session at checkpoints.
   record           post-tool hook: record only a matched native publication
                    receipt. Not a command for sessions to invoke directly.
@@ -50,17 +47,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
-	if len(args) >= 1 && args[0] == "snapshot" && len(args) <= 2 {
-		return snapshot(ctx, args[1:], stdout, stderr)
+	if len(args) == 2 && args[0] == "snapshot" && !strings.HasPrefix(args[1], "-") {
+		return snapshot(ctx, args[1], stdout, stderr)
 	}
 	if len(args) == 1 {
 		switch args[0] {
+		case "snapshot":
+			return snapshot(ctx, "", stdout, stderr)
 		case "refresh":
 			return refresh(ctx, stdout, stderr)
-		case "claim":
-			return mirrorClaim(ctx, false, stdout, stderr)
-		case "release":
-			return mirrorClaim(ctx, true, stdout, stderr)
 		case "remind":
 			return mirrorRemind(ctx, os.Stdin, stdout)
 		case "record":

@@ -5,14 +5,13 @@ description: Publish a session’s hosted plan view when its plan is created, me
 
 # Plan mirrors
 
-Run `plan-dash snapshot`, `plan-dash claim` and `plan-dash release`
-as bare commands in separate shell calls, with the session’s worktree as
-the tool’s working directory. Pass paths as arguments; use no wrapper,
-environment override, pipe, redirection or chained command. Claude’s
-narrow exclusions run these commands outside its sandbox. In Codex set
-`sandbox_permissions: "require_escalated"`; the installed command rules
-approve these three prefixes while mirror state stays outside writable
-roots. An absent rule or an explicit refusal remains a boundary to report.
+Run `plan-dash snapshot` as a bare command in a shell call of its own, with
+the session’s worktree as the tool’s working directory. Pass paths as
+arguments; use no wrapper, environment override, pipe, redirection or
+chained command. Claude’s narrow exclusion runs it outside its sandbox. In
+Codex set `sandbox_permissions: "require_escalated"`; the installed command
+rule approves this prefix while mirror state stays outside writable roots.
+An absent rule or an explicit refusal remains a boundary to report.
 
 ## Session view
 
@@ -54,7 +53,7 @@ snapshot’s page, block and hash, including when replacing a view.
 ### Artifact
 
 Call Artifact with `{file_path: file}`.
-When the snapshot has a bound or configured `page`, also supply
+When the snapshot has a bound `page`, also supply
 `url: page`; omit it for initial session creation. The guard also admits
 `action: "publish"`, `capabilities: {}` and an `icon` of 1 to 40
 lowercase ASCII letters (`plan`, not `to-do`), and refuses every other
@@ -68,28 +67,12 @@ The generated file is publication input. A local file or a separate static
 output does not complete a hosted mirror update. When native tools are
 unavailable, report the mirror as pending and keep working on the plan.
 
-## Aggregate views
+## Global page
 
-The Space aggregate has one writer: `plan-dash refresh`, run by the Mac
-watcher against the configured `spacePage`. Session views use their own
-bindings. Leave the aggregate Space block to refresh.
+The page of all open plan items has one writer, `plan-dash refresh`, which
+the Mac’s launchd watcher runs with no session involved. Publish only
+session views, and leave the global page to it.
 
-For the configured Claude aggregate:
-
-1. Run `plan-dash claim`. Continue only for `status: claimed`; `busy`
-   leaves publication to the recorded owner.
-2. Run `plan-dash snapshot --open`, then publish with the Artifact
-   arguments above, including the claim’s configured `page` as `url`.
-3. Only after confirmed success, run `plan-dash release`. A failed or
-   unknown result leaves the claim in place for reconciliation. Claims
-   never expire automatically; check the hosted artifact and resolve the
-   uncertain operation before releasing or retrying.
-
-An unconfigured aggregate target needs operator bootstrap: the operator
-creates the destination, sets its artifact URL or Space page ID in
-`wgn.home.llm.agentPlans.claudePage` or `spacePage`, then activates.
-Verify the destination’s audience before publication: embedded HTML follows
-the target’s sharing settings.
-Report aggregate publication as pending until that is complete. Session
-page creation grants only a session binding. The host’s watcher refreshes
-the configured hosted page; it does not create or host that page.
+Its destination is the operator’s to change: they create a Space page,
+check who can see it, since the embedded HTML follows that page’s sharing
+settings, set `wgn.home.llm.agentPlans.spacePage` to its ID and activate.
