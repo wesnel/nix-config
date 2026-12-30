@@ -111,43 +111,16 @@ var sandboxRefusals = []string{": Operation not permitted", ": Read-only file sy
 // returns the line naming the fix, or "" when no line holds such a refusal
 // or there is no worktree to enter: NAME is none git knows, as when `git
 // worktree add` was refused, or its .git file is gone, as when `git
-// worktree remove` was refused after deleting it. The worktree's path comes
-// from the gitdir file git keeps for it, since NAME need not be the
-// worktree's directory's name.
+// worktree remove` was refused after deleting it.
 func worktreeRefusal(text, cwd string) string {
-	const marker = "/.git/worktrees/"
 	for _, line := range strings.Split(text, "\n") {
-		at := strings.Index(line, marker)
-		if at < 0 || !slices.ContainsFunc(sandboxRefusals, func(refusal string) bool {
-			return strings.Contains(line[at:], refusal)
-		}) {
-			continue
-		}
-		// git quotes a lock's path, which may hold spaces; an unquoted path
-		// ends at a space.
-		main := line[strings.LastIndexAny(line[:at], " '\"")+1 : at]
-		if q := strings.LastIndexAny(line[:at], "'\""); q >= 0 && filepath.IsAbs(line[q+1:at]) &&
-			strings.IndexByte(line[at:], line[q]) >= 0 {
-			main = line[q+1 : at]
-		}
-		name := line[at+len(marker):]
-		if end := strings.IndexAny(name, "/'\": "); end >= 0 {
-			name = name[:end]
-		}
-		if !filepath.IsAbs(main) || name == "" {
+		main, name := refusedWorktree(line)
+		if name == "" {
 			continue
 		}
 		gitDir := filepath.Join(main, ".git", "worktrees", name)
-		dotGit, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
-		if err != nil {
-			continue
-		}
-		// git writes the path relative to gitDir under worktree.useRelativePaths.
-		worktree := filepath.Dir(strings.TrimSpace(string(dotGit)))
-		if !filepath.IsAbs(worktree) {
-			worktree = filepath.Join(gitDir, worktree)
-		}
-		if _, err := os.Stat(filepath.Join(worktree, ".git")); err != nil {
+		worktree := existingWorktree(gitDir)
+		if worktree == "" {
 			continue
 		}
 		if own := linkedWorktreeAdmin(cwd); own != "" && own != gitDir {
@@ -163,6 +136,55 @@ func worktreeRefusal(text, cwd string) string {
 			gitDir, shellQuote(main), worktree)
 	}
 	return ""
+}
+
+// refusedWorktree is the MAIN, an absolute path, and the NAME of the
+// MAIN/.git/worktrees/NAME that line says the sandbox refused a write
+// under, or both "" when it says no such thing.
+func refusedWorktree(line string) (main, name string) {
+	const marker = "/.git/worktrees/"
+	at := strings.Index(line, marker)
+	if at < 0 || !slices.ContainsFunc(sandboxRefusals, func(refusal string) bool {
+		return strings.Contains(line[at:], refusal)
+	}) {
+		return "", ""
+	}
+	// git quotes a lock's path, which may hold spaces; an unquoted path
+	// ends at a space.
+	main = line[strings.LastIndexAny(line[:at], " '\"")+1 : at]
+	if q := strings.LastIndexAny(line[:at], "'\""); q >= 0 && filepath.IsAbs(line[q+1:at]) &&
+		strings.IndexByte(line[at:], line[q]) >= 0 {
+		main = line[q+1 : at]
+	}
+	name = line[at+len(marker):]
+	if end := strings.IndexAny(name, "/'\": "); end >= 0 {
+		name = name[:end]
+	}
+	if !filepath.IsAbs(main) || name == "" {
+		return "", ""
+	}
+	return main, name
+}
+
+// existingWorktree is the path of the worktree whose git directory is
+// gitDir, or "" when git keeps none there or its .git file is gone. The path
+// comes from the gitdir file git keeps, since gitDir's name need not be the
+// worktree's directory's name.
+func existingWorktree(gitDir string) string {
+	dotGit, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return ""
+	}
+	// git writes the path relative to gitDir under worktree.useRelativePaths.
+	worktree := filepath.Dir(strings.TrimSpace(string(dotGit)))
+	if !filepath.IsAbs(worktree) {
+		worktree = filepath.Join(gitDir, worktree)
+	}
+	//nolint:gosec // the path git's own gitdir file names, only checked to exist.
+	if _, err := os.Stat(filepath.Join(worktree, ".git")); err != nil {
+		return ""
+	}
+	return worktree
 }
 
 // linkedWorktreeAdmin is the git directory of the linked worktree holding
