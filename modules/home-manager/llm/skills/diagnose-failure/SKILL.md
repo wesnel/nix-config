@@ -23,13 +23,12 @@ or crash, not a similar one. It is ready when:
 
 Ways to build one, the first that fits:
 
-- A test at the seam the report names: `go test -run 'TestName$' ./pkg`,
-  or an ERT test in a test Emacs.
+- A test at the seam the report names.
 - The command on a fixture, its output compared with `diff` against the
   output expected.
 - A good and a bad revision compared: `nix build` of each and `diff -r`,
   `nix eval` of the option at each, or `git bisect run CMD` between them.
-- An input-shaped failure: `go test -fuzz`, seeded with the reported input.
+- An input-shaped failure: a fuzz test, seeded with the reported input.
 - A flaky failure: raise its rate until it is reliable, with
   `go test -count=200 -race -cpu 1,4 -run ...` or under load, and record the
   rate.
@@ -37,8 +36,7 @@ Ways to build one, the first that fits:
   `-count=10` and `benchstat`, or `hyperfine`.
 
 Log the command as the step's evidence. A secret it needs comes from the
-environment by name, never written into the command, and a report quotes
-only the output lines that show the symptom.
+environment by name.
 
 If no such command can be built, stop. Ask with `agent-plan ask` for what
 would make one possible (access to an environment, a captured log or
@@ -77,9 +75,6 @@ Some failures put one hypothesis first:
   for syscall failures, CPU or waiting time, native program state, and
   privileged Linux probes in the isolated debugging guest. Record the
   observation, or why those tools cannot expose it, before adding logs.
-  For Emacs Lisp use `edebug` in an isolated batch/test environment; for
-  Nix evaluation use `nix repl`. Where logging is needed, log at the
-  boundaries that tell the hypotheses apart.
 - Mark every temporary log line `DEBUG-` and four hex digits chosen for this
   diagnosis, so `git grep` on the marker finds them all. Nothing carrying
   the marker is committed.

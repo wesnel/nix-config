@@ -6,7 +6,7 @@ description: Checklist for tests that can fail and say why. Load before writing,
 # Tests that can fail
 
 A test is worth its upkeep only if some plausible change to the code turns it
-red, and the failure points at what broke. Everything below follows from that.
+red, and the failure points at what broke.
 
 ## Before writing one
 
@@ -14,8 +14,7 @@ red, and the failure points at what broke. Everything below follows from that.
   "an expired token is rejected", not "`validate` calls `checkExpiry`".
 - Name the one-line change to the code that would make the test fail. If
   there is none, the test checks nothing; write a different one.
-- Find the existing tests for the same code and follow their layout, helpers
-  and naming. Extend a table of cases before starting a new file.
+- Extend the existing tests for the same code before starting a new file.
 
 ## What to assert
 
@@ -43,8 +42,6 @@ red, and the failure points at what broke. Everything below follows from that.
   and just outside a limit; the first failure path. Inputs that exercise the
   same path add run time, not coverage.
 - Name each case after the behaviour, so a failure reads as a sentence.
-- Do not test the language, the standard library or a dependency. Test what
-  this code does with them.
 
 ## The real thing first
 
@@ -87,9 +84,6 @@ red, and the failure points at what broke. Everything below follows from that.
   `HTTPS_PROXY` at a server of its own that refuses every connection, with
   `NO_PROXY` naming localhost, so a request that escapes the stand-ins fails
   instead of reaching the internet. In Go this is `TestMain`.
-- When reviewing, a test that reaches the network, writes outside what it
-  set up, or passes only because something is unreachable or absent is a
-  finding.
 
 ## Test first
 
@@ -98,32 +92,21 @@ red, and the failure points at what broke. Everything below follows from that.
   and see it fail for the reason you expect: an assertion about the missing
   behaviour, not a compile error or a missing fixture. Then change the code
   until it passes.
-- Work in vertical slices: one test, then the code that passes it, then the
-  next test. Each slice shapes the next, which tests written all at once
-  ahead of the code cannot. Each is a unit as the `verifiable-steps` skill
-  says.
-- Keep both runs as evidence: the failing output, or its key lines, and the
-  passing run. Both go in your final report and in what you hand a
-  coordinator. A pull request description still names only what a reviewer
-  cannot see from CI.
+- One test, then the code that passes it, then the next test, each a unit as
+  the `verifiable-steps` skill says.
+- Keep the key lines of both runs, failing and passing, for your report.
 - The failing stage is never committed. The test lands in the same commit as
   the code it covers.
 - Once committed, show the red run again with `git red-check` where it is
   installed: `git red-check` for HEAD, `git red-check --fixups BASE..HEAD`
-  for a branch's fixups. In a throwaway checkout it runs the tests without
-  the commit's other changes, where they must fail, and with them, where
-  they must pass. Exit 0 is that evidence. Exit 3 means the tests pass
+  for a branch's fixups. Exit 0 is that evidence. Exit 3 means the tests pass
   without the change or fail with it: fix the tests. Exit 4 means the
-  evidence is missing or weak (no test files changed, only test files
-  changed, or the tests failed without the change only to build, or with no
-  build command to say whether they built): say which in the report rather
-  than claim a red run. Where the operator has configured no settings for the
-  repository, pass `--test`, `--build` and `--test-files`, as for a Go
-  module:
+  evidence is missing or weak: say why in the report rather than claim a red
+  run. Where the operator has configured no settings for the repository, pass
+  `--test`, `--build` and `--test-files`, as for a Go module:
   `git red-check --test 'go test {packages}' --build 'go vet {packages}' --test-files '**/*_test.go' HEAD`.
 - For a bug, write the test from the symptom the report describes (the wrong
-  output, the crash, the lost write), not from the line that changed. The
-  next regression may come from somewhere else.
+  output, the crash, the lost write), not from the line that changed.
 - A pure refactor changes no tests: the existing ones pass before and after,
   unchanged. If one has to change, the behaviour changed, and this section
   applies.
@@ -139,43 +122,33 @@ red, and the failure points at what broke. Everything below follows from that.
   a channel, a callback, a hook, an event in its output. If it gives none,
   add one; a test that needs it is a caller that needs it. Drive time with an
   injected clock.
-- Assume nothing about how long anything takes: a test passes on a slow,
-  loaded host. It asserts no real duration, tunes no delay and measures no
-  elapsed time; time the test itself controls, through an injected clock or a
-  deadline it reads without waiting for it, is fine. A timeout exists only to
-  fail a test that is truly deadlocked, so set it in minutes, far above any
-  run's length.
+- A test passes on a slow, loaded host: it asserts no real duration, tunes
+  no delay and measures no elapsed time. A timeout exists only to fail a test
+  that is truly deadlocked, so set it in minutes, far above any run's length.
 - Each test sets up what it needs and leaves nothing behind. None depends on
   another having run first; they pass alone, in any order and in parallel.
   Share setup only when it is too slow to repeat and read-only once built,
   and say so where it is defined.
-- Each test shares no mutable state with another, so each is safe to run in
-  parallel (`t.Parallel()` in Go). Process-wide state is shared: environment
-  variables, the working directory, signal dispositions, the umask and
-  package-level variables. A test changes none of them. Code under test takes
-  the environment, working directory and clock it uses as parameters (a value
-  carried in the call's context counts), and the test passes values of its
-  own. In Go, `t.Setenv`, `t.Chdir` and
-  `os.Setenv` in a test, and a test that cannot call `t.Parallel()`, are
-  findings. Where code reads the process environment itself, change it to
-  take one. A test of a process-level behaviour, such as signal handling or a
-  `main` function, runs the program as a child process with an environment
-  of its own.
-- Seed or inject every source of randomness, time and environment the
-  result depends on.
+- A test changes no process-wide state: environment variables, the working
+  directory, signal dispositions, the umask and package-level variables.
+  Code under test takes the environment, working directory and clock it uses
+  as parameters (a value carried in the call's context counts); where it
+  reads them itself, change it. In Go, `t.Setenv`, `t.Chdir` and `os.Setenv`
+  in a test, and a test that cannot call `t.Parallel()`, are findings. A test
+  of a process-level behaviour, such as signal handling or a `main`
+  function, runs the program as a child process.
+- Seed or inject every source of randomness the result depends on.
 
 ## Before finishing
 
 - For each new or changed test that did not fail first, make the one-line
-  change you named, run the test, and see it fail for the reason you
-  expected. Then restore the code. A test that passes on its first run has
-  not yet shown it can fail.
+  change you named, see the test fail for the reason you expected, and
+  restore the code.
 - For each branch and error path the change adds, name the one-line mutant
   of it that a test fails on. A path no test fails for is untested. Run a
   mutant of a file the test opens at run time (a fixture, a workflow) in a
   copy of the tree: `go test -overlay` replaces only compiled sources.
-- While working, run the fast checks after each step: the build, the
-  vetter or linter, the package's own tests. Run the whole suite at the end,
-  not only the new tests.
-- When reviewing someone else's tests, apply the same checks and name any
-  test that cannot fail, with the change it misses.
+- Run the build, the linter and the package's own tests after each step, and
+  the whole suite at the end.
+- When reviewing someone else's tests, every rule above broken is a finding;
+  name any test that cannot fail, with the change it misses.

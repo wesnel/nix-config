@@ -6,10 +6,8 @@ tools: Bash
 
 # Checking Emacs Lisp with a batch Emacs
 
-A sandboxed command reaches no Emacs daemon, the operator's or one of its
-own, so every check of Emacs Lisp runs in a batch Emacs that exits when it
-is done: `emacs -Q --batch` with an init directory of its own. The guard
-lets `emacs` run only that way.
+Every check of Emacs Lisp runs in `emacs -Q --batch` with an init directory
+of its own.
 
 ## The directory
 
@@ -96,8 +94,6 @@ fails and when none ran, since no test run means the load found none.
 
 ## Rules
 
-- `emacs` only as `emacs -Q --batch` (or `--script`) with
-  `--init-directory`, never a daemon or an interactive Emacs.
 - Write `--eval` elisp across indented lines inside single quotes, which
   pass it unchanged in bash and in fish as long as it contains no `'` and
   no `\`. Write `(quote x)` for `'x`. Elisp that needs either character
