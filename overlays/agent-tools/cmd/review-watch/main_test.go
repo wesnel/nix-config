@@ -56,7 +56,7 @@ func newHost(t *testing.T) *host {
 	}))
 	t.Cleanup(server.Close)
 	h.write(filepath.Join(dir, "config", "agent-tools", "config.json"), map[string]any{
-		"reviewWatch": map[string]any{"organizations": []string{"ngrok-private"}},
+		"reviewWatch": map[string]any{"repositories": []string{"ngrok-private/agent"}},
 		"agentSpawn":  map[string]any{"socket": dir + "/s", "emacsclient": "/b/emacsclient", "claude": "/b/claude", "codex": "/b/codex"}})
 	h.ctx = gh.WithAPI(env.With(t.Context(), env.New(dir, append(
 		hostpaths.TestBaked(filepath.Join(dir, "config"), filepath.Join(dir, "state")),
@@ -163,7 +163,7 @@ func TestRun(t *testing.T) {
 		t.Parallel()
 		h := newHost(t)
 		path := repos.Path(env.From(h.ctx))
-		h.write(path, map[string]any{"reviewWatch": map[string]any{"organizations": []string{}}})
+		h.write(path, map[string]any{"reviewWatch": map[string]any{"repositories": []string{}}})
 		h.run(2, "", "poll")
 		if stdout, _ := h.run(3, "", "status"); !strings.Contains(stdout, path) {
 			t.Errorf("status is %q, want the configuration named", stdout)

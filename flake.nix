@@ -752,14 +752,15 @@
           touch $out
         '';
 
-      # devbox's review watcher acts in ngrok-private alone, and no allowlist
-      # that is empty or missing evaluates. Its timer runs the poll that
-      # devbox's agent-tools holds, whose sessions start in the Emacs that
-      # devbox's own service runs. Such a session is denied every command
-      # devbox's Claude Code runs outside the sandbox. review-watch, unbaked
-      # and switched off so that it reaches neither GitHub nor Emacs, polls
-      # with the config.json devbox writes. devbox's configuration builds
-      # x86_64-linux derivations, so only that system has this check.
+      # devbox's review watcher acts in ngrok-private/ngrok-agent alone, and
+      # no allowlist that is empty or names an organization evaluates. Its
+      # timer runs the poll that devbox's agent-tools holds, whose sessions
+      # start in the Emacs that devbox's own service runs. Such a session is
+      # denied every command devbox's Claude Code runs outside the sandbox.
+      # review-watch, unbaked and switched off so that it reaches neither
+      # GitHub nor Emacs, polls with the config.json devbox writes. devbox's
+      # configuration builds x86_64-linux derivations, so only that system has
+      # this check.
       checks.${
         if system == "x86_64-linux"
         then "review-watch"
@@ -769,12 +770,12 @@
         home = self.homeConfigurations.devbox;
         devbox = home.config;
         units = devbox.systemd.user;
-        evaluates = organizations:
+        evaluates = repositories:
           (builtins.tryEval (builtins.deepSeq
             (home.extendModules {
-              modules = [{wgn.home.review-watch.organizations = lib.mkForce organizations;}];
+              modules = [{wgn.home.review-watch.repositories = lib.mkForce repositories;}];
             })
-            .config.wgn.home.review-watch.organizations
+            .config.wgn.home.review-watch.repositories
             true))
           .success;
         denied =
@@ -793,8 +794,8 @@
       in
         assert lib.assertMsg (unsandboxed == [])
         "review-watch: a review session may run these outside the sandbox; deny them in internal/reviewwatch/session.go: ${toString unsandboxed}";
-        assert lib.assertMsg (evaluates ["ngrok-private"] && !evaluates [] && !evaluates ["ngrok-private/repo"])
-        "review-watch: an empty organization allowlist, or one naming a repository, evaluates";
+        assert lib.assertMsg (evaluates ["ngrok-private/ngrok-agent"] && !evaluates [] && !evaluates ["ngrok-private"])
+        "review-watch: an empty repository allowlist, or one naming an organization, evaluates";
         assert lib.assertMsg (lib.toList units.services.review-watch.Service.ExecStart == ["${lib.getExe' devbox.wgn.home.llm.agentTools "review-watch"} poll"])
         "review-watch: its service does not run devbox's own review-watch poll";
         assert lib.assertMsg (units.timers.review-watch.Timer.OnCalendar == "*:0/5" && builtins.elem "timers.target" units.timers.review-watch.Install.WantedBy)
@@ -811,8 +812,8 @@
             AGENT_TOOLS_CONFIG = devbox.xdg.configFile."agent-tools/config.json".source;
           } ''
             export HOME=$TMPDIR/home
-            jq -e '.reviewWatch.organizations == ["ngrok-private"]' "$AGENT_TOOLS_CONFIG" >/dev/null || {
-              echo "review-watch: devbox's allowlist is not ngrok-private alone:" >&2
+            jq -e '.reviewWatch.repositories == ["ngrok-private/ngrok-agent"]' "$AGENT_TOOLS_CONFIG" >/dev/null || {
+              echo "review-watch: devbox's allowlist is not ngrok-private/ngrok-agent alone:" >&2
               jq .reviewWatch "$AGENT_TOOLS_CONFIG" >&2
               exit 1
             }

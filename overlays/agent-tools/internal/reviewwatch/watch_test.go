@@ -73,7 +73,8 @@ type world struct {
 	spawnErr error
 }
 
-func newWorld(t *testing.T) *world {
+// newWorld watches repo, and others where given, with a clone of repo alone.
+func newWorld(t *testing.T, others ...string) *world {
 	t.Helper()
 	home := t.TempDir()
 	// The seconds are ones a review record, which keeps minutes, drops.
@@ -84,7 +85,7 @@ func newWorld(t *testing.T) *world {
 		"HOME="+home, "PATH="+os.Getenv("PATH"), "GH_TOKEN=test-token")
 	x.ctx = gh.WithAPI(env.With(git.Fake(t.Context(), x.git), env.New(home, vars...)), server.URL)
 	x.w = Watcher{
-		Config: Config{Organizations: []string{"ngrok-private"}},
+		Config: configured(t, append([]string{repo}, others...)...),
 		Now:    func() time.Time { return x.now },
 		Prepare: func(_ context.Context, j Job) (Ready, error) {
 			if x.prepare == nil {
@@ -292,11 +293,11 @@ func TestPoll(t *testing.T) {
 	one := []request{{repo: repo, number: 7, head: head}}
 	two := append(slices.Clone(one), request{repo: repo, number: 8, head: head2})
 
-	t.Run("asks for open requests of the operator in the organization", func(t *testing.T) {
+	t.Run("asks for open requests of the operator in the repositories", func(t *testing.T) {
 		t.Parallel()
-		x := newWorld(t)
+		x := newWorld(t, "ngrok-private/new")
 		x.poll()
-		if want := []string{"is:pr is:open archived:false review-requested:@me org:ngrok-private"}; !slices.Equal(x.asked, want) {
+		if want := []string{"is:pr is:open archived:false review-requested:@me repo:ngrok-private/agent repo:ngrok-private/new"}; !slices.Equal(x.asked, want) {
 			t.Fatalf("searched %q, want %q", x.asked, want)
 		}
 	})
@@ -309,7 +310,6 @@ func TestPoll(t *testing.T) {
 		}
 	})
 	for _, bad := range []request{
-		{repo: "ngrok-private/..", number: 7, head: head},
 		{repo: repo, number: 0, head: head},
 		{repo: repo, number: 7, head: "--upload-pack=x"},
 	} {
@@ -342,22 +342,22 @@ func TestPoll(t *testing.T) {
 		x.after(time.Second)
 		x.wantStarted(name+" aaaa", repo+"#8 bbbb")
 	})
-	t.Run("ignores another organization GitHub returns", func(t *testing.T) {
+	t.Run("ignores another repository GitHub returns", func(t *testing.T) {
 		t.Parallel()
 		x := newWorld(t)
-		x.clone("elsewhere/agent", "https://github.com/elsewhere/agent.git")
+		x.clone("ngrok-private/other", "https://github.com/ngrok-private/other.git")
 		x.clone("Ngrok-Private/agent", "https://github.com/ngrok-private/agent.git")
-		x.open = []request{{repo: "elsewhere/agent", number: 1, head: head}, {repo: "Ngrok-Private/agent", number: 7, head: head}}
+		x.open = []request{{repo: "ngrok-private/other", number: 1, head: head}, {repo: "Ngrok-Private/agent", number: 7, head: head}}
 		x.poll()
 		s := x.after(Settle)
 		x.wantStarted("Ngrok-Private/agent#7 aaaa")
 		if len(s.PRs) != 1 {
-			t.Fatalf("remembered %v, want the allowed organization's alone", slices.Collect(maps.Keys(s.PRs)))
+			t.Fatalf("remembered %v, want the allowed repository's alone", slices.Collect(maps.Keys(s.PRs)))
 		}
 	})
 	t.Run("skips a repository with no clone until it has one", func(t *testing.T) {
 		t.Parallel()
-		x := newWorld(t)
+		x := newWorld(t, "ngrok-private/new")
 		x.open = []request{{repo: "ngrok-private/new", number: 1, head: head}}
 		x.poll()
 		s := x.after(Settle)
@@ -372,7 +372,7 @@ func TestPoll(t *testing.T) {
 	})
 	t.Run("skips a directory that is another repository's clone", func(t *testing.T) {
 		t.Parallel()
-		x := newWorld(t)
+		x := newWorld(t, "ngrok-private/fork")
 		x.clone("ngrok-private/fork", "https://github.com/wesnel/fork.git")
 		x.open = []request{{repo: "ngrok-private/fork", number: 1, head: head}}
 		x.poll()
@@ -609,7 +609,7 @@ func TestPoll(t *testing.T) {
 	})
 	t.Run("skips a directory that is no repository", func(t *testing.T) {
 		t.Parallel()
-		x := newWorld(t)
+		x := newWorld(t, "ngrok-private/empty")
 		x.open = append(slices.Clone(one), request{repo: "ngrok-private/empty", number: 1, head: head2})
 		if err := os.MkdirAll(filepath.Join(env.From(x.ctx).Get("HOME"), "git", "github.com", "ngrok-private", "empty"), 0o700); err != nil {
 			t.Fatal(err)
@@ -619,7 +619,7 @@ func TestPoll(t *testing.T) {
 	})
 	t.Run("reviews the others where one clone cannot be read, and names it", func(t *testing.T) {
 		t.Parallel()
-		x := newWorld(t)
+		x := newWorld(t, "ngrok-private/broken")
 		x.open = append(slices.Clone(one), request{repo: "ngrok-private/broken", number: 1, head: head2})
 		x.clone("ngrok-private/broken", "")
 		for range 2 {

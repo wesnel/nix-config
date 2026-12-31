@@ -44,7 +44,7 @@
 
         review-watch = {
           enable = true;
-          organizations = ["ngrok-private"];
+          repositories = ["ngrok-private/ngrok-agent"];
         };
 
         zellij.enable = true;
