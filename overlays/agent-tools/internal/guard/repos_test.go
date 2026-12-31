@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,8 +40,8 @@ type repo struct {
 	// remoteHeads is what `git for-each-ref --format=%(symref)
 	// refs/remotes/*/HEAD` prints: the default branch of each remote.
 	remoteHeads string
-	// remotes are the URL of each remote, by its name.
-	remotes map[string]string
+	// origin is the URL of the remote origin, or "" for no remote.
+	origin string
 	// subjects are the subject of each commit, by its object ID.
 	subjects map[string]string
 	// stepTrailers are the values of the Plan-Step trailers closing each
@@ -270,7 +269,7 @@ func reposAnswer(t *testing.T, repos []*repo, replies ...gittest.Reply) git.Answ
 		}
 		w, inGitDir := worktreeAt(repos, where)
 		if w == nil {
-			return gittest.Script(t, outsideReplies(args)...)(dir, env, stdin, args)
+			return gittest.Script(t, outsideReplies()...)(dir, env, stdin, args)
 		}
 		return gittest.Script(t, gittest.Over(w.replies, w.usualReplies(inGitDir, args))...)(dir, env, stdin, args)
 	}
@@ -323,9 +322,7 @@ func (w *worktree) usualReplies(inGitDir bool, args []string) []gittest.Reply {
 		{Args: []string{"config", "--get-regexp"}, Code: 1},
 		{Args: []string{"config", "-f"}, Code: 1},
 	}
-	// Before `remote`, which shadows `remote get-url`.
 	replies = append(replies, w.historyReplies(args)...)
-	replies = append(replies, w.repo.remoteReplies(args)...)
 	if inGitDir {
 		workTree := "fatal: this operation must be run in a work tree\n"
 		return append(replies,
@@ -333,21 +330,6 @@ func (w *worktree) usualReplies(inGitDir bool, args []string) []gittest.Reply {
 			gittest.Reply{Args: []string{"status"}, Stderr: workTree, Code: 128})
 	}
 	return append(replies, reply(w.top+"\n", "rev-parse", "--show-toplevel"), reply("", "status", "--porcelain"))
-}
-
-// remoteReplies are what git says of r's remotes: `git remote` lists their
-// names, sorted, and `git ls-remote --get-url [NAME]` prints the URL of
-// NAME, or of origin without one.
-func (r *repo) remoteReplies(args []string) []gittest.Reply {
-	names := slices.Sorted(maps.Keys(r.remotes))
-	replies := []gittest.Reply{{Args: []string{"remote"}, Stdout: lines(names...)}}
-	for _, n := range names {
-		replies = append(replies, gittest.Reply{Args: []string{"ls-remote", "--get-url", n}, Stdout: r.remotes[n] + "\n"})
-	}
-	if url, ok := r.remotes["origin"]; ok && len(args) == 2 {
-		replies = append(replies, gittest.Reply{Args: []string{"ls-remote", "--get-url"}, Stdout: url + "\n"})
-	}
-	return append(replies, getURLReply(args))
 }
 
 // historyReplies are what git says in w of its commits, branches and
@@ -403,8 +385,8 @@ func (w *worktree) historyReplies(args []string) []gittest.Reply {
 		}
 		return answer(lines(w.reflog[:min(n, len(w.reflog))]...), "", 0)
 	case slices.Equal(args, []string{"remote", "get-url", "origin"}):
-		if url, ok := r.remotes["origin"]; ok {
-			return answer(url+"\n", "", 0)
+		if r.origin != "" {
+			return answer(r.origin+"\n", "", 0)
 		}
 		return answer("", "error: No such remote 'origin'\n", 2)
 	}
@@ -420,22 +402,12 @@ func lines(words ...string) string {
 	return b.String()
 }
 
-// getURLReply is git's answer to `git ls-remote --get-url [NAME]` where no
-// remote is configured: NAME itself, or a refusal without one.
-func getURLReply(args []string) gittest.Reply {
-	if len(args) == 3 && args[0] == "ls-remote" && args[1] == "--get-url" {
-		return gittest.Reply{Args: args, Stdout: args[2] + "\n"}
-	}
-	return gittest.Reply{Args: []string{"ls-remote", "--get-url"}, Stderr: "fatal: No remote configured to list refs from.\n", Code: 128}
-}
-
 // outsideReplies are what git says to the guard's commands in a directory
 // no repository holds, with git's global and system configuration empty.
-func outsideReplies(args []string) []gittest.Reply {
+func outsideReplies() []gittest.Reply {
 	return []gittest.Reply{
 		{Args: []string{"config", "--file"}, Stderr: "fatal: unable to read config file: No such file or directory\n", Code: 128},
 		{Args: []string{"config"}, Code: 1},
-		getURLReply(args),
 		{Args: []string{"diff"}, Stderr: "error: unknown option `cached'\n", Code: 129},
 		{Args: []string{}, Stderr: notARepo, Code: 128},
 	}

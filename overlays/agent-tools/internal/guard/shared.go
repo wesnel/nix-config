@@ -9,12 +9,12 @@ import (
 	"github.com/wesnel/agent-tools/internal/env"
 )
 
-// IsCredential reports whether the absolute, clean path is a secret as the
-// guard judges a command's file arguments: a .env file by its name, or a
-// path under one of the credential paths by spelling, case folded where
-// the file system folds it, by glob, and by what the file system would
-// open, with the credential paths of the config ctx's Env names. A command
-// that sends a file elsewhere calls it to keep secrets out of what it sends.
+// IsCredential reports whether the absolute, clean path is a secret: a .env
+// file by its name, or a path under one of the credential paths by
+// spelling, case folded where the file system folds it, by glob, and by
+// what the file system would open, with the credential paths of the config
+// ctx's Env names. What the sandbox does not confine, such as an MCP tool or
+// a command excluded from it, calls it before touching a named file.
 func IsCredential(ctx context.Context, path string) bool {
 	if envFile(path) {
 		return true

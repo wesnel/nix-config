@@ -1,13 +1,14 @@
 // Package guard is a PreToolUse hook for Claude Code and Codex. With
-// `--baseline`, in every session, it denies what is the operator's to do:
-// publishing, merging, GitHub's settings and credentials. With
-// `--reviewer`, the hook each reviewer agent's own definition runs, it also
-// keeps that agent to reading.
+// `--baseline`, in every session, it denies what is the operator's to do and
+// the sandbox around a session's commands cannot stop: git history, tags,
+// the shared stash and hooks, another session's worktree, an MCP server's
+// writes, and the file tools' writes to plans, settings and credentials.
+// With `--reviewer`, the hook each reviewer agent's own definition runs, it
+// also keeps that agent to reading.
 //
 // It inspects commands as the agent typed them, so it catches a forgotten rule
-// but not a command built at run time. In a sandbox without credentials the
-// sandbox is the boundary; without one, this is a reminder that cannot be
-// forgotten, not a wall.
+// but not a command built at run time. The sandbox is the boundary for what a
+// command reads, writes and reaches: no rule here repeats it.
 package guard
 
 import (
@@ -498,20 +499,13 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 	var calls []call
 	var backgrounds []bool
 	var ends []string
-	var tops []bool
-	texts, inBackground, segmentEnds, nested := backgroundSegments(text)
-	segmentTops := topLevel(texts, inBackground, segmentEnds, nested)
+	texts, inBackground, segmentEnds, _ := backgroundSegments(text)
 	for i, segment := range texts {
 		if words, expands := split(segment); len(words) > 0 {
 			calls = append(calls, call{words: words, expands: expands})
 			backgrounds = append(backgrounds, background || inBackground[i])
 			ends = append(ends, segmentEnds[i])
-			tops = append(tops, segmentTops[i])
 		}
-	}
-	// The dump in `env | grep PATTERN` is checked with its search.
-	if envSearch(ctx, text, calls) {
-		calls, backgrounds, ends, tops = calls[1:], backgrounds[1:], ends[1:], tops[1:]
 	}
 	files := readableFiles(depth, len(calls), dir)
 	// Where each command may run, as cd moves it; a command is judged in
@@ -520,10 +514,6 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 	// Whether the call being judged runs in the background, and what ends
 	// it.
 	bg, end := false, ""
-	// The assignments made so far by commands of their own at the line's
-	// top level (topLevel), and whether the call being judged is there.
-	var assigned []string
-	top := false
 	// The paths a git add earlier on the line stages (stagedPaths), and
 	// whether a call earlier on the line assigned a variable that sends
 	// git elsewhere (gitLocated), in any form: VAR=, export, declare -x.
@@ -540,10 +530,7 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 			if !bg && longSleep(c.named()) {
 				return sleeping
 			}
-			c.assigned, c.staged = assigned, staged
-			if top {
-				assigned = commandAssignments(c, assigned)
-			}
+			c.staged = staged
 			if reason := programInDirs(ctx, c, who, files, w.here, checkout); reason != "" {
 				return reason
 			}
@@ -553,7 +540,7 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 		},
 	}
 	for i, c := range calls {
-		bg, end, top = backgrounds[i], ends[i], tops[i]
+		bg, end = backgrounds[i], ends[i]
 		w.begin(ctx, c)
 		if reason := unwrap(ctx, c, v); reason != "" {
 			return reason
@@ -583,16 +570,6 @@ func commandsInDirs(ctx context.Context, text string, depth int, who role, dirs 
 	return ""
 }
 
-func commandAssignments(c call, assigned []string) []string {
-	if len(c.words) == 0 {
-		return append(assigned, c.env...)
-	}
-	if !c.expands[0] && c.words[0] == "unset" {
-		return unset(assigned, c.words[1:])
-	}
-	return assigned
-}
-
 func checkDirectoryChange(ctx context.Context, c call, w *cwds, who role, files, checkout, end string) (bool, string) {
 	p := c.named()
 	if len(p.words) > 0 && !p.expands[0] && (p.words[0] == "cd" || p.words[0] == "pushd") {
@@ -616,21 +593,6 @@ func programInDirs(ctx context.Context, c call, who role, files string, dirs []s
 		}
 	}
 	return ""
-}
-
-// unset is assigned less the variables `unset ARGS` removes: every name
-// it is given, unless -f makes them functions.
-func unset(assigned, args []string) []string {
-	i := 0
-	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
-		if strings.Contains(args[i], "f") {
-			return assigned
-		}
-	}
-	return slices.DeleteFunc(slices.Clone(assigned), func(a string) bool {
-		name, _, _ := strings.Cut(a, "=")
-		return slices.Contains(args[i:], name)
-	})
 }
 
 // cdTarget is where cd moves from cwd: "" when the shell decides, or cwd
@@ -689,8 +651,8 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 		return obsoleteCommand
 	case name == "git":
 		return checkGit(ctx, words, c.expands, c.env, who, dir, checkout, c.fed, staged)
-	case name == "gh":
-		return checkGhCall(ctx, c, who, files, dir)
+	case name == "gh" && who == reviewer && !ghReadsOnly(words[1:], c.expands[1:], files):
+		return reviewerReport
 	case name == "agent-pr":
 		return checkPrLoop(ctx, words[1:], c.expands[1:], who)
 	case name == "agent-ops" && who == reviewer && (len(words) < 2 || words[1] != "setup-command"):
@@ -701,26 +663,10 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 		return reviewerReport
 	case name == "git-sign-pass" && who == reviewer:
 		return reviewerReport
-	case name == "git-sign-pass":
-		return keyTouch
 	case name == "codex" && len(words) > 1 && words[1] == "queue" && !queueOnly(words[2:]):
 		return codexQueueOptions
-	case name == "curl" || name == "wget" || name == "http" || name == "https" || name == "xh" || name == "xhs":
-		if githubAPIWrite(name, words[1:]) {
-			return githubAPI
-		}
 	}
 	return ""
-}
-
-func checkGhCall(ctx context.Context, c call, who role, files, dir string) string {
-	if reason := checkGh(c.words[1:], c.expands[1:], files, who); reason != "" {
-		if who == reviewer {
-			return reviewerReport
-		}
-		return reason
-	}
-	return checkPublicGh(ctx, c.words[1:], c.expands[1:], dir)
 }
 
 func checkCallEnvironment(ctx context.Context, c call, dir string) string {
@@ -739,104 +685,7 @@ func checkCallEnvironment(ctx context.Context, c call, dir string) string {
 	return ""
 }
 
-const githubAPI = "Writes to GitHub's API go through gh or agent-pr, which the guard can check. Use `agent-pr` or a `gh` command, or put the call in your report for the operator."
-
 const obsoleteCommand = "This command is obsolete. Use agent-review for reviews, agent-pr for pull requests, or agent-ops for harness infrastructure."
-
-// githubAPIWrite reports whether an HTTP client's arguments send something
-// to GitHub's API or upload host.
-func githubAPIWrite(name string, args []string) bool {
-	github := false
-	for _, a := range args {
-		github = github || strings.Contains(a, "api.github.com") || strings.Contains(a, "uploads.github.com")
-	}
-	if !github {
-		return false
-	}
-	switch name {
-	case "curl":
-		return curlWrites(args)
-	case "wget":
-		return wgetWrites(args)
-	default:
-		return httpieWrites(args)
-	}
-}
-
-func readMethod(method string) bool {
-	method = strings.ToUpper(method)
-	return method == "GET" || method == "HEAD" || method == "OPTIONS"
-}
-
-func curlWrites(args []string) bool {
-	for i, a := range args {
-		switch {
-		case a == "-X" || a == "--request":
-			if i+1 < len(args) && !readMethod(args[i+1]) {
-				return true
-			}
-		case strings.HasPrefix(a, "--request="):
-			if !readMethod(strings.TrimPrefix(a, "--request=")) {
-				return true
-			}
-		case strings.HasPrefix(a, "-X"):
-			if !readMethod(a[2:]) {
-				return true
-			}
-		case strings.HasPrefix(a, "--data"), strings.HasPrefix(a, "--form"), strings.HasPrefix(a, "--json"),
-			strings.HasPrefix(a, "--upload-file"), strings.HasPrefix(a, "-d"), strings.HasPrefix(a, "-F"),
-			strings.HasPrefix(a, "-T"):
-			return true
-		}
-	}
-
-	return false
-}
-
-func wgetWrites(args []string) bool {
-	for i, a := range args {
-		switch {
-		case strings.HasPrefix(a, "--post-"), strings.HasPrefix(a, "--body-"):
-			return true
-		case a == "--method":
-			if i+1 < len(args) && !readMethod(args[i+1]) {
-				return true
-			}
-		case strings.HasPrefix(a, "--method="):
-			if !readMethod(strings.TrimPrefix(a, "--method=")) {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func httpieWrites(args []string) bool {
-	positional := 0
-	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		positional++
-		if positional == 1 && httpMethod.MatchString(a) {
-			if !readMethod(a) {
-				return true
-			}
-			continue
-		}
-		// A data or file item; `==` is a query parameter.
-		if dataItem.MatchString(a) {
-			return true
-		}
-	}
-	return false
-}
-
-var (
-	httpMethod = regexp.MustCompile(`^[A-Za-z]+$`)
-	dataItem   = regexp.MustCompile(`^[^=:@/]+(:=@?|=@?|@)([^=]|$)`)
-)
 
 // configKey matches each key in GIT_CONFIG_PARAMETERS, whose entries are
 // 'key=value' or 'key'='value'.
@@ -1483,9 +1332,6 @@ func checkGit(ctx context.Context, words []string, expands []bool, env []string,
 		// is, such as never signing.
 		who, dir = baseline, repo
 	}
-	if reason := checkPlanCheckout(ctx, sub, rest, dir); reason != "" {
-		return reason
-	}
 	if reason := checkGitAgentSettings(ctx, sub, rest, expands[min(i+1, len(expands)):], physical, checkout); reason != "" {
 		return reason
 	}
@@ -1534,15 +1380,6 @@ func gitInvocationOptions(ctx context.Context, words []string, expands []bool, d
 
 func checkGitOperation(ctx context.Context, sub string, rest []string, expands []bool, g gitState, fed bool, staged []string) string {
 	switch {
-	case sub == "credential" && len(rest) > 0 && rest[0] == "fill",
-		sub == "credential-osxkeychain" && len(rest) > 0 && rest[0] == "get":
-		return secretRead
-	case sub == "sign-pass":
-		return keyTouch
-	case sub == "push":
-		return "Publishing a branch is the operator's step, signed with their key. Open a new branch as a draft PR with `agent-pr open`, or end your report with `git sign-pass --push` for the operator to run."
-	case overSSH(ctx, sub, rest, g):
-		return keyTouch
 	case sub == "remote" && len(rest) > 0 && (rest[0] == "add" || rest[0] == "set-url"):
 		return remotes
 	case hasFlag(rest, "--no-verify") || sub == "commit" && hasFlag(rest, "-n"):
@@ -1937,31 +1774,39 @@ func configRead(args []string) bool {
 	return false
 }
 
-// checkGh checks gh's arguments, with which of them the shell expands, for
-// who: a reviewer is kept to reading GitHub, and every session to what is
-// not the operator's call. It reads files a GraphQL call names only inside
-// workspace, and none when workspace is "".
-func checkGh(args []string, expanded []bool, workspace string, who role) string {
-	if who == reviewer && !ghReadsOnly(args, expanded, workspace) {
-		return reviewerReport
-	}
-	return checkBaselineGh(args, expanded, workspace)
-}
-
-// ghReadsOnly reports whether a gh call only reads GitHub.
+// ghReadsOnly reports whether a gh call only reads GitHub, from its
+// arguments and which of them the shell expands. It reads files a GraphQL
+// call names only inside workspace, and none when workspace is "".
 func ghReadsOnly(args []string, expanded []bool, workspace string) bool {
 	switch {
 	case len(args) >= 2 && ghReadOnly[args[0]+" "+args[1]]:
-		return true
+		return args[0] != "auth" || !slices.ContainsFunc(args[2:], showsToken)
 	case len(args) >= 1 && args[0] == "api":
-		return checkAPI(args[1:], expanded[1:], workspace, "a write") == ""
+		return apiReadsOnly(args[1:], expanded[1:], workspace)
 	}
 	return false
 }
 
-// checkAPI denies a `gh api` call that writes, with write as the reason
-// for a REST call.
-func checkAPI(args []string, expanded []bool, workspace, write string) string {
+// showsToken reports whether an argument of `gh auth status` turns on
+// --show-token, alone or as -t in a cluster of short flags.
+func showsToken(arg string) bool {
+	flag, value, given := strings.Cut(arg, "=")
+	if flag != "--show-token" {
+		// -h takes the rest of its cluster as the host.
+		cluster, _, host := strings.Cut(flag, "h")
+		if strings.HasPrefix(flag, "--") || !strings.HasPrefix(flag, "-") || !strings.Contains(cluster, "t") {
+			return false
+		}
+		if host || !strings.HasSuffix(cluster, "t") {
+			return true
+		}
+	}
+	on, err := strconv.ParseBool(value)
+	return !given || err != nil || on
+}
+
+// apiReadsOnly reports whether a `gh api` call only reads.
+func apiReadsOnly(args []string, expanded []bool, workspace string) bool {
 	endpoint := ""
 	for i := 0; i < len(args); i++ {
 		if ghAPIValueFlags[args[i]] {
@@ -1972,172 +1817,19 @@ func checkAPI(args []string, expanded []bool, workspace, write string) string {
 		}
 	}
 	if endpoint == "graphql" {
-		return checkGraphQL(args, expanded, workspace)
+		return graphQLReadsOnly(args, expanded, workspace)
 	}
 	method, explicit, fields := apiMethod(args)
-	if method != "GET" || (fields && !explicit) {
-		return write
-	}
-	return ""
+	return method == "GET" && (explicit || !fields)
 }
 
-// ghReads are the gh commands every session may run, by command group;
-// an empty verb stands for every command in the group, and the group alone
-// for gh's help.
-var ghReads = map[string]map[string]bool{
-	"":           set(""),
-	"pr":         set("", "view", "list", "diff", "checks", "status", "checkout"),
-	"issue":      set("", "view", "list", "status"),
-	"repo":       set("", "view", "list", "clone", "set-default"),
-	"run":        set("", "view", "list", "watch", "download"),
-	"release":    set("", "view", "list", "download"),
-	"workflow":   set("", "view", "list"),
-	"gist":       set("", "view", "list"),
-	"label":      set("", "list"),
-	"secret":     set("", "list"),
-	"variable":   set("", "list", "get"),
-	"cache":      set("", "list"),
-	"ruleset":    set("", "list", "view", "check"),
-	"extension":  set("", "list", "search", "browse"),
-	"alias":      set("", "list"),
-	"config":     set("", "get", "list"),
-	"org":        set("", "list"),
-	"auth":       set("", "status"),
-	"search":     nil,
-	"browse":     nil,
-	"status":     nil,
-	"version":    nil,
-	"help":       nil,
-	"completion": nil,
-}
-
-const (
-	ghOperatorsCall = "Merging, closing, reopening or marking a PR ready is the operator's call. Say in your report that the PR is ready for it."
-	ghComments      = "Reviews, top-level comments and issues are the operator's to write. Reply inside a review thread with `agent-pr reply`, and put anything else in your report for the operator."
-	ghDraft         = "A PR opens as a draft; marking it ready is the operator's call. Open it with `agent-pr open`, or with `gh pr create --draft`."
-	ghEdit          = "Only a PR's base, title and body may change here. Use `gh pr edit` with `--base`, `--title`, `--body` or `--body-file`, and leave labels, reviewers and the rest to the operator."
-	ghAuth          = "GitHub credentials stay with gh and agent-pr. Use `gh` or `agent-pr` commands, which hold the login, and leave gh's login to the operator."
-	ghAPIWrite      = "Only read-only `gh api` calls are allowed. Reply in a review thread with `agent-pr reply` or `resolve`, and put any other write in your report for the operator."
-)
-
-// ghEditFlags are the `gh pr edit` flags every session may use, with
-// whether each takes the next word as its value.
-var ghEditFlags = map[string]bool{"--base": true, "-B": true, "--title": true, "-t": true, "--body": true, "-b": true,
-	"--body-file": true, "-F": true, "--repo": true, "-R": true}
-
-// checkBaselineGh keeps every session from the GitHub changes that are
-// the operator's to make.
-func checkBaselineGh(args []string, expanded []bool, workspace string) string {
-	words := ghCommandWords(args)
-	group, verb := "", ""
-	if len(words) > 0 {
-		group = words[0]
-	}
-	if len(words) > 1 {
-		verb = words[1]
-	}
-	switch {
-	case group == "api":
-		at := slices.Index(args, "api")
-		return checkAPI(args[at+1:], expanded[at+1:], workspace, ghAPIWrite)
-	case group == "auth" && verb == "status" && hasFlag(args, "-t", "--show-token"):
-		return ghAuth
-	case group == "auth" && !ghReads[group][verb]:
-		return ghAuth
-	case group == "pr" && verb == "create":
-		return checkGhCreate(args)
-	case group == "pr" && verb == "edit":
-		return checkGhEdit(args)
-	case group == "pr" && verb == "ready":
-		if hasFlag(args, "--undo") {
-			return ""
-		}
-		return ghOperatorsCall
-	case group == "pr" && (verb == "merge" || verb == "close" || verb == "reopen"):
-		return ghOperatorsCall
-	case group == "pr" && (verb == "review" || verb == "comment"), group == "issue" && !ghReads[group][verb]:
-		return ghComments
-	}
-	verbs, known := ghReads[group]
-	switch {
-	case !known:
-		return "The guard does not know `gh " + group + "`, so it cannot tell a read from a write. Use a gh command it knows, such as `gh pr view` or a GET with `gh api`, or put the command in your report for the operator."
-	case verbs == nil || verbs[verb]:
-		return ""
-	}
-	return "`gh " + group + " " + verb + "` changes GitHub in a way that is the operator's call. Put the command in your report for the operator."
-}
-
-func ghCommandWords(args []string) []string {
-	var words []string
-	for i := 0; i < len(args) && len(words) < 2; i++ {
-		switch a := args[i]; {
-		case a == "-R" || a == "--repo" || a == "--hostname":
-			i++
-		case strings.HasPrefix(a, "-"):
-		default:
-			words = append(words, a)
-		}
-	}
-	return words
-}
-
-func checkGhCreate(args []string) string {
-	// The last --draft or -d decides, and a value must parse as true.
-	draft := false
-	for _, a := range args {
-		name, value, valued := strings.Cut(a, "=")
-		if name != "--draft" && name != "-d" {
-			continue
-		}
-		draft = true
-		if valued {
-			draft, _ = strconv.ParseBool(value)
-		}
-	}
-	if draft {
-		return ""
-	}
-	return ghDraft
-}
-
-func checkGhEdit(args []string) string {
-	after := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !after {
-			after = a == "edit"
-			continue
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue
-		}
-		name, _, attached := strings.Cut(a, "=")
-		value, known := ghEditFlags[name]
-		if !known {
-			return ghEdit
-		}
-		if value && !attached {
-			i++
-		}
-	}
-	return ""
-}
-
-const graphQLMutation = "GraphQL mutations go through agent-pr. Use `agent-pr push`, `reply`, `resolve`, `request` or `link`; " +
-	"any other write goes in the report for the operator."
-
-const unreadableQuery = "The guard cannot read this GraphQL query, so it cannot tell a read from a mutation. " +
-	"Pass the query inline with `gh api graphql -f query='...'`, or name a file in the workspace with `-F query=@FILE` in a command of its own; " +
-	"a write goes through `agent-pr push`, `reply`, `resolve` or `request`."
-
-// checkGraphQL denies a mutation, and a query or request body the guard
-// cannot read: one from stdin, one the shell expands, or a file that
-// readQuery refuses. Other fields are GraphQL variables, which cannot make a
-// read a write.
-func checkGraphQL(args []string, expanded []bool, workspace string) string {
+// graphQLReadsOnly reports whether a GraphQL call holds no mutation and no
+// query or request body the guard cannot read: one from stdin, one the
+// shell expands, or a file that readQuery refuses. Other fields are GraphQL
+// variables, which cannot make a read a write.
+func graphQLReadsOnly(args []string, expanded []bool, workspace string) bool {
 	if strings.Contains(strings.Join(args, " "), "mutation") {
-		return graphQLMutation
+		return false
 	}
 	for i := 0; i < len(args); i++ {
 		flag, value, at, next := apiOption(args, i)
@@ -2147,7 +1839,7 @@ func checkGraphQL(args []string, expanded []bool, workspace string) string {
 		case "-f", "-F", "--field", "--raw-field":
 			key, v, _ := strings.Cut(value, "=")
 			if expanded[at] && (key == "query" || strings.ContainsAny(key, "$`")) {
-				return unreadableQuery
+				return false
 			}
 			// Only -F and --field read the file; checking it for -f too
 			// denies nothing a read needs.
@@ -2157,21 +1849,18 @@ func checkGraphQL(args []string, expanded []bool, workspace string) string {
 			file = v[1:]
 		case "--input":
 			if expanded[at] {
-				return unreadableQuery
+				return false
 			}
 			file = value
 		default:
 			continue
 		}
 		query, err := readQuery(workspace, file)
-		if err != nil {
-			return unreadableQuery
-		}
-		if strings.Contains(string(query), "mutation") {
-			return graphQLMutation
+		if err != nil || strings.Contains(string(query), "mutation") {
+			return false
 		}
 	}
-	return ""
+	return true
 }
 
 func apiOption(args []string, i int) (flag, value string, at, next int) {

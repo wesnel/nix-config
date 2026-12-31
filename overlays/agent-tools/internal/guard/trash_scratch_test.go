@@ -46,6 +46,47 @@ func TestTrashScratch(t *testing.T) {
 	}
 }
 
+// TestTrashScratchLinks covers a path that names one file and leads to
+// another: trash-scratch moves the one it leads to.
+func TestTrashScratchLinks(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "app", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{filepath.Join("app", ".env"), "notes"} {
+		if err := os.WriteFile(filepath.Join(dir, file), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"secret": filepath.Join("app", ".env"), "sub": filepath.Join("app", "sub"), "plain": "notes",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(".env", filepath.Join(dir, "app", "config")); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, path string
+		deny       bool
+	}{
+		{"link to a .env file", "secret", true},
+		{"link beside where a linked directory leads", "sub/../config", true},
+		{"link to an ordinary file", "plain", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			reason := judge(guardCtx(t), dir, "trash-scratch "+test.path)
+			if denied := strings.Contains(reason, "credential"); denied != test.deny || !test.deny && reason != "" {
+				t.Errorf("denied %v, want %v: %q", denied, test.deny, reason)
+			}
+		})
+	}
+}
+
 func TestTrashAdvice(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

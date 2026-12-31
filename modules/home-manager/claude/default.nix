@@ -516,13 +516,13 @@ in {
           "Zapier"
         ];
 
-        # Credentials stay out of every session. The guard denies shell
-        # commands and file tools naming them, and Read is denied them here.
+        # Credentials stay out of every session: the sandbox denies commands
+        # reading them, the guard file tools writing them, and these Read.
         permissions.deny =
           credentialReads
           # A plan's log is appended to by `agent-plan log` alone; the guard
-          # denies the same files to every file tool and shell write. An Edit
-          # rule covers Write too.
+          # denies the same files to every file tool, and the sandbox to
+          # commands. An Edit rule covers Write too.
           ++ map (p: "Edit(${rulePath plans.dir}/${p})") ["*.log.org" "*.log.org.lock"]
           # Every plan file is agent-plan's to change, which the sandbox
           # holds for shell commands and this for file tools, which run
@@ -532,10 +532,9 @@ in {
           # Every clone's agent settings, for the file tools, wherever the
           # clone is. The guard refuses the same writes.
           ++ ["Edit(${rulePath agentSettingsWrites})"]
-          # The usual spellings of the operator's actions, each a policy.json
-          # baseline row, refused even where the hook cannot run. Rules are
-          # not a boundary: the guard reads every other spelling, and the
-          # sandbox holds the credentials these need.
+          # The usual spellings of the operator's actions, refused before they
+          # start. These rules are not a boundary: the sandbox is, which
+          # keeps what each action needs from every spelling.
           ++ map (c: "Bash(${c} *)") [
             "gh pr merge"
             "gh pr close"
@@ -552,13 +551,8 @@ in {
             "cargo publish"
           ];
 
-        # The guard refuses marking a pull request ready; its --undo, back
-        # to draft, asks.
         permissions.ask = ["Bash(gh pr ready *)"] ++ mcpRules.ask;
 
-        # A nested session started to skip every prompt. The guard refuses
-        # `claude --dangerously-skip-permissions` too, for a launch that
-        # reads another settings file.
         permissions.disableBypassPermissionsMode = "disable";
 
         # Excluded commands go through the permission flow, where each runs
@@ -574,9 +568,9 @@ in {
             ++ optional config.wgn.home.llm.agentSpawn.enable "agent_spawn"
           );
 
-        # The auto-mode classifier judges intent, so it also stops a rule
-        # broken where the guard cannot see, as through a script; the guard
-        # stays the enforcement. "$defaults" is literal: Claude Code splices
+        # The auto-mode classifier judges intent, so it also stops an action
+        # the guard cannot see, as in a script; the sandbox and the guard
+        # stay the enforcement. "$defaults" is literal: Claude Code splices
         # its own rules in there.
         autoMode.hard_deny = [
           "$defaults"

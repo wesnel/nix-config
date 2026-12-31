@@ -820,7 +820,7 @@ func linkedWorktreeOf(ctx context.Context, dirs []string, opened []string) strin
 func gitMutationLocation(ctx context.Context, c call, cwd string) ([]string, string, bool) {
 	dir, words := cwd, c.words[1:]
 	relocated := false
-	for _, kv := range append(slices.Clone(c.env), c.assigned...) {
+	for _, kv := range c.env {
 		name, _, _ := strings.Cut(kv, "=")
 		if slices.Contains(gitenv.Location, name) {
 			relocated = true

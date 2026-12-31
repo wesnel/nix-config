@@ -547,7 +547,7 @@ func replyFrom(ctx context.Context, path, bodyFile string, round int, rest []str
 	if path == "-" {
 		data, err = io.ReadAll(stdin)
 	} else {
-		data, err = os.ReadFile(path) //nolint:gosec // the caller's own file; the guard refuses a credential's path, and redact.Outgoing what would leak
+		data, err = os.ReadFile(path) //nolint:gosec // the caller's own file; agent_ops and the sandbox refuse a credential's path, and redact.Outgoing what would leak
 	}
 	if err != nil {
 		return nil, err
@@ -598,7 +598,7 @@ func commandBody(command, bodyFile string, stdin io.Reader) (string, error) {
 	case "-":
 		data, err = io.ReadAll(stdin)
 	default:
-		data, err = os.ReadFile(bodyFile) //nolint:gosec // the caller's own file; the guard refuses a credential's path, and redact.Outgoing what would leak
+		data, err = os.ReadFile(bodyFile) //nolint:gosec // the caller's own file; agent_ops and the sandbox refuse a credential's path, and redact.Outgoing what would leak
 	}
 	if err == nil {
 		err = redact.Outgoing(string(data))
