@@ -1532,8 +1532,7 @@ func gitInvocationOptions(ctx context.Context, words []string, expands []bool, d
 
 func checkGitOperation(ctx context.Context, sub string, rest []string, expands []bool, g gitState, fed bool, staged []string) string {
 	switch {
-	case sub == "credential" && len(rest) > 0 && rest[0] == "fill",
-		sub == "credential-osxkeychain" && len(rest) > 0 && rest[0] == "get":
+	case sub == "credential" && len(rest) > 0 && rest[0] == "fill":
 		return secretRead
 	case sub == "push":
 		return "Publishing a branch is the operator's step, signed with their key. Open a new branch as a draft PR with `agent-pr open`, or end your report with `git sign-pass --push` for the operator to run."

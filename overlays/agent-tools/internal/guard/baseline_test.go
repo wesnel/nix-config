@@ -6,16 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/wesnel/agent-tools/internal/env"
-	"github.com/wesnel/agent-tools/internal/exefile"
 	"github.com/wesnel/agent-tools/internal/git"
 	"github.com/wesnel/agent-tools/internal/git/gittest"
 	"github.com/wesnel/agent-tools/internal/hostpaths"
@@ -52,11 +49,7 @@ func TestSessionRules(t *testing.T) {
 		{true, "ls ~/.gnupg/private-keys-v1.d"},
 		{true, "cat ~/.config/sops/age/keys.txt"},
 		{true, "cat ~/.config/ngrok/ngrok.yml"},
-		{true, "security find-generic-password -s x -w"},
-		{true, "security find-internet-password -gs github.com"},
-		{true, "security dump-keychain"},
 		{true, "git credential fill"},
-		{true, "git credential-osxkeychain get"},
 		{true, "sops -d secrets/x.yaml"},
 		{true, "sops decrypt secrets/x.yaml"},
 		{true, "op read op://v/i/f"},
@@ -154,11 +147,6 @@ func TestSessionRules(t *testing.T) {
 		{true, "claude --dangerously-skip-permissions"},
 		{true, "claude --permission-mode bypassPermissions -p x"},
 		{true, "codex --dangerously-bypass-approvals-and-sandbox exec x"},
-		{true, "sudo darwin-rebuild switch"},
-		{true, "doas true"},
-		{true, "su -"},
-		{true, "pkexec ls"},
-		{true, `osascript -e 'do shell script "x" with administrator privileges'`},
 		{true, "npm publish"},
 		{true, "yarn npm publish"},
 		{true, "pnpm publish --access public"},
@@ -172,17 +160,6 @@ func TestSessionRules(t *testing.T) {
 		{true, "goreleaser"},
 		{true, "vsce publish"},
 		{true, "npx @vscode/vsce publish"},
-		{true, "pkill emacs"},
-		{true, "killall -9 gpg-agent"},
-		{true, "pkill -f 'emacs --daemon'"},
-		{true, "killall Emacs"},
-		{true, "pkill mcp-proxy"},
-		{true, "gpgconf --kill gpg-agent"},
-		{true, "ssh -O exit devbox"},
-		{true, "launchctl bootout gui/501/org.x"},
-		{true, "launchctl kickstart -k gui/501/org.x"},
-		{true, "kill -9 -1"},
-		{true, "kill 0"},
 		{true, "rm -rf ~"},
 		{true, "rm -rf $HOME/"},
 		{true, `rm -rf "$HOME"`},
@@ -207,7 +184,6 @@ func TestSessionRules(t *testing.T) {
 		{false, "perl -ne 'print if /i/' .claude/settings.json"},
 		{false, "install -m 644 ~/.codex/hooks.json /tmp/h"},
 		{false, "git config --global alias.lg log"},
-		{false, "security find-generic-password -s x"},
 		{false, "sops -e x.yaml"},
 		{false, "pass ls"},
 		{false, "printenv PATH"},
@@ -247,11 +223,6 @@ func TestSessionRules(t *testing.T) {
 		{false, "cargo build"},
 		{false, "docker build ."},
 		{false, "goreleaser check"},
-		{true, "pkill -f my-test-server"},
-		{true, "killall sleep"},
-		{false, "pkill -l"},
-		{false, "launchctl list"},
-		{false, "kill %1"},
 		{false, "rm -rf ./build"},
 		{false, "rm -rf ~/src/x/build"},
 		{false, "rm ~/notes.txt"},
@@ -1183,131 +1154,6 @@ func TestNwrap(t *testing.T) {
 		})
 	}
 }
-
-// TestKill covers kill by process ID, which the guard looks up with ps.
-func TestKill(t *testing.T) {
-	// The protected process is a copy of this test binary named mcp-proxy,
-	// running TestKillTarget. A copy of sleep will not do: where sleep is a
-	// multi-call coreutils, the copy exits on its unknown name, and ps names
-	// the zombie <defunct>.
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	named := filepath.Join(t.TempDir(), "mcp-proxy")
-	exefile.Write(named, string(data))
-	protected := exec.Command(named, "-test.run=^TestKillTarget$")
-	protected.Env = append(os.Environ(), "GUARD_KILL_TARGET=1")
-	hold, err := protected.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := protected.Start(); err != nil {
-		t.Skipf("cannot run a copy of the test binary: %v", err)
-	}
-	t.Cleanup(func() {
-		hold.Close()
-		protected.Wait()
-	})
-	other := exec.Command("sleep", "30")
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { other.Process.Kill() })
-	out, _ := exec.Command("ps", "-o", "comm=", "-p", itoa(protected.Process.Pid)).Output()
-	switch name := strings.TrimSpace(string(out)); {
-	case name == "":
-		t.Skip("ps cannot see this test's processes, as in the Nix build's sandbox")
-	case filepath.Base(name) != "mcp-proxy":
-		t.Fatalf("ps names the protected process %q, not mcp-proxy", name)
-	}
-	// This test stands in for the session's harness, whose children both
-	// processes are; with no harness, neither is the session's.
-	ctx := guardCtx(t)
-	old := harness
-	t.Cleanup(func() { harness = old })
-	for _, c := range []struct {
-		harness  int
-		commands map[string]string
-	}{
-		{os.Getpid(), map[string]string{
-			"kill " + itoa(protected.Process.Pid):                                         "",
-			"kill -s TERM " + itoa(other.Process.Pid) + " " + itoa(protected.Process.Pid): "",
-			"kill -TERM " + itoa(other.Process.Pid):                                       "",
-			"kill 1":                                                                      killOthers,
-			"kill 0":                                                                      killing,
-			"kill -9 -1":                                                                  killing,
-		}},
-		{0, map[string]string{
-			"kill -9 " + itoa(protected.Process.Pid): killing,
-			"kill " + itoa(other.Process.Pid):        killOthers,
-		}},
-	} {
-		harness = func() int { return c.harness }
-		for command, want := range c.commands {
-			if reason := judge(ctx, "/", command); reason != want {
-				t.Errorf("harness %d, %q: reason %q, want %q", c.harness, command, reason, want)
-			}
-		}
-	}
-}
-
-// The session's harness is found among the guard's ancestors by command,
-// and a process descends from it through its parents.
-func TestHarness(t *testing.T) {
-	oldParent, oldCommand := parentOf, commandOf
-	t.Cleanup(func() { parentOf, commandOf = oldParent, oldCommand })
-	parents := map[int]int{os.Getppid(): 50, 50: 40, 40: 1, 70: 60, 60: 40, 80: 1}
-	names := map[int]string{os.Getppid(): "sh", 50: "zsh", 40: "claude", 60: "bash", 70: "emacs"}
-	parentOf = func(pid int) int { return parents[pid] }
-	commandOf = func(pid int) string { return names[pid] }
-	if h := harness(); h != 40 {
-		t.Errorf("harness %d, want 40", h)
-	}
-	if !startedHere(70) || startedHere(80) {
-		t.Errorf("70 started here %v, 80 %v", startedHere(70), startedHere(80))
-	}
-}
-
-// A kill whose PIDs the shell or xargs fills in is refused, whatever the
-// session started; a %job is the shell's own.
-func TestKillUnseen(t *testing.T) {
-	ctx := guardCtx(t)
-	old := harness
-	t.Cleanup(func() { harness = old })
-	harness = func() int { return os.Getpid() }
-	for command, want := range map[string]string{
-		"kill $PID":                      killUnseen,
-		"kill -9 $(pgrep -f mcp-proxy)":  killUnseen,
-		"kill `pgrep Emacs`":             killUnseen,
-		"pgrep Emacs | xargs kill":       killUnseen,
-		"pgrep Emacs | xargs kill -9":    killUnseen,
-		"xargs kill < pids":              killUnseen,
-		"kill -s TERM -- $(cat pidfile)": killUnseen,
-		"kill -9 0x1f4":                  killUnseen,
-		"kill %1":                        "",
-		"kill -l":                        "",
-	} {
-		if reason := judge(ctx, "/", command); reason != want {
-			t.Errorf("%q: reason %q, want %q", command, reason, want)
-		}
-	}
-}
-
-// TestKillTarget is the process TestKill protects. It runs until its
-// standard input closes, and returns so that TestMain cleans up.
-func TestKillTarget(t *testing.T) {
-	if os.Getenv("GUARD_KILL_TARGET") == "" {
-		t.Skip("TestKill runs it")
-	}
-	io.Copy(io.Discard, os.Stdin)
-}
-
-var itoa = strconv.Itoa
 
 // TestFileTools covers Claude Code's file tools and Codex's apply_patch.
 func TestFileTools(t *testing.T) {

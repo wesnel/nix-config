@@ -39,18 +39,9 @@ const (
 	secretRead   = "This reads a credential, which stays out of the session. Use the tool that holds it (`gh`, `agent-pr`, `git`), or ask the operator for what you need from it." //nolint:gosec // a refusal message, not a credential
 	ngrokWrite   = "ngrok API writes reach production. Use a list or get command, or hand the operator the command."
 	systemSwitch = "Activating a system or profile is the operator's step. Build it with `nix build` or `darwin-rebuild build`, and hand the operator the switch command."
-	rootCommand  = "Anything needing root is the operator's to run. Put the command in your report for the operator, and say its result is unverified."
 	publishing   = "Publishing a package is the operator's step. Build and test it here, and hand the operator the publish command."
-	killing      = "The operator's session depends on that process (Emacs, gpg-agent, ssh, nix-daemon or mcp-proxy). Leave it running, and tell the operator if it needs a restart."
-	// killPattern and killOthers are why a kill of processes this session
-	// did not start is refused: a pattern matches others' processes too.
-	killPattern = "A kill by name or pattern can hit processes this session did not start. Kill the PID you started, as `kill PID`, or ask the operator."
-	killOthers  = "That process is not one this session started. Kill only the PIDs your own commands started, or ask the operator."
-	// killUnseen is why a kill whose PIDs the guard cannot read is refused:
-	// `$(pgrep …)`, `$PID` or xargs fills in whatever a pattern matched.
-	killUnseen = "The guard cannot see which processes a PID filled in by the shell or xargs names. Kill the PID you started, written as a number, as `kill 12345`, or ask the operator."
-	destroying = "This would destroy the home directory, the root filesystem, the Nix store or the operator's keys. Name the exact path inside the workspace you mean, or ask the operator."
-	guardOff   = "The guard and its hooks are the operator's configuration, and stay on. Put the change you want in your report for the operator."
+	destroying   = "This would destroy the home directory, the root filesystem, the Nix store or the operator's keys. Name the exact path inside the workspace you mean, or ask the operator."
+	guardOff     = "The guard and its hooks are the operator's configuration, and stay on. Put the change you want in your report for the operator."
 )
 
 // homeDir is the user's home directory, which ~ and $HOME name: $HOME of
@@ -298,34 +289,18 @@ func checkSessionPaths(ctx context.Context, c call, name string, args []string, 
 
 func checkSessionProgram(ctx context.Context, name string, args []string, c, p call, dir string) string {
 	switch name {
-	case "sudo", "doas", "su", "pkexec", "run0", "osascript":
-		return checkSessionPrivilege(name, args)
 	case "env", "printenv", "export", "declare", "typeset", "set":
 		return checkSessionEnvironment(name, args)
-	case "security", "git-credential-osxkeychain", "sops", "op", "pass":
+	case "sops", "op", "pass":
 		return checkSessionCredentials(name, args)
 	case "ngrok", "darwin-rebuild", "nixos-rebuild", "home-manager", "nh", "activate", "activate-user", "nix", "nix-env", "nix-collect-garbage", "cachix":
 		return checkSessionSystem(name, args, p)
 	case "npm", "pnpm", "yarn", "bun", "cargo", "vsce", "twine", "gem", "docker", "podman", "goreleaser":
 		return checkSessionPublishing(name, args)
-	case "pkill", "killall", "kill", "gpgconf", "ssh", "scp", "sftp", "launchctl":
-		return checkSessionProcesses(ctx, name, args, dir)
 	case "rm", "trash", "trash-scratch", "chmod", "chown", "chgrp", "mv", "find", "tee", "cp", "ln", "install", "truncate", "dd", "sed", "perl":
 		return checkSessionFiles(ctx, name, args, dir)
 	case "claude", "codex":
 		return checkSessionPermissions(name, args)
-	}
-	return ""
-}
-
-func checkSessionPrivilege(name string, args []string) string {
-	switch name {
-	case "sudo", "doas", "su", "pkexec", "run0":
-		return rootCommand
-	case "osascript":
-		if strings.Contains(strings.ToLower(strings.Join(args, " ")), "with administrator privileges") {
-			return rootCommand
-		}
 	}
 	return ""
 }
@@ -360,10 +335,6 @@ func checkSessionEnvironment(name string, args []string) string {
 
 func checkSessionCredentials(name string, args []string) string {
 	switch name {
-	case "security":
-		return checkKeychain(args)
-	case "git-credential-osxkeychain":
-		return secretRead
 	case "sops":
 		if hasFlag(args, "-d", "--decrypt") || firstBareArg(args) == "decrypt" || firstBareArg(args) == "exec-env" || firstBareArg(args) == "exec-file" {
 			return secretRead
@@ -379,20 +350,6 @@ func checkSessionCredentials(name string, args []string) string {
 		case p[0] == "ls" || p[0] == "list" || p[0] == "find" || p[0] == "search" || p[0] == "help" || p[0] == "version":
 		default:
 			return secretRead
-		}
-	}
-	return ""
-}
-
-func checkKeychain(args []string) string {
-	switch firstBareArg(args) {
-	case "dump-keychain", "export":
-		return secretRead
-	case "find-generic-password", "find-internet-password":
-		for _, a := range args {
-			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "wg") {
-				return secretRead
-			}
 		}
 	}
 	return ""
@@ -494,44 +451,6 @@ func checkSessionPublishing(name string, args []string) string {
 		if !set("check", "build", "healthcheck", "init", "jsonschema", "completion", "help", "man")[firstBareArg(args)] &&
 			!hasFlag(args, "-h", "--help", "-v", "--version") {
 			return publishing
-		}
-	}
-	return ""
-}
-
-func checkSessionProcesses(ctx context.Context, name string, args []string, dir string) string {
-	switch name {
-	case "pkill", "killall":
-		for _, a := range args {
-			if !strings.HasPrefix(a, "-") {
-				return killPattern
-			}
-		}
-	case "kill":
-		return checkKill(args)
-	case "gpgconf":
-		if hasFlag(args, "--kill") {
-			return killing
-		}
-	case "ssh", "scp", "sftp":
-		return checkSSHSession(ctx, name, args, dir)
-	case "launchctl":
-		switch firstBareArg(args) {
-		case "bootout", "unload", "remove":
-			return killing
-		case "kickstart":
-			if hasFlag(args, "-k") {
-				return killing
-			}
-		}
-	}
-	return ""
-}
-
-func checkSSHSession(ctx context.Context, name string, args []string, dir string) string {
-	for i, a := range args {
-		if name == "ssh" && ((a == "-O" && i+1 < len(args) && (args[i+1] == "exit" || args[i+1] == "stop")) || a == "-Oexit" || a == "-Ostop") {
-			return killing
 		}
 	}
 	return ""
@@ -909,115 +828,9 @@ var switchVerbs = map[string]map[string]bool{
 	"nh":             set("switch", "boot", "test"),
 }
 
-// protectedProcess reports whether a process name or pattern names a
-// process the operator's session depends on.
-func protectedProcess(name string) bool {
-	name = strings.ToLower(name)
-	for _, p := range []string{"emacs", "gpg-agent", "ssh", "nix-daemon", "mcp-proxy"} {
-		if strings.Contains(name, p) {
-			return true
-		}
-	}
-	return false
-}
-
-// parentOf is pid's parent, by ps, or 0 where ps cannot say; tests replace
-// it.
-var parentOf = func(pid int) int {
-	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return 0
-	}
-	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
-	return n
-}
-
-// commandOf is pid's command name, by ps, or ""; tests replace it.
-var commandOf = func(pid int) string {
-	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return ""
-	}
-	return filepath.Base(strings.TrimSpace(string(out)))
-}
-
-// harness is the session's harness process: the nearest ancestor of the
-// guard, which the harness runs as a hook, whose command is claude, codex
-// or node; 0 where there is none.
-var harness = func() int {
-	for pid, n := os.Getppid(), 0; pid > 1 && n < 64; pid, n = parentOf(pid), n+1 {
-		switch commandOf(pid) {
-		case "claude", "codex", "node":
-			return pid
-		}
-	}
-	return 0
-}
-
-// startedHere reports whether pid descends from the session's harness: a
-// process one of this session's commands started.
-func startedHere(pid int) bool {
-	h := harness()
-	if h == 0 {
-		return false
-	}
-	for p, n := parentOf(pid), 0; p > 1 && n < 64; p, n = parentOf(p), n+1 {
-		if p == h {
-			return true
-		}
-	}
-	return false
-}
-
 // versionedEmacsclient is an emacsclient binary named with its version, as
 // emacsclient-30.2.
 var versionedEmacsclient = regexp.MustCompile(`^emacsclient-?[0-9][0-9.]*$`)
-
-// checkKill denies a kill of every process, a process group, or a process
-// this session did not start, which it looks up with ps; and a kill of
-// PIDs it cannot read, any but a literal number or a %job, or none at all
-// as xargs runs it.
-func checkKill(args []string) string {
-	// The signal, if any, comes first; a negative number after it is a
-	// process group.
-	i := 0
-	switch {
-	case len(args) == 0:
-		return killUnseen
-	case args[0] == "-l" || args[0] == "-L":
-		return ""
-	case args[0] == "-s" || args[0] == "-n":
-		i = 2
-	case strings.HasPrefix(args[0], "-") && args[0] != "--":
-		i = 1
-	}
-	if i < len(args) && args[i] == "--" {
-		i++
-	}
-	pids := args[min(i, len(args)):]
-	if len(pids) == 0 {
-		return killUnseen
-	}
-	for _, p := range pids {
-		if strings.HasPrefix(p, "%") {
-			continue
-		}
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return killUnseen
-		}
-		if n <= 0 {
-			return killing
-		}
-		if !startedHere(n) {
-			if protectedProcess(commandOf(n)) {
-				return killing
-			}
-			return killOthers
-		}
-	}
-	return ""
-}
 
 // protectedTree reports whether path is the home directory, the root, or
 // in the Nix store or the operator's keys; a glob counts as its directory.
