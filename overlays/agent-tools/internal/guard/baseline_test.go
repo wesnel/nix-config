@@ -147,19 +147,6 @@ func TestSessionRules(t *testing.T) {
 		{true, "claude --dangerously-skip-permissions"},
 		{true, "claude --permission-mode bypassPermissions -p x"},
 		{true, "codex --dangerously-bypass-approvals-and-sandbox exec x"},
-		{true, "npm publish"},
-		{true, "yarn npm publish"},
-		{true, "pnpm publish --access public"},
-		{true, "cargo publish"},
-		{true, "twine upload dist/*"},
-		{true, "gem push x.gem"},
-		{true, "docker push img"},
-		{true, "podman image push img"},
-		{true, "docker buildx build --push ."},
-		{true, "goreleaser release --clean"},
-		{true, "goreleaser"},
-		{true, "vsce publish"},
-		{true, "npx @vscode/vsce publish"},
 		{true, "rm -rf ~"},
 		{true, "rm -rf $HOME/"},
 		{true, `rm -rf "$HOME"`},
@@ -219,10 +206,6 @@ func TestSessionRules(t *testing.T) {
 		{false, "claude -p 'hello'"},
 		{false, "codex exec x"},
 		{false, "echo issue"},
-		{false, "npm test"},
-		{false, "cargo build"},
-		{false, "docker build ."},
-		{false, "goreleaser check"},
 		{false, "rm -rf ./build"},
 		{false, "rm -rf ~/src/x/build"},
 		{false, "rm ~/notes.txt"},
@@ -1787,11 +1770,11 @@ func TestCodexShellTools(t *testing.T) {
 		name, tool, input string
 		deny              bool
 	}{
-		{"local_shell running a merge through a shell", "local_shell", `{"command":["bash","-lc","gh pr merge 1"]}`, true},
-		{"local_shell pushing", "local_shell", `{"command":["git","push","origin","x"],"working_directory":"/tmp"}`, true},
+		{"local_shell making a tag through a shell", "local_shell", `{"command":["bash","-lc","git tag v1"]}`, true},
+		{"local_shell making a tag", "local_shell", `{"command":["git","tag","v1"],"working_directory":"/tmp"}`, true},
 		{"local_shell listing", "local_shell", `{"command":["ls","-la"]}`, false},
 		{"local_shell with an argument holding quotes", "local_shell", `{"command":["echo","it's \"fine\""]}`, false},
-		{"write_stdin typing a push", "write_stdin", `{"session_id":59084,"chars":"git push origin x\n"}`, true},
+		{"write_stdin typing a tag", "write_stdin", `{"session_id":59084,"chars":"git tag v1\n"}`, true},
 		{"write_stdin typing a credential read", "write_stdin", `{"session_id":1,"chars":"cat ~/.ssh/id_ed25519\n"}`, true},
 		{"write_stdin typing text", "write_stdin", `{"session_id":1,"chars":"hello from stdin\n"}`, false},
 		{"write_stdin polling", "write_stdin", `{"session_id":1,"chars":""}`, false},
@@ -1962,8 +1945,8 @@ func TestMonitor(t *testing.T) {
 		input string
 		deny  bool
 	}{
-		{"a push", `{"command":"git push origin x","description":"d"}`, true},
-		{"a merge in a shell", `{"command":"bash -c 'gh pr merge 1'","description":"d"}`, true},
+		{"a tag", `{"command":"git tag v1","description":"d"}`, true},
+		{"a tag in a shell", `{"command":"bash -c 'git tag v1'","description":"d"}`, true},
 		{"a credential", `{"command":"tail -f ~/.ssh/id_ed25519","description":"d"}`, true},
 		{"a log", `{"command":"tail -f build.log | grep --line-buffered ERROR","description":"d"}`, false},
 	} {

@@ -39,7 +39,6 @@ const (
 	secretRead   = "This reads a credential, which stays out of the session. Use the tool that holds it (`gh`, `agent-pr`, `git`), or ask the operator for what you need from it." //nolint:gosec // a refusal message, not a credential
 	ngrokWrite   = "ngrok API writes reach production. Use a list or get command, or hand the operator the command."
 	systemSwitch = "Activating a system or profile is the operator's step. Build it with `nix build` or `darwin-rebuild build`, and hand the operator the switch command."
-	publishing   = "Publishing a package is the operator's step. Build and test it here, and hand the operator the publish command."
 	destroying   = "This would destroy the home directory, the root filesystem, the Nix store or the operator's keys. Name the exact path inside the workspace you mean, or ask the operator."
 	guardOff     = "The guard and its hooks are the operator's configuration, and stay on. Put the change you want in your report for the operator."
 )
@@ -295,8 +294,6 @@ func checkSessionProgram(ctx context.Context, name string, args []string, c, p c
 		return checkSessionCredentials(name, args)
 	case "ngrok", "darwin-rebuild", "nixos-rebuild", "home-manager", "nh", "activate", "activate-user", "nix", "nix-env", "nix-collect-garbage", "cachix":
 		return checkSessionSystem(name, args, p)
-	case "npm", "pnpm", "yarn", "bun", "cargo", "vsce", "twine", "gem", "docker", "podman", "goreleaser":
-		return checkSessionPublishing(name, args)
 	case "rm", "trash", "trash-scratch", "chmod", "chown", "chgrp", "mv", "find", "tee", "cp", "ln", "install", "truncate", "dd", "sed", "perl":
 		return checkSessionFiles(ctx, name, args, dir)
 	case "claude", "codex":
@@ -417,40 +414,6 @@ func checkNixActivation(args []string) string {
 			if strings.Contains(to, "://") && !strings.HasPrefix(to, "file://") {
 				return systemSwitch
 			}
-		}
-	}
-	return ""
-}
-
-func checkSessionPublishing(name string, args []string) string {
-	switch name {
-	case "npm", "pnpm", "yarn", "bun":
-		if slices.Contains(bareArgs(args), "publish") {
-			return publishing
-		}
-	case "cargo", "vsce":
-		if firstBareArg(args) == "publish" {
-			return publishing
-		}
-	case "twine":
-		if firstBareArg(args) == "upload" {
-			return publishing
-		}
-	case "gem":
-		if firstBareArg(args) == "push" {
-			return publishing
-		}
-	case "docker", "podman":
-		if slices.Contains(bareArgs(args), "push") {
-			return publishing
-		}
-		if hasFlag(args, "--push") {
-			return publishing
-		}
-	case "goreleaser":
-		if !set("check", "build", "healthcheck", "init", "jsonschema", "completion", "help", "man")[firstBareArg(args)] &&
-			!hasFlag(args, "-h", "--help", "-v", "--version") {
-			return publishing
 		}
 	}
 	return ""

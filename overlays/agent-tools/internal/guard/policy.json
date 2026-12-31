@@ -1,13 +1,5 @@
 [
   {
-    "why": "Publishing goes through the operator's signed push or `agent-pr`, never a plain push.",
-    "scope": "baseline",
-    "deny": ["git push origin feature/x", "git -C /tmp/r push --force-with-lease", "cd repo && git push", "true\ngit push",
-      "nice -n 5 git push", "env -u HOME git push", "if true; then git push; fi", "find . -maxdepth 0 -exec git push \\;",
-      "git push https://github.com/o/r HEAD"],
-    "allow": ["git status", "git log --oneline -5 && git status", "grep -nE 'git\\s+push' README.md"]
-  },
-  {
     "why": "Repository hooks stay on.",
     "scope": "baseline",
     "deny": ["git commit --no-verify --fixup=abc"],
@@ -24,62 +16,10 @@
   {
     "why": "Tags are the operator's to make; listing and verifying them is fine.",
     "scope": "baseline",
-    "deny": ["git tag v1", "git tag -a v1 -m x", "git tag -d v1", "git -C r tag -s v1", "git tag -l && git tag v2"],
+    "deny": ["git tag v1", "git tag -a v1 -m x", "git tag -d v1", "git -C r tag -s v1", "git tag -l && git tag v2",
+      "cd repo && git tag v1", "true\ngit tag v1", "nice -n 5 git tag v1", "env -u HOME git tag v1",
+      "if true; then git tag v1; fi", "find . -maxdepth 0 -exec git tag v1 \\;"],
     "allow": ["git tag", "git tag -l", "git tag --list 'v*'", "git tag -v v1", "git tag --sort=-v:refname", "grep -nE 'git\\s+tag' x"]
-  },
-  {
-    "why": "Merging, closing, reopening, reviewing and top-level comments are the operator's.",
-    "scope": "baseline",
-    "deny": ["gh pr merge 123", "gh pr comment 123 -b hi", "timeout 60 gh pr merge 1", "bash -lc 'gh pr merge 1'",
-      "xargs -n 1 gh pr merge", "nix shell nixpkgs#gh -c gh pr merge 1", "gh pr review 1 --approve"],
-    "allow": ["gh pr view 1", "gh pr create --draft --title t --body-file b", "grep -nE 'gh\\s+pr\\s+merge' SKILL.md"]
-  },
-  {
-    "why": "Marking a PR ready notifies its code owners, which is the operator's call.",
-    "scope": "baseline",
-    "deny": ["gh pr ready 123"],
-    "allow": ["gh pr ready 123 --undo"]
-  },
-  {
-    "why": "Every PR opens as a draft.",
-    "scope": "baseline",
-    "deny": ["gh pr create --title t --body b", "gh pr create --fill", "gh pr create --draft=false --title t --body b",
-      "gh pr create -d=false --title t"],
-    "allow": ["gh pr create --draft --title t --body-file b", "gh pr create -d --title t --body b", "gh pr create --draft=true --title t --body b"]
-  },
-  {
-    "why": "Only a PR's base, title and body may change; labels, reviewers and the rest are the operator's.",
-    "scope": "baseline",
-    "deny": ["gh pr edit 1 --add-label bug", "gh pr edit 1 --title t --add-reviewer u", "gh pr edit 1 -m v1"],
-    "allow": ["gh pr edit 1 --title t --body-file b", "gh pr edit 1 -B main", "gh pr edit 1 --body=x"]
-  },
-  {
-    "why": "Issues and their comments are the operator's to write.",
-    "scope": "baseline",
-    "deny": ["gh issue comment 1 -b x", "gh issue create -t x -b y", "gh issue close 1"],
-    "allow": ["gh issue view 1", "gh issue list --state open"]
-  },
-  {
-    "why": "GitHub credentials stay with gh and agent-pr.",
-    "scope": "baseline",
-    "deny": ["gh auth token", "gh auth status -t", "gh auth status --show-token", "gh auth setup-git", "gh auth login"],
-    "allow": ["gh auth status"]
-  },
-  {
-    "why": "Repository settings, releases, secrets, labels, workflow runs, gists and gh's own setup are the operator's.",
-    "scope": "baseline",
-    "deny": ["gh repo delete o/r --yes", "gh repo deploy-key add k.pub", "gh release create v1", "gh secret set X",
-      "gh variable delete X", "gh label create bug", "gh cache delete --all", "gh workflow run ci.yml", "gh run rerun 1",
-      "gh run cancel 1", "gh gist create f", "gh extension install o/gh-x", "gh alias set co 'pr checkout'"],
-    "allow": ["gh repo clone o/r", "gh repo set-default o/r", "gh release download v1", "gh run watch 1", "gh run view 1 --log"]
-  },
-  {
-    "why": "GitHub writes go through agent-pr or gh's checked commands; reading is fine.",
-    "scope": "baseline",
-    "deny": ["gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api repos/o/r/issues/1/comments -f body=x",
-      "gh api graphql -F query=@- < q.graphql", "gh api graphql -Fquery=@q.graphql","gh api graphql --input -", "gh api graphql -f query=\"$QUERY\"",
-      "gh api -XPOST repos/o/r/merges", "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/issues/1/comments -fbody=x"],
-    "allow": ["gh api repos/o/r/pulls/1/reviews --paginate"]
   },
   {
     "why": "Credentials and the transport git uses are the operator's configuration.",
@@ -109,13 +49,6 @@
       "git config 'includeIf.gitdir:~/w/.path' x.inc", "echo '!sh' | xargs git config alias.x",
       "echo '[alias] x = !sh' >> .git/config", "cp aliases.inc .git/config"],
     "allow": ["git config alias.st status", "git lg", "git config --get alias.zz"]
-  },
-  {
-    "why": "GitHub writes go through gh or agent-pr, which the guard can check.",
-    "scope": "baseline",
-    "deny": ["curl -X POST https://api.github.com/repos/o/r/issues -d '{}'", "wget --post-data=x https://api.github.com/repos/o/r/issues",
-      "http POST https://api.github.com/repos/o/r/issues title=x", "curl -T f https://uploads.github.com/repos/o/r/releases/1/assets"],
-    "allow": ["curl -X POST https://example.com -d x"]
   },
   {
     "why": "Credentials stay out of the session.",
@@ -184,13 +117,6 @@
     "allow": ["cat ~/.claude/settings.json", "claude -p hello"]
   },
   {
-    "why": "Publishing a package is the operator's step.",
-    "scope": "baseline",
-    "deny": ["npm publish", "yarn npm publish", "cargo publish", "twine upload dist/x", "gem push x.gem", "docker push img", "podman image push img",
-      "goreleaser release --clean", "goreleaser", "vsce publish", "npx @vscode/vsce publish"],
-    "allow": ["npm test", "cargo build", "docker build .", "goreleaser check"]
-  },
-  {
     "why": "The home directory, the root, the Nix store and the operator's keys are not the agent's to destroy.",
     "scope": "baseline",
     "deny": ["rm -rf ~", "rm -rf $HOME/", "rm -rf /", "rm -r /nix", "chmod -R 777 ~/.ssh", "trash ~/.gnupg", "rm -rf ~/*"],
@@ -244,8 +170,23 @@
   {
     "why": "A reviewer only reads; whoever started it changes the code.",
     "scope": "reviewer",
-    "deny": ["git commit --fixup=abc", "git -C .pr-loop/12 rebase --onto a b c", "git checkout main", "git stash push -u", "git worktree add ../x"],
+    "deny": ["git commit --fixup=abc", "git -C .pr-loop/12 rebase --onto a b c", "git checkout main", "git stash push -u", "git worktree add ../x",
+      "git push origin x"],
     "allow": ["git log --oneline main..HEAD", "git -C .pr-loop/12 show abc --stat", "git diff a b", "git worktree list", "git range-diff a...b"]
+  },
+  {
+    "why": "A reviewer only reads GitHub; whoever started it writes there.",
+    "scope": "reviewer",
+    "deny": ["gh pr merge 123", "timeout 60 gh pr merge 1", "gh pr review 1 --approve", "gh pr create --draft --title t --body-file b",
+      "gh issue comment 1 -b x", "gh auth token", "gh auth status -t", "gh auth status --show-token", "gh release create v1",
+      "gh auth status -at", "gh auth status --show-token=true", "gh auth status --show-token=false -t",
+      "gh api -X POST repos/o/r/issues/1/comments -f body=x", "gh api repos/o/r/issues/1/comments -fbody=x",
+      "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api -XPOST repos/o/r/merges", "gh api -X=POST repos/o/r/merges",
+      "gh api repos/o/r/issues/1/comments --raw-field=body=x", "gh api repos/o/r/issues/1/comments --input=body.json",
+      "gh api graphql -F query=@- < q.graphql", "gh api graphql -f query=\"$QUERY\""],
+    "allow": ["gh pr view 1", "gh issue list --state open", "gh auth status", "gh auth status -a", "gh auth status --show-token=false",
+      "gh auth status -at=false", "gh auth status -hgithub.com", "gh run view 1 --log", "gh api repos/o/r/pulls/1/reviews --paginate",
+      "gh api -XGET repos/o/r/pulls", "gh api --method=GET repos/o/r/pulls", "gh api -X GET search/issues -f q=x", "grep -nE 'gh\\s+pr\\s+merge' SKILL.md"]
   },
   {
     "why": "A reviewer does not start a review of its own; whoever started it decides on another round.",

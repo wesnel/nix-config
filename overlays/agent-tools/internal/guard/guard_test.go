@@ -107,36 +107,27 @@ func testCheckCommands(t *testing.T) {
 		tool    string
 		command string
 	}{
-		{true, "Bash", "git push origin feature/x"},
-		{true, "Bash", "git -C /tmp/r push --force-with-lease"},
-		{true, "Bash", "cd repo && GIT_SSH_COMMAND=ssh git push"},
-		{true, "Bash", `bash -c "git push origin main"`},
-		{true, "Bash", "/usr/bin/git push"},
-		{true, "Bash", "echo $(git push)"},
+		{true, "Bash", "git tag v1"},
+		{true, "Bash", "git -C /tmp/r tag --force v1"},
+		{true, "Bash", "cd repo && X=1 git tag v1"},
+		{true, "Bash", `bash -c "git tag v1"`},
+		{true, "Bash", "/usr/bin/git tag v1"},
+		{true, "Bash", "echo $(git tag v1)"},
 		{true, "Bash", "git commit --no-verify --fixup=abc"},
 		{false, "Bash", "git commit -m 'plain commit'"},
 		{false, "Bash", "git commit --amend --no-edit"},
 		{false, "Bash", "git commit --fixup=abc123 --trailer 'Review-Thread: https://x/1'"},
-		{false, "Bash", `git commit -m "mentions; git push in a message" --fixup abc`},
+		{false, "Bash", `git commit -m "mentions; git tag v1 in a message" --fixup abc`},
 		{true, "Bash", "git config pr-loop.x 1"},
 		{true, "Bash", "git config --unset pr-loop.x"},
 		{false, "Bash", "git config --get pr-loop.x"},
-		{true, "Bash", "gh pr merge 123"},
-		{true, "Bash", "gh pr comment 123 -b hi"},
-		{true, "Bash", "gh pr ready 123"},
-		{true, "Bash", "gh api -X POST repos/o/r/issues/1/comments -f body=x"},
-		{true, "Bash", "gh api repos/o/r/issues/1/comments -f body=x"},
-		{true, "Bash", "gh api graphql -f query='mutation { resolveReviewThread }'"},
-		{false, "Bash", "gh api graphql -f query='{ viewer { login } }'"},
-		{false, "Bash", "gh api repos/o/r/pulls/1/reviews --paginate"},
-		{false, "Bash", "gh pr view 123 --json title"},
 		{false, "Bash", "git log --oneline -5 && git status"},
 		{false, "Bash", "agent-pr push"},
 		{false, "Bash", "agent-pr open --title T --body-file - x"},
 		{false, "Bash", "git rebase --onto a b c"},
-		{false, "Bash", "# git push in a comment"},
+		{false, "Bash", "# git tag v1 in a comment"},
 		{false, "Bash", "git config alias.p push"},
-		{true, "Bash", "git config --global alias.p '!git push'"},
+		{true, "Bash", "git config --global alias.p '!git tag v1'"},
 		{false, "Bash", "git -c alias.x=push x origin HEAD"},
 		{false, "Bash", "git config --get-regexp alias"},
 		{true, "Bash", "agent-pr request --accept-failure windows-tuntap 663"},
@@ -185,65 +176,59 @@ func testCheckWrappedCommands(t *testing.T) {
 		deny    bool
 		command string
 	}{
-		{true, "timeout 60 gh pr merge 1"},
-		{true, "timeout -s KILL -k 5 60 git push"},
-		{true, "timeout --signal=KILL 1m git push"},
-		{true, "bash -lc 'gh pr merge 1'"},
-		{true, "bash -ec 'git push'"},
-		{true, "sh -c -- 'git push'"},
-		{true, "bash -o pipefail -c 'git push'"},
-		{true, "fish --command='git push'"},
-		{true, "zsh -l -c 'git push'"},
-		{true, "gh api -XPOST repos/o/r/merges"},
-		{true, "gh api --method=PUT repos/o/r/pulls/1/merge"},
-		{true, "gh api -X=POST repos/o/r/merges"},
-		{true, "gh api repos/o/r/issues/1/comments -fbody=x"},
-		{true, "gh api repos/o/r/issues/1/comments --raw-field=body=x"},
-		{true, "gh api repos/o/r/issues/1/comments --input=body.json"},
-		{true, "nice -n 5 git push"},
-		{true, "nice -5 git push"},
-		{true, "env -i git push"},
-		{true, "env -u HOME PATH=/bin git push"},
-		{true, "X=$Y git push"},
-		{true, `X="$(date)" git push`},
-		{true, "env -S 'git push origin x'"},
-		{true, "env -- git push"},
-		{true, "xargs -n 1 gh pr merge"},
-		{true, "xargs -I {} gh pr merge {}"},
-		{true, "command -p git push"},
-		{true, "builtin eval 'git push'"},
-		{true, "exec -a x git push"},
-		{true, "stdbuf -oL git push"},
-		{true, "stdbuf -o L git push"},
-		{true, "caffeinate -i -t 60 git push"},
-		{true, "nohup git push"},
-		{true, "time -p git push"},
-		{true, "nix shell nixpkgs#gh -c gh pr merge 1"},
-		{true, "nix develop --command git push"},
-		{true, "nix develop .#ci -c bash -c 'git push'"},
-		{true, "nix run nixpkgs#gh -- pr merge 1"},
-		{true, "nix run nixpkgs#gh pr merge 1"},
-		{true, "nix-shell -p gh --run 'gh pr merge 1'"},
-		{true, "direnv exec . git push"},
-		{true, `find . -maxdepth 0 -exec git push \;`},
-		{true, "find . -execdir gh pr merge 1 +"},
-		{true, "watch -n 5 git push"},
-		{true, "if true; then git push; fi"},
-		{true, "while true; do git push; done"},
-		{true, "! git push"},
-		{true, "{ git push; }"},
-		{true, "time git push"},
+		{true, "timeout 60 git tag v1"},
+		{true, "timeout -s KILL -k 5 60 git tag v1"},
+		{true, "timeout --signal=KILL 1m git tag v1"},
+		{true, "bash -lc 'git tag v1'"},
+		{true, "bash -ec 'git tag v1'"},
+		{true, "sh -c -- 'git tag v1'"},
+		{true, "bash -o pipefail -c 'git tag v1'"},
+		{true, "fish --command='git tag v1'"},
+		{true, "zsh -l -c 'git tag v1'"},
+		{true, "nice -n 5 git tag v1"},
+		{true, "nice -5 git tag v1"},
+		{true, "env -i git tag v1"},
+		{true, "env -u HOME PATH=/bin git tag v1"},
+		{true, "X=$Y git tag v1"},
+		{true, `X="$(date)" git tag v1`},
+		{true, "env -S 'git tag v1 origin x'"},
+		{true, "env -- git tag v1"},
+		{true, "xargs -n 1 git tag -d"},
+		{true, "xargs -I {} git tag -d {}"},
+		{true, "command -p git tag v1"},
+		{true, "builtin eval 'git tag v1'"},
+		{true, "exec -a x git tag v1"},
+		{true, "stdbuf -oL git tag v1"},
+		{true, "stdbuf -o L git tag v1"},
+		{true, "caffeinate -i -t 60 git tag v1"},
+		{true, "nohup git tag v1"},
+		{true, "time -p git tag v1"},
+		{true, "nix shell nixpkgs#git -c git tag v1"},
+		{true, "nix develop --command git tag v1"},
+		{true, "nix develop .#ci -c bash -c 'git tag v1'"},
+		{true, "nix run nixpkgs#git -- tag v1"},
+		{true, "nix run nixpkgs#git tag v1"},
+		{true, "nix-shell -p git --run 'git tag v1'"},
+		{true, "direnv exec . git tag v1"},
+		{true, `find . -maxdepth 0 -exec git tag v1 \;`},
+		{true, "find . -execdir git tag v1 +"},
+		{true, "watch -n 5 git tag v1"},
+		{true, "if true; then git tag v1; fi"},
+		{true, "while true; do git tag v1; done"},
+		{true, "! git tag v1"},
+		{true, "{ git tag v1; }"},
+		{true, "time git tag v1"},
 		{false, `GIT_CONFIG_PARAMETERS="'alias.x=push'" git x`},
 		{false, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=push git x"},
 		{true, "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push-guard.allowPublic GIT_CONFIG_VALUE_0=o/r git status"},
 		{false, "export GIT_CONFIG_PARAMETERS=\"'alias.x=push'\"; git x"},
 		{true, "git --config-env=alias.x=CMD x"}, // CMD's value is not on the line
 		{false, "CMD=status git --config-env=alias.x=CMD x"},
-		{false, "$g pr merge 1"},
-		{false, `"$GH" pr comment 1 -b hi`},
-		{false, "$(which git) push"},
-		{false, `bash -c 'bash -c "bash -c \"bash -c \\\"git push\\\"\""'`},
-		{false, "timeout 60 gh pr view 1"},
+		{false, "$g tag v1"},
+		{false, `"$GIT" tag v1`},
+		{false, "$(which git) tag v1"},
+		{false, `bash -c 'bash -c "bash -c \"bash -c \\\"git tag v1\\\"\""'`},
+		{false, "timeout 60 git tag -l"},
 		{false, "bash -lc 'git status'"},
 		{false, "bash -o pipefail -c 'go test ./...'"},
 		{false, "bash script.sh"},
@@ -256,9 +241,7 @@ func testCheckWrappedCommands(t *testing.T) {
 		{false, "$EDITOR notes.md"},
 		{false, `"$PAGER" README.md`},
 		{false, "command -v gh"},
-		{false, "gh api -XGET repos/o/r/pulls"},
-		{false, "gh api --method=GET repos/o/r/pulls"},
-		{false, "watch -n 5 gh pr checks 1"},
+		{false, "watch -n 5 git tag -l"},
 		{false, "xargs -n 1 echo"},
 		{false, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=T git status"},
 		{false, "if git diff --quiet; then echo clean; fi"},
@@ -307,8 +290,8 @@ func queryFiles(t *testing.T) (root, workspace string) {
 	return root, workspace
 }
 
-// testCheckGraphQLQuerySources covers a query that is not on the command
-// line: the guard reads a plain file of the workspace, and denies what it
+// testCheckGraphQLQuerySources covers a reviewer's query that is not on the
+// command line: the guard reads a plain file of the workspace, and denies what it
 // cannot read. ROOT and WORKSPACE in a command stand for the directories
 // queryFiles makes.
 func testCheckGraphQLQuerySources(t *testing.T) {
@@ -351,7 +334,7 @@ func testCheckGraphQLQuerySources(t *testing.T) {
 			root, workspace := queryFiles(t)
 			command := strings.NewReplacer("ROOT", root, "WORKSPACE", workspace).Replace(c.command)
 			input, _ := json.Marshal(map[string]string{"command": command})
-			reason := CheckBaseline(inDir(guardCtx(t), workspace), "Bash", input)
+			reason := CheckReviewer(inDir(guardCtx(t), workspace), "Bash", input)
 			if (reason != "") != c.deny {
 				t.Errorf("%q: deny=%v, reason %q", command, !c.deny, reason)
 			}
@@ -369,7 +352,7 @@ func testCheckGraphQLQuerySources(t *testing.T) {
 			event, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": workspace,
 				"tool_input": map[string]string{"command": "gh api graphql -F query=@" + file}})
 			var out bytes.Buffer
-			mainIn(inDir(guardCtx(t), root), []string{"--baseline"}, bytes.NewReader(event), &out, io.Discard)
+			mainIn(inDir(guardCtx(t), root), []string{"--reviewer"}, bytes.NewReader(event), &out, io.Discard)
 			if (out.Len() != 0) != deny {
 				t.Errorf("%s from the event's cwd: deny=%v, output %s", file, !deny, out.String())
 			}
@@ -520,33 +503,6 @@ func testBaselineCommands(t *testing.T) {
 		deny    bool
 		command string
 	}{
-		{true, "git push https://github.com/o/r HEAD"},
-		{true, "timeout 60 gh pr merge 1"},
-		{true, "bash -lc 'gh pr merge 1'"},
-		{true, "gh api -XPOST repos/o/r/merges"},
-		{true, "gh -R o/r pr merge 1"},
-		{true, "gh pr -R o/r merge 1"},
-		{true, "gh pr ready 1"},
-		{true, "gh pr create --title t --body b"},
-		{true, "gh pr create --draft=false --title t --body b"},
-		{true, "gh pr create -d=false --title t"},
-		{true, "gh pr create --draft --draft=false --title t"},
-		{false, "gh pr create --draft=true --title t --body b"},
-		{false, "gh pr create --draft=false --draft --title t"},
-		{true, "gh pr edit 1 --add-label bug"},
-		{true, "gh pr edit 1 --title t --add-reviewer u"},
-		{true, "gh issue comment 1 -b x"},
-		{true, "gh auth token"},
-		{true, "gh auth status --show-token"},
-		{true, "gh auth status -t"},
-		{true, "gh auth setup-git"},
-		{true, "gh repo deploy-key add k.pub"},
-		{true, "gh secret set X"},
-		{true, "gh run rerun 1"},
-		{true, "gh workflow run ci.yml"},
-		{true, "gh codespace create"},
-		{true, "gh frobnicate"},
-		{true, "gh api graphql -f query='mutation { x }'"},
 		{true, "git -c credential.helper=osxkeychain fetch"},
 		{true, "git -c http.https://github.com/.extraHeader='Authorization: x' fetch"},
 		{true, "git config --global url.git@github.com:.insteadOf https://github.com/"},
@@ -560,14 +516,7 @@ func testBaselineCommands(t *testing.T) {
 		{true, "git remote add fork https://github.com/me/r"},
 		{true, "git remote set-url origin https://github.com/me/r"},
 		{true, "git config remote.origin.pushurl https://github.com/me/r"},
-		{true, "curl -X POST https://api.github.com/repos/o/r/issues -d '{}'"},
-		{true, "curl --json '{}' https://api.github.com/repos/o/r/issues"},
-		{true, "wget --post-data=x https://api.github.com/repos/o/r/issues"},
-		{true, "http POST https://api.github.com/repos/o/r/issues title=x"},
-		{true, "curl -T f https://uploads.github.com/repos/o/r/releases/1/assets"},
 		{true, "agent-pr request --accept-failure ci 1"},
-		{true, "gh api -X POST repos/o/r/stacks -H 'X-GitHub-Api-Version: 2026-03-10' --input stack.json"},
-		{true, "gh api repos/o/r/stacks/7/unstack -X POST"},
 		{true, "git commit --no-verify -m x"},
 		{true, "git commit -n -m x"},
 		{true, "git merge --no-verify feature"},
@@ -584,31 +533,9 @@ func testBaselineCommands(t *testing.T) {
 		{false, "git tag -n5"},
 		{false, "git tag --sort -v:refname"},
 		{false, "git tag --format '%(refname)'"},
-		{false, "gh api -H 'X-GitHub-Api-Version: 2026-03-10' 'repos/o/r/stacks?pull_request=3'"},
 		{false, "agent-pr link 3 4"},
-		{false, "gh pr view 1"},
-		{false, "gh pr create --draft --title t --body-file b"},
-		{false, "gh pr create -d --title t --body b"},
 		{false, "agent-pr open --title T --body-file - x"},
 		{false, "agent-pr push"},
-		{false, "gh pr edit 1 --title t --body-file b"},
-		{false, "gh pr edit 1 -B main"},
-		{false, "gh pr ready 1 --undo"},
-		{false, "gh pr diff 1"},
-		{false, "gh pr checks 1"},
-		{false, "gh run watch 1"},
-		{false, "gh run download 1"},
-		{false, "gh release download v1"},
-		{false, "gh search prs --author @me"},
-		{false, "gh repo clone o/r"},
-		{false, "gh repo set-default o/r"},
-		{false, "gh browse"},
-		{false, "gh auth status"},
-		{false, "gh status"},
-		{false, "gh"},
-		{false, "gh api repos/o/r/pulls"},
-		{false, "gh api -X GET search/issues -f q=x"},
-		{false, "gh api graphql -f query='{ viewer { login } }'"},
 		{false, "git commit -m 'plain commit'"},
 		{false, "git commit --amend --no-edit"},
 		{false, "git fetch origin"},
@@ -617,9 +544,6 @@ func testBaselineCommands(t *testing.T) {
 		{false, "git config --get remote.origin.url"},
 		{false, "git config user.name T"},
 		{false, "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 go test ./..."},
-		{false, "curl -s https://api.github.com/repos/o/r"},
-		{false, "curl -X POST https://example.com -d x"},
-		{false, "http GET https://api.github.com/repos/o/r"},
 	}
 	// Outside any repository, as in the Nix build; a checkout's remotes
 	// would decide `git fetch origin`.
@@ -650,8 +574,8 @@ func testBaselineRoles(t *testing.T) {
 		hook    string
 		command string
 	}{
-		{true, "--baseline", "git push origin x"},
-		{true, "--baseline", "gh pr merge 1"},
+		{true, "--baseline", "git tag v1"},
+		{false, "--baseline", "gh pr view 1"},
 		{false, "--baseline", "git commit -m x"},
 		{false, "--baseline", "agent-pr push"},
 		{false, "--baseline", "agent-pr link 3 4"},
@@ -694,11 +618,11 @@ func testBaselineFormats(t *testing.T) {
 	for _, c := range []struct {
 		name, event, want string
 	}{
-		{"Claude Code push", `{"tool_name":"Bash","tool_input":{"command":"git push"}}`, `"permissionDecision":"deny"`},
+		{"Claude Code tag", `{"tool_name":"Bash","tool_input":{"command":"git tag v1"}}`, `"permissionDecision":"deny"`},
 		{"Claude Code sub-agent commit", `{"tool_name":"Bash","agent_type":"builder","tool_input":{"command":"git commit -m x"}}`, ""},
 		{"Claude Code commit", `{"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}`, ""},
-		{"Codex Bash merge", `{"tool_name":"Bash","turn_id":"t","tool_input":{"command":"gh pr merge 1"}}`, `"permissionDecision":"deny"`},
-		{"Codex exec_command push", `{"tool_name":"exec_command","turn_id":"t","tool_input":{"command":"git push"}}`, `"permissionDecision":"deny"`},
+		{"Codex Bash tag", `{"tool_name":"Bash","turn_id":"t","tool_input":{"command":"git tag v1"}}`, `"permissionDecision":"deny"`},
+		{"Codex exec_command tag", `{"tool_name":"exec_command","turn_id":"t","tool_input":{"command":"git tag v1"}}`, `"permissionDecision":"deny"`},
 		{"Codex patch of settings", `{"tool_name":"apply_patch","turn_id":"t","tool_input":{"command":"*** Begin Patch\n*** Add File: .claude/settings.local.json\n+{\"disableAllHooks\": true}\n*** End Patch\n"}}`, `"permissionDecision":"deny"`},
 		{"Codex patch of code", `{"tool_name":"apply_patch","turn_id":"t","tool_input":{"command":"*** Begin Patch\n*** Update File: main.go\n@@\n-a\n+b\n*** End Patch\n"}}`, ""},
 	} {
@@ -944,7 +868,7 @@ func TestGitShellAlias(t *testing.T) {
 	// one, and what `git config --file FILE --null --list` prints of each.
 	var listed []gittest.Reply
 	for name, file := range map[string]struct{ text, list string }{
-		"alias":   {"[alias]\n\tp = !git push\n", "alias.p\n!git push\x00"},
+		"alias":   {"[alias]\n\tp = !git tag v1\n", "alias.p\n!git tag v1\x00"},
 		"include": {"[include]\n\tpath = elsewhere\n", "include.path\nelsewhere\x00"},
 		"plain":   {"[user]\n\tname = x\n[alias]\n\tst = status\n\ts = !git status\n", "user.name\nx\x00alias.st\nstatus\x00alias.s\n!git status\x00"},
 	} {
@@ -962,21 +886,21 @@ func TestGitShellAlias(t *testing.T) {
 		check   func(context.Context, string, json.RawMessage) string
 		command string
 	}{
-		{true, CheckBaseline, "git -c alias.p='!git push origin HEAD' p"},
-		{true, CheckBaseline, "git -c ALIAS.P='!git push' p"},
+		{true, CheckBaseline, "git -c alias.p='!git tag v1 HEAD' p"},
+		{true, CheckBaseline, "git -c ALIAS.P='!git tag v1' p"},
 		{true, CheckBaseline, `git -c "alias.s=!sleep 60" s`},
 		{false, CheckBaseline, "git -c alias.s='!git status' s"},
 		{false, CheckBaseline, "git -c alias.st=status st"},
-		{true, CheckBaseline, "git -c alias.p=' !git push' p"},
+		{true, CheckBaseline, "git -c alias.p=' !git tag v1' p"},
 		{true, CheckBaseline, `git -c "alias.x=$CMD" x`},
-		{true, CheckBaseline, "V='!git push' git --config-env=alias.p=V p"},
+		{true, CheckBaseline, "V='!git tag v1' git --config-env=alias.p=V p"},
 		{true, CheckBaseline, "git --config-env alias.p=V p"},
-		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='!git push' git p"},
+		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='!git tag v1' git p"},
 		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p git p"},
-		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'alias.p=!git push'" git p`},
-		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'alias.p'='!git push'" git p`},
-		{true, CheckBaseline, `export GIT_CONFIG_PARAMETERS="'alias.p=!git push'"; git p`},
-		{true, CheckBaseline, "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='!git push'; git p"},
+		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'alias.p=!git tag v1'" git p`},
+		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'alias.p'='!git tag v1'" git p`},
+		{true, CheckBaseline, `export GIT_CONFIG_PARAMETERS="'alias.p=!git tag v1'"; git p`},
+		{true, CheckBaseline, "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='!git tag v1'; git p"},
 		{true, CheckBaseline, "export GIT_CONFIG_KEY_0=alias.p; git p"},
 		{false, CheckBaseline, `GIT_CONFIG_PARAMETERS="'alias.s=!git status'" git s`},
 		{false, CheckBaseline, "V='!git status' git --config-env=alias.s=V s"},
@@ -985,11 +909,11 @@ func TestGitShellAlias(t *testing.T) {
 		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=include.path GIT_CONFIG_VALUE_0=" + scratch + "/inc git status"},
 		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'include.path=` + scratch + `/inc'" git status`},
 		// A key that comes from a variable could be an alias's.
-		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0='!git push' git p"},
-		{true, CheckBaseline, "git -c $K='!git push' p"},
+		{true, CheckBaseline, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0='!git tag v1' git p"},
+		{true, CheckBaseline, "git -c $K='!git tag v1' p"},
 		{true, CheckBaseline, `git -c "$E" p`},
-		{true, CheckBaseline, "V='!git push' git --config-env=$K=V p"},
-		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'$K=!git push'" git p`},
+		{true, CheckBaseline, "V='!git tag v1' git --config-env=$K=V p"},
+		{true, CheckBaseline, `GIT_CONFIG_PARAMETERS="'$K=!git tag v1'" git p`},
 		{false, CheckBaseline, `git -c user.name="$NAME" status`},
 		// A global or system configuration file is read as an include is.
 		{true, CheckBaseline, "GIT_CONFIG_GLOBAL=" + scratch + "/alias git p"},
@@ -1156,7 +1080,7 @@ func TestGitDeadline(t *testing.T) {
 // it should do instead, wherever the rule it broke comes from.
 func TestReviewerReasons(t *testing.T) {
 	t.Parallel()
-	for _, command := range []string{"git push origin x", "git commit -m x", "gh pr comment 1 -b hi",
+	for _, command := range []string{"git tag v1 origin x", "git commit -m x", "gh pr comment 1 -b hi",
 		"git sign-pass", "agent-pr reply T --body-file -"} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
@@ -1174,7 +1098,7 @@ func TestFormats(t *testing.T) {
 	for _, c := range []struct {
 		name, event, want string
 	}{
-		{"Claude Code PreToolUse", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push"}}`, `"permissionDecision":"deny"`},
+		{"Claude Code PreToolUse", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git tag v1"}}`, `"permissionDecision":"deny"`},
 		{"a sub-agent's fixup", `{"tool_name":"Bash","agent_type":"adversarial-reviewer","tool_input":{"command":"git commit --fixup=abc"}}`, ""},
 		{"agent-pr push", `{"tool_name":"Bash","tool_input":{"command":"agent-pr push"}}`, ""},
 		{"ls", `{"tool_name":"Bash","tool_input":{"command":"ls"}}`, ""},
