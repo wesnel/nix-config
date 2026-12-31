@@ -141,10 +141,12 @@ func TestMCPTools(t *testing.T) {
 		{"trash_scratch naming no worktree", []string{"--baseline"},
 			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"paths":["new"]}}`, deny, "trash_scratch"},
 		// trash_scratch's paths are read as the trash-scratch command's.
-		{"trash_scratch of the Nix store", []string{"--baseline"},
-			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":["new","/nix/store"]}}`, deny, "destroy"},
-		{"trash-scratch of the Nix store", []string{"--baseline"},
-			`{"tool_name":"Bash","cwd":"/w/repo","tool_input":{"command":"trash-scratch new /nix/store"}}`, deny, "destroy"},
+		{"trash_scratch of the settings", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":["new",".claude/settings.json"]}}`, deny, "stay on"},
+		{"trash-scratch of the settings", []string{"--baseline"},
+			`{"tool_name":"Bash","cwd":"/w/repo","tool_input":{"command":"trash-scratch new .claude/settings.json"}}`, deny, "stay on"},
+		{"trash_scratch of a .env file", []string{"--baseline"},
+			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":["new",".env"]}}`, deny, "credential"},
 		{"trash_scratch of paths it cannot read", []string{"--baseline"},
 			`{"tool_name":"mcp__agent_ops__trash_scratch","cwd":"/w/repo","tool_input":{"worktree":"/w/repo","paths":"new"}}`, deny, "cannot read this call's input"},
 	} {

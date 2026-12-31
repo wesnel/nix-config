@@ -1,13 +1,14 @@
 // Package guard is a PreToolUse hook for Claude Code and Codex. With
-// `--baseline`, in every session, it denies what is the operator's to do:
-// publishing, merging, GitHub's settings and credentials. With
-// `--reviewer`, the hook each reviewer agent's own definition runs, it also
-// keeps that agent to reading.
+// `--baseline`, in every session, it denies what is the operator's to do and
+// the sandbox around a session's commands cannot stop: git history, tags,
+// the shared stash and hooks, another session's worktree, an MCP server's
+// writes, and the file tools' writes to plans, settings and credentials.
+// With `--reviewer`, the hook each reviewer agent's own definition runs, it
+// also keeps that agent to reading.
 //
 // It inspects commands as the agent typed them, so it catches a forgotten rule
-// but not a command built at run time. In a sandbox without credentials the
-// sandbox is the boundary; without one, this is a reminder that cannot be
-// forgotten, not a wall.
+// but not a command built at run time. The sandbox is the boundary for what a
+// command reads, writes and reaches: no rule here repeats it.
 package guard
 
 import (
@@ -505,10 +506,6 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 			backgrounds = append(backgrounds, background || inBackground[i])
 			ends = append(ends, segmentEnds[i])
 		}
-	}
-	// The dump in `env | grep PATTERN` is checked with its search.
-	if envSearch(ctx, text, calls) {
-		calls, backgrounds, ends = calls[1:], backgrounds[1:], ends[1:]
 	}
 	files := readableFiles(depth, len(calls), dir)
 	// Where each command may run, as cd moves it; a command is judged in
@@ -1335,9 +1332,6 @@ func checkGit(ctx context.Context, words []string, expands []bool, env []string,
 		// is, such as never signing.
 		who, dir = baseline, repo
 	}
-	if reason := checkPlanCheckout(ctx, sub, rest, dir); reason != "" {
-		return reason
-	}
 	if reason := checkGitAgentSettings(ctx, sub, rest, expands[min(i+1, len(expands)):], physical, checkout); reason != "" {
 		return reason
 	}
@@ -1386,8 +1380,6 @@ func gitInvocationOptions(ctx context.Context, words []string, expands []bool, d
 
 func checkGitOperation(ctx context.Context, sub string, rest []string, expands []bool, g gitState, fed bool, staged []string) string {
 	switch {
-	case sub == "credential" && len(rest) > 0 && rest[0] == "fill":
-		return secretRead
 	case sub == "remote" && len(rest) > 0 && (rest[0] == "add" || rest[0] == "set-url"):
 		return remotes
 	case hasFlag(rest, "--no-verify") || sub == "commit" && hasFlag(rest, "-n"):

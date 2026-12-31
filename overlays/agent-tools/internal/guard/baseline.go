@@ -21,10 +21,11 @@ import (
 	"github.com/wesnel/agent-tools/internal/plans"
 )
 
-// The rules every session is held to beyond GitHub: what would lose
-// the operator's work, read a credential, change their machine or switch the
-// guard off. A rule that needs the repository's state asks git, from the
-// directory the command runs in.
+// The rules every session is held to that its commands' sandbox cannot
+// enforce: what would lose the operator's work or switch the guard off, and
+// what a file tool, which no sandbox confines, reads or writes. A rule that
+// needs the repository's state asks git, from the directory the command
+// runs in.
 
 // worktreeTool names what makes a task worktree, in a refusal that sends a
 // session to one: the tool both harnesses' agent_ops servers offer.
@@ -37,144 +38,12 @@ const (
 	sharedStash  = "Every worktree of a repository shares one stash, so this can discard another worktree's stashed work. Leave the stash as it is, and put the command in your report for the operator."
 	sharedConfig = "This setting is shared by every worktree and changes how git runs for the operator too. Put the `git config` command in your report for the operator; a worktree's own setting takes `git config --worktree`."
 	secretRead   = "This reads a credential, which stays out of the session. Use the tool that holds it (`gh`, `agent-pr`, `git`), or ask the operator for what you need from it." //nolint:gosec // a refusal message, not a credential
-	ngrokWrite   = "ngrok API writes reach production. Use a list or get command, or hand the operator the command."
-	systemSwitch = "Activating a system or profile is the operator's step. Build it with `nix build` or `darwin-rebuild build`, and hand the operator the switch command."
-	destroying   = "This would destroy the home directory, the root filesystem, the Nix store or the operator's keys. Name the exact path inside the workspace you mean, or ask the operator."
 	guardOff     = "The guard and its hooks are the operator's configuration, and stay on. Put the change you want in your report for the operator."
 )
 
 // homeDir is the user's home directory, which ~ and $HOME name: $HOME of
 // ctx's Env, as os.UserHomeDir reads it, "" where it is unset.
 func homeDir(ctx context.Context) string { return env.From(ctx).Get("HOME") }
-
-// secretName is an environment variable that likely holds a credential.
-var secretName = regexp.MustCompile(`(?i)token|key|secret|password|credential`)
-
-// grepFlags are the grep options an environment search may take, none of
-// which reads a pattern from elsewhere or inverts the match.
-var grepFlags = set("-E", "-G", "-F", "-n", "-c", "-o", "-q", "-s", "-w", "-x", "-H", "-h",
-	"--extended-regexp", "--basic-regexp", "--fixed-strings", "--line-number", "--count", "--only-matching",
-	"--quiet", "--silent", "--no-messages", "--word-regexp", "--line-regexp", "--color", "--colour")
-
-// envSearch reports whether text is exactly `env` or `printenv`, with no
-// names, piped into one grep, whose one pattern selects no line of the
-// guard's environment for a variable whose name looks like a credential's.
-// A pattern that selects a credential's line refuses, because the dump
-// would print it. The pattern is translated into Go's syntax: grep matches
-// each line of a multi-line value on its own, and a basic pattern's ( ) + ?
-// and | are literal. Where the two syntaxes could still differ, so that grep
-// matches more than Go (a backslash, a brace, a newline, a basic pattern's
-// ^ or $ away from its ends, or two pattern syntaxes at once), it refuses.
-func envSearch(ctx context.Context, text string, calls []call) bool {
-	segs := segments(text)
-	if len(segs) != 2 || len(calls) != 2 || !strings.HasPrefix(text, segs[0]) || text[len(segs[0]):] != "|"+segs[1] {
-		return false
-	}
-	dump, grep := calls[0], calls[1]
-	if len(dump.words) != 1 || dump.expands[0] || (dump.words[0] != "env" && dump.words[0] != "printenv") ||
-		grep.words[0] != "grep" {
-		return false
-	}
-	re, ok := environmentPattern(grep)
-	if !ok {
-		return false
-	}
-	// The guard's own environment, which a session's commands share.
-	for _, kv := range env.From(ctx).Environ() {
-		if name, _, _ := strings.Cut(kv, "="); secretName.MatchString(name) && re.MatchString(kv) {
-			return false
-		}
-	}
-	return true
-}
-
-func grepSearchArgs(grep call) (patterns []string, syntax map[byte]bool, fold bool, ok bool) {
-	syntax = map[byte]bool{}
-	flag := func(f byte) {
-		switch f {
-		case 'i', 'y':
-			fold = true
-		case 'E', 'F', 'G':
-			syntax[f] = true
-		}
-	}
-	for i, w := range grep.words[1:] {
-		switch {
-		case grep.expands[i+1]:
-			return nil, nil, false, false
-		case w == "--ignore-case":
-			fold = true
-		case w == "--extended-regexp":
-			flag('E')
-		case w == "--fixed-strings":
-			flag('F')
-		case w == "--basic-regexp":
-			flag('G')
-		case grepFlags[w] || strings.HasPrefix(w, "--color=") || strings.HasPrefix(w, "--colour="):
-			if !strings.HasPrefix(w, "--") {
-				flag(w[1])
-			}
-		case strings.HasPrefix(w, "--"):
-			return nil, nil, false, false
-		case strings.HasPrefix(w, "-") && w != "-":
-			if !grepSearchFlags(w[1:], flag) {
-				return nil, nil, false, false
-			}
-		default:
-			patterns = append(patterns, w)
-		}
-	}
-	return patterns, syntax, fold, true
-}
-
-func grepSearchFlags(flags string, flag func(byte)) bool {
-	for _, f := range []byte(flags) {
-		if f != 'i' && f != 'y' && !grepFlags["-"+string(f)] {
-			return false
-		}
-		flag(f)
-	}
-	return true
-}
-
-func environmentPattern(grep call) (*regexp.Regexp, bool) {
-	patterns, syntax, fold, ok := grepSearchArgs(grep)
-	if !ok {
-		return nil, false
-	}
-	if len(patterns) != 1 || len(syntax) > 1 || strings.ContainsAny(patterns[0], "\\{\n") {
-		return nil, false
-	}
-	p := patterns[0]
-	switch {
-	case syntax['F']:
-		p = regexp.QuoteMeta(p)
-	case !syntax['E']:
-		if i := strings.LastIndex(p, "^"); i > 0 {
-			return nil, false
-		}
-		if i := strings.Index(p, "$"); i >= 0 && i != len(p)-1 {
-			return nil, false
-		}
-		var quoted strings.Builder
-		for _, c := range p {
-			if strings.ContainsRune("()+?|", c) {
-				quoted.WriteByte('\\')
-			}
-			quoted.WriteRune(c)
-		}
-		p = quoted.String()
-	}
-	p = "(?m)" + p
-	if fold {
-		p = "(?i)" + p
-	}
-	re, err := regexp.Compile(p)
-	if err != nil {
-		return nil, false
-	}
-	return re, true
-}
 
 // guardFile reports whether path holds the hooks that run the guard, or
 // its settings.
@@ -227,7 +96,7 @@ func checkSession(ctx context.Context, c call, dir string) string {
 	if reason := checkSessionPaths(ctx, c, name, args, dir); reason != "" {
 		return reason
 	}
-	if reason := checkSessionProgram(ctx, name, args, c, p, dir); reason != "" {
+	if reason := checkSessionFiles(ctx, name, args, dir); reason != "" {
 		return reason
 	}
 	if name == "rm" || name == "unlink" || name == "find" && hasFlag(args, "-delete") {
@@ -243,25 +112,11 @@ func checkSession(ctx context.Context, c call, dir string) string {
 }
 
 func checkSessionPaths(ctx context.Context, c call, name string, args []string, dir string) string {
-	words := c.words
-	for _, w := range words {
-		if reason := checkSecretPath(ctx, w, dir); reason != "" {
-			return reason
-		}
-	}
-	redirected := redirections(words)
+	redirected := redirections(c.words)
 	for _, target := range redirected {
 		if guardFile(ctx, expandPath(ctx, target, dir)) {
 			return guardOff
 		}
-	}
-	for _, target := range changedFiles(ctx, name, args, redirected) {
-		if reason := checkSecretWrite(ctx, target, dir); reason != "" {
-			return reason
-		}
-	}
-	if reason := checkPlanLogWrite(ctx, name, args, redirected, dir); reason != "" {
-		return reason
 	}
 	if reason := checkAgentSettingsShell(ctx, name, args, redirected, dir); reason != "" {
 		return reason
@@ -275,204 +130,26 @@ func checkSessionPaths(ctx context.Context, c call, name string, args []string, 
 	return ""
 }
 
-func checkSessionProgram(ctx context.Context, name string, args []string, c, p call, dir string) string {
+func checkSessionFiles(ctx context.Context, name string, args []string, dir string) string {
 	switch name {
-	case "env", "printenv", "export", "declare", "typeset", "set":
-		return checkSessionEnvironment(name, args)
-	case "sops", "op", "pass":
-		return checkSessionCredentials(name, args)
-	case "ngrok", "darwin-rebuild", "nixos-rebuild", "home-manager", "nh", "activate", "activate-user", "nix", "nix-env", "nix-collect-garbage", "cachix":
-		return checkSessionSystem(name, args, p)
-	case "rm", "trash", "trash-scratch", "chmod", "chown", "chgrp", "mv", "find", "tee", "cp", "ln", "install", "truncate", "dd", "sed", "perl":
-		return checkSessionFiles(ctx, name, args, dir)
-	case "claude", "codex":
-		return checkSessionPermissions(name, args)
-	}
-	return ""
-}
-
-// environmentRead is secretRead for a dump of the whole environment,
-// naming the reads of one setting the guard allows.
-const environmentRead = secretRead + " For Go settings use `go env NAME`; for one variable use `printenv NAME`."
-
-func checkSessionEnvironment(name string, args []string) string {
-	switch name {
-	case "env", "printenv":
-		names := bareArgs(args)
-		if len(names) == 0 {
-			return environmentRead
-		}
-		for _, n := range names {
-			if name == "printenv" && secretName.MatchString(n) {
+	case "rm", "trash", "trash-scratch", "mv":
+		for _, a := range bareArgs(args) {
+			path := expandPath(ctx, a, dir)
+			if guardFile(ctx, path) {
+				return guardOff
+			}
+			// The trash_scratch tool runs outside the sandbox, and moves
+			// what a link leads to.
+			if name == "trash-scratch" && (IsCredential(ctx, path) || IsCredential(ctx, physical(rawPath(ctx, a, dir)))) {
 				return secretRead
 			}
 		}
-	case "export", "declare", "typeset":
-		if len(args) == 0 || hasFlag(args, "-p") {
-			return environmentRead
-		}
-	case "set":
-		if len(args) == 0 {
-			return environmentRead
-		}
-	}
-	return ""
-}
-
-func checkSessionCredentials(name string, args []string) string {
-	switch name {
-	case "sops":
-		if hasFlag(args, "-d", "--decrypt") || firstBareArg(args) == "decrypt" || firstBareArg(args) == "exec-env" || firstBareArg(args) == "exec-file" {
-			return secretRead
-		}
-	case "op":
-		p := bareArgs(args)
-		if len(p) > 0 && (p[0] == "read" || p[0] == "inject" || (p[0] == "item" && len(p) > 1 && p[1] == "get")) {
-			return secretRead
-		}
-	case "pass":
-		switch p := bareArgs(args); {
-		case len(p) == 0:
-		case p[0] == "ls" || p[0] == "list" || p[0] == "find" || p[0] == "search" || p[0] == "help" || p[0] == "version":
-		default:
-			return secretRead
-		}
-	}
-	return ""
-}
-
-func checkSessionSystem(name string, args []string, p call) string {
-	switch name {
-	case "ngrok":
-		return checkNgrokAPI(args)
-	case "darwin-rebuild", "nixos-rebuild", "home-manager", "nh":
-		for _, a := range args {
-			if switchVerbs[name][a] {
-				return systemSwitch
-			}
-		}
-	case "activate", "activate-user":
-		if strings.Contains(p.words[0], "/") {
-			return systemSwitch
-		}
-	case "nix":
-		return checkNixActivation(args)
-	case "nix-env":
-		for _, a := range args {
-			if set("--install", "--uninstall", "--upgrade", "--set", "--rollback", "--switch-generation", "--delete-generations")[a] ||
-				nixEnvWrite.MatchString(a) {
-				return systemSwitch
-			}
-		}
-	case "nix-collect-garbage":
-		if hasFlag(args, "-d", "--delete-old", "--delete-older-than") {
-			return systemSwitch
-		}
-	case "cachix":
-		if firstBareArg(args) == "push" {
-			return systemSwitch
-		}
-	}
-	return ""
-}
-
-func checkNgrokAPI(args []string) string {
-	if p := bareArgs(args); len(p) > 0 && p[0] == "api" {
-		for _, w := range p[1:] {
-			if ngrokWrites[w] {
-				return ngrokWrite
-			}
-		}
-	}
-	return ""
-}
-
-func checkNixActivation(args []string) string {
-	p := bareArgs(args)
-	switch {
-	case len(p) > 1 && p[0] == "profile" && set("install", "add", "remove", "upgrade", "rollback", "wipe-history")[p[1]]:
-		return systemSwitch
-	case len(p) > 0 && p[0] == "copy":
-		for i, a := range args {
-			to := strings.TrimPrefix(a, "--to=")
-			if a == "--to" && i+1 < len(args) {
-				to = args[i+1]
-			} else if to == a {
-				continue
-			}
-			if strings.Contains(to, "://") && !strings.HasPrefix(to, "file://") {
-				return systemSwitch
-			}
-		}
-	}
-	return ""
-}
-
-func checkSessionFiles(ctx context.Context, name string, args []string, dir string) string {
-	switch name {
-	case "rm", "trash", "trash-scratch", "chmod", "chown", "chgrp", "mv":
-		return checkProtectedRemoval(ctx, name, args, dir)
-	case "find":
-		return checkFindRemoval(ctx, args)
 	case "tee", "cp", "ln", "install", "truncate", "dd", "sed", "perl":
 		if (name == "sed" || name == "perl") && !inPlace(name, args) {
 			break
 		}
 		for _, t := range writeTargets(name, args) {
 			if guardFile(ctx, expandPath(ctx, t, dir)) {
-				return guardOff
-			}
-		}
-	}
-	return ""
-}
-
-func checkProtectedRemoval(ctx context.Context, name string, args []string, dir string) string {
-	recursive := name == "trash" || name == "trash-scratch" || name == "mv"
-	for _, a := range args {
-		recursive = recursive || a == "--recursive" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a, "rR"))
-	}
-	// Only paths named literally, or by ~ or $HOME: the guard does not
-	// resolve a relative path, which would put every build under /nix.
-	for _, a := range bareArgs(args) {
-		if protectedTree(ctx, expandPath(ctx, a, ""), recursive) {
-			return destroying
-		}
-	}
-	if name != "chmod" && name != "chown" && name != "chgrp" {
-		for _, a := range bareArgs(args) {
-			if guardFile(ctx, expandPath(ctx, a, dir)) {
-				return guardOff
-			}
-		}
-	}
-	return ""
-}
-
-func checkFindRemoval(ctx context.Context, args []string) string {
-	if hasFlag(args, "-delete") || strings.Contains(strings.Join(args, " "), "-exec rm") {
-		for _, a := range args {
-			if strings.HasPrefix(a, "-") {
-				break
-			}
-			if protectedTree(ctx, expandPath(ctx, a, ""), true) {
-				return destroying
-			}
-		}
-	}
-	return ""
-}
-
-func checkSessionPermissions(name string, args []string) string {
-	switch name {
-	case "claude":
-		if hasFlag(args, "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions") ||
-			strings.Contains(strings.Join(args, " "), "bypassPermissions") {
-			return guardOff
-		}
-	case "codex":
-		for _, a := range args {
-			if strings.HasPrefix(a, "--dangerously-bypass") {
 				return guardOff
 			}
 		}
@@ -764,94 +441,29 @@ func callReadsTerminal(found call) bool {
 	return false
 }
 
-// nixEnvWrite is nix-env's short options that change a profile.
-var nixEnvWrite = regexp.MustCompile(`^-[ieuG]`)
-
 // ngrokWrites are the verbs of the ngrok MCP filter's writes.
 var ngrokWrites = set("create", "update", "delete", "remove", "start", "stop", "restart", "set", "put", "patch", "post",
 	"add", "replace", "rotate", "enable", "disable", "revoke", "write", "manage", "submit", "send", "run", "exec",
 	"execute", "invoke", "import", "upload", "attach", "detach")
 
-// switchVerbs are the words that make each system tool activate something.
-var switchVerbs = map[string]map[string]bool{
-	"darwin-rebuild": set("switch", "activate", "rollback", "--rollback", "--switch-generation"),
-	"nixos-rebuild":  set("switch", "boot", "test", "--rollback"),
-	"home-manager":   set("switch", "activate", "remove-generations", "expire-generations", "uninstall"),
-	"nh":             set("switch", "boot", "test"),
-}
-
 // versionedEmacsclient is an emacsclient binary named with its version, as
 // emacsclient-30.2.
 var versionedEmacsclient = regexp.MustCompile(`^emacsclient-?[0-9][0-9.]*$`)
 
-// protectedTree reports whether path is the home directory, the root, or
-// in the Nix store or the operator's keys; a glob counts as its directory.
-// The home directory and the root count only for a recursive operation.
-func protectedTree(ctx context.Context, path string, recursive bool) bool {
-	for strings.HasSuffix(path, "/*") || path != "/" && strings.HasSuffix(path, "*") {
-		path = filepath.Dir(path)
-	}
-	inside := func(root string) bool {
-		return path == root || strings.HasPrefix(path, root+"/")
-	}
-	home := homeDir(ctx)
-	switch {
-	case inside("/nix"), inside(filepath.Join(home, ".ssh")), inside(filepath.Join(home, ".gnupg")):
-		return true
-	case path == "/" || path == home:
-		return recursive
-	}
-	return false
-}
-
-// checkSecretPath denies a word that names a credential file: one under a
-// credentialPaths entry, or a .env file at any depth. Each path is judged
-// as written and as the file system walks it (physical), so a link to a
-// credential is one and `link/..` climbs from where the link leads; and a
-// credential is matched by file identity too (credentialUnder).
-func checkSecretPath(ctx context.Context, word, dir string) string {
-	return secretPath(ctx, word, dir, false)
-}
-
-// checkSecretWrite is checkSecretPath for a path a command or tool creates
-// or writes: a redirection's target, a cp, mv or ln destination, a file
-// tool's path. There a name outside ASCII in a credential's own directory
-// is refused too, since the volume may fold it to the credential's
-// (Reaches).
-func checkSecretWrite(ctx context.Context, word, dir string) string {
-	return secretPath(ctx, word, dir, true)
-}
-
-// secretPath is checkSecretPath, or with creating checkSecretWrite.
-func secretPath(ctx context.Context, word, dir string, creating bool) string {
-	var candidates []string
-	for _, w := range []string{word, afterEquals(word)} {
-		// @FILE is a file's contents to curl (-d @FILE) and gh (-F k=@FILE).
-		for _, v := range []string{w, strings.TrimPrefix(w, "@")} {
-			if v != "" {
-				candidates = append(candidates, expandPath(ctx, v, dir), physical(rawPath(ctx, v, dir)))
-			}
-		}
-	}
-	if slices.ContainsFunc(candidates, envFile) {
-		return secretRead
-	}
+// checkSecretWrite denies a file tool's write to path, clean, where it is a
+// credential file: one under a credentialPaths entry, or a .env file at any
+// depth. The path is judged as written and with its links followed
+// (physical), and a credential is matched by file identity too
+// (credentialUnder). A name outside ASCII in a credential's own directory
+// is refused, since the volume may fold it to the credential's (Reaches).
+func checkSecretWrite(ctx context.Context, path string) string {
 	secrets := credentialPaths(ctx)
-	for _, path := range candidates {
-		for _, p := range secrets {
-			if credentialUnder(path, p, creating) {
-				return secretRead
-			}
+	for _, c := range []string{path, physical(path)} {
+		if envFile(c) || slices.ContainsFunc(secrets, func(p string) bool { return credentialUnder(c, p, true) }) {
+			return secretRead
 		}
 	}
 	return ""
-}
-
-// afterEquals is what follows a word's first =, as in --body-file=PATH, or
-// "" when it has none.
-func afterEquals(word string) string {
-	_, value, _ := strings.Cut(word, "=")
-	return value
 }
 
 // fold is s as the file system compares names: without regard to case on
@@ -1002,264 +614,12 @@ func plansDirs(ctx context.Context) []string {
 	return out
 }
 
-// guardedDir is a directory whose files agent-plan alone writes, as named
-// and as its symlinks resolve, and the reason a write there is refused.
-type guardedDir struct {
-	names  []string
-	reason string
-}
-
-// guardedDirs are the plans directory, and the notes repository's digests
-// and brag directories.
-func guardedDirs(ctx context.Context) []guardedDir {
-	notes := []string{}
-	for _, repo := range notesRepos(ctx) {
-		for _, d := range []string{"digests", "brag"} {
-			notes = append(notes, filepath.Join(repo, d))
-			if real, err := filepath.EvalSymlinks(filepath.Join(repo, d)); err == nil {
-				notes = append(notes, real)
-			}
-		}
-	}
-	return []guardedDir{{plansDirs(ctx), planWrite}, {notes, notesWrite}}
-}
-
-// nearGuarded gives, for path, absolute, the reason of the guarded
-// directory it is or is inside, and of the one it holds, as named or as its
-// symlinks resolve; "" for none.
-func nearGuarded(ctx context.Context, path string) (inside, holds string) {
-	names := []string{filepath.Clean(path)}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		names = append(names, real)
-	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		names = append(names, filepath.Join(parent, filepath.Base(path)))
-	}
-	for _, g := range guardedDirs(ctx) {
-		for _, d := range g.names {
-			for _, p := range names {
-				if inside == "" && (p == d || strings.HasPrefix(p, d+"/")) {
-					inside = g.reason
-				}
-				if holds == "" && (p == "/" || strings.HasPrefix(d, p+"/")) {
-					holds = g.reason
-				}
-			}
-		}
-	}
-	return inside, holds
-}
-
-// wholeGuarded is the reason to refuse a change to path as a whole, which
-// may write or remove any file of a guarded directory: a guarded directory
-// itself or a digests year directory, or a glob in one, each known by its
-// path whether or not it exists, or with holds, a directory that holds one;
-// "" for none.
-func wholeGuarded(ctx context.Context, path string, holds bool) string {
-	inside, holder := nearGuarded(ctx, path)
-	if holds && holder != "" {
-		return holder
-	}
-	if inside == "" {
-		return ""
-	}
-	if strings.ContainsAny(filepath.Base(path), "*?[") || guardedDirPath(ctx, path) {
-		return inside
-	}
-	return ""
-}
-
-// guardedDirPath reports whether path, as named or as its symlinks
-// resolve, is a guarded directory, or a year's directory of digests.
-func guardedDirPath(ctx context.Context, path string) bool {
-	names := []string{filepath.Clean(path)}
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		names = append(names, real)
-	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		names = append(names, filepath.Join(parent, filepath.Base(path)))
-	}
-	for _, p := range names {
-		for _, g := range guardedDirs(ctx) {
-			if slices.Contains(g.names, p) {
-				return true
-			}
-		}
-		for _, repo := range notesRepos(ctx) {
-			if rel, err := filepath.Rel(repo, p); err == nil && plans.NotesFile(filepath.ToSlash(rel)+"/01-01-demo.org") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// guardedCopyOperands are a cp, mv, install, ln or rsync's destination
-// directories and sources, and whether it copies recursively.
-func guardedCopyOperands(name string, args []string) (dests, sources []string, recursive bool) {
-	if !set("cp", "mv", "install", "ln", "rsync")[name] {
-		return nil, nil, false
-	}
-	var positional []string
-	recursive = name == "rsync"
-	for _, a := range args {
-		switch {
-		case a == "-r" || a == "-R" || a == "-a" || a == "--recursive" || a == "--archive" ||
-			len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], "rRa"):
-			recursive = true
-		case !strings.HasPrefix(a, "-"):
-			positional = append(positional, a)
-		}
-	}
-	dests, sources = targetDirectories(args), positional
-	if len(dests) == 0 && len(positional) > 1 {
-		dests, sources = positional[len(positional)-1:], positional[:len(positional)-1]
-	}
-	return dests, sources, recursive
-}
-
-// checkCopyIntoPlans denies a copy, move, install or link into a guarded
-// directory (the plans, digests or brag directory) of a file under a
-// plan's or a log's name, of a directory's contents, or of a source word
-// the shell expands (a glob, braces, a variable or a command's output),
-// any of which may hold either; and a tar or unzip extracting there, or a
-// ditto copying there. changedFiles names only the directory.
-func checkCopyIntoPlans(ctx context.Context, name string, args []string, dir string) string {
-	for _, d := range unpackTargets(name, args) {
-		if inside, _ := nearGuarded(ctx, expandPath(ctx, d, dir)); inside != "" {
-			return inside
-		}
-	}
-	dests, sources, recursive := guardedCopyOperands(name, args)
-	for _, d := range dests {
-		for _, s := range sources {
-			if notesFile(ctx, filepath.Join(expandPath(ctx, d, dir), filepath.Base(s))) {
-				return notesWrite
-			}
-		}
-		inside, _ := nearGuarded(ctx, expandPath(ctx, d, dir))
-		if inside == "" {
-			continue
-		}
-		for _, s := range sources {
-			if reason := copiedPlanSource(ctx, s, recursive, dir, inside); reason != "" {
-				return reason
-			}
-		}
-	}
-	return ""
-}
-
-func unpackTargets(name string, args []string) []string {
-	var unpackInto []string
-	switch name {
-	case "tar", "gtar", "bsdtar":
-		if tarExtracts(args) {
-			if unpackInto = optionValues(args, "-C", "--directory"); len(unpackInto) == 0 {
-				unpackInto = []string{"."}
-			}
-		}
-	case "unzip":
-		if !slices.ContainsFunc(args, func(a string) bool { return a == "-l" || a == "-t" || a == "-p" || a == "-v" || a == "-Z" }) {
-			if unpackInto = optionValues(args, "-d", ""); len(unpackInto) == 0 {
-				unpackInto = []string{"."}
-			}
-		}
-	case "ditto":
-		// Its last operand is the destination, whether it copies or
-		// extracts (-x).
-		var positional []string
-		for _, a := range args {
-			if !strings.HasPrefix(a, "-") {
-				positional = append(positional, a)
-			}
-		}
-		if len(positional) > 1 {
-			unpackInto = positional[len(positional)-1:]
-		}
-	}
-	return unpackInto
-}
-
-func copiedPlanSource(ctx context.Context, s string, recursive bool, dir, inside string) string {
-	base := filepath.Base(s)
-	if plans.IsLog(base) {
-		return appendOnly
-	}
-	if plans.IsPlan(base) || plans.IsWorkstream(base) || recursive || strings.HasSuffix(s, "/") || base == "." || strings.ContainsAny(s, "*?[{$`") {
-		return inside
-	}
-	if info, err := os.Stat(expandPath(ctx, s, dir)); err == nil && info.IsDir() {
-		return inside
-	}
-	return ""
-}
-
-// checkPlanCheckout denies a git checkout or restore of a path that is a
-// plan's file or log, a digest or brag file, or a directory or glob that
-// wholeGuarded refuses, all of which git writes from history.
-func checkPlanCheckout(ctx context.Context, sub string, rest []string, dir string) string {
-	if sub != "checkout" && sub != "restore" || dir == "" {
-		return ""
-	}
-	for i := 0; i < len(rest); i++ {
-		a := rest[i]
-		switch {
-		case set("-s", "--source", "-b", "-B", "--orphan", "--conflict", "--pathspec-from-file")[a]:
-			i++
-			continue
-		case a == "--" || strings.HasPrefix(a, "-"):
-			continue
-		}
-		path := expandPath(ctx, a, dir)
-		switch {
-		case planLog(ctx, path):
-			return appendOnly
-		case planFile(ctx, path):
-			return planWrite
-		case notesFile(ctx, path):
-			return notesWrite
-		}
-		if reason := wholeGuarded(ctx, path, true); reason != "" {
-			return reason
-		}
-	}
-	return ""
-}
-
-// checkPlanLogWrite denies a command that writes, moves or removes a plan's
-// log or file. It reads a plan file's writes as changedFiles,
-// checkCopyIntoPlans and, for git, checkPlanCheckout name them, and so
-// misses these: emacsclient evaluating Lisp that saves a buffer, an editor
-// run as a filter (ex, vim -c), patch given a plan file inside its diff,
-// and a path the shell builds from variables.
-func checkPlanLogWrite(ctx context.Context, name string, args, redirected []string, dir string) string {
-	if reason := checkCopyIntoPlans(ctx, name, args, dir); reason != "" {
-		return reason
-	}
-	// A copy's destination directory is checkCopyIntoPlans's to judge.
-	dests, _, _ := guardedCopyOperands(name, args)
-	for _, t := range changedFiles(ctx, name, args, redirected) {
-		if planLog(ctx, expandPath(ctx, t, dir)) {
-			return appendOnly
-		}
-		if planFile(ctx, expandPath(ctx, t, dir)) {
-			return planWrite
-		}
-		if notesFile(ctx, expandPath(ctx, t, dir)) {
-			return notesWrite
-		}
-		if reason := wholeGuarded(ctx, expandPath(ctx, t, dir), false); reason != "" && !slices.Contains(dests, t) {
-			return reason
-		}
-	}
-	return ""
-}
-
 // changedFiles are the files a command writes, moves or removes, as it
 // names them: those editTargets names, the operands of the programs that
 // create, copy, move, remove or change the mode of files, and the
 // directory a program writes into, "." for the one it runs in, where it
-// unpacks, patches, formats, generates or builds there. checkPlanLogWrite
-// and checkOwner read a command through it. A redirection among args is
+// unpacks, patches, formats, generates or builds there. checkOwner reads
+// a command through it. A redirection among args is
 // none of these; redirected names what the redirections write. gofmt and
 // goimports read their options from the words as given, since a quoted
 // value such as the rule '<-a -> <-b' reads as a redirection once its
@@ -1753,10 +1113,7 @@ func checkFileTool(ctx context.Context, tool string, toolInput json.RawMessage, 
 
 func checkFileChange(ctx context.Context, c change, dir string) string {
 	path := expandPath(ctx, c.path, dir)
-	if reason := checkSecretPath(ctx, path, dir); reason != "" {
-		return reason
-	}
-	if reason := checkSecretWrite(ctx, path, dir); reason != "" {
+	if reason := checkSecretWrite(ctx, path); reason != "" {
 		return reason
 	}
 	if planLog(ctx, path) {
@@ -2506,11 +1863,4 @@ func bareArgs(args []string) []string {
 		}
 	}
 	return out
-}
-
-func firstBareArg(args []string) string {
-	if p := bareArgs(args); len(p) > 0 {
-		return p[0]
-	}
-	return ""
 }

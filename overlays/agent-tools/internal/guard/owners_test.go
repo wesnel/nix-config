@@ -47,6 +47,8 @@ func TestSessionEdits(t *testing.T) {
 		{name: "create orphan inside another worktree", session: "s1", command: "git worktree add --orphan PARKED/nested", deny: true},
 		{name: "create named orphan inside another worktree", session: "s1", command: "git worktree add --orphan -b fresh PARKED/nested", deny: true},
 		{name: "metadata without worktree", session: "s1", file: "MAIN/.git/info/exclude", deny: true, reason: "outside a working tree"},
+		{name: "trash the shared git directory", session: "s1", command: "trash MAIN/.git", deny: true, reason: "outside a working tree"},
+		{name: "move the shared git directory", session: "s1", command: "mv MAIN/.git MAIN/old", deny: true, reason: "outside a working tree"},
 		{name: "create with PWD inside another worktree", session: "s1", command: "git worktree add $PWD/../scratch/parked/nested -b nested", deny: true},
 		{name: "stage with PWD in another worktree", session: "s1", command: "git -C $PWD/../scratch/parked add a.go", deny: true},
 		// The refusal names the command that associates the session with

@@ -51,18 +51,6 @@
     "allow": ["git config alias.st status", "git lg", "git config --get alias.zz"]
   },
   {
-    "why": "Credentials stay out of the session.",
-    "scope": "baseline",
-    "deny": ["git credential fill", "sops -d secrets/x.yaml", "op read op://v/i/f", "pass show work/x"],
-    "allow": ["sops -e x.yaml", "pass ls"]
-  },
-  {
-    "why": "The environment holds credentials; print a variable by name.",
-    "scope": "baseline",
-    "deny": ["env", "printenv", "export -p", "set", "true; env", "printenv NGROK_AUTHTOKEN_PROD"],
-    "allow": ["printenv PATH", "env FOO=1 go test ./...", "set -euo pipefail", "export FOO=1"]
-  },
-  {
     "why": "Settings every worktree shares are the operator's.",
     "scope": "baseline",
     "deny": ["git config core.bare true", "git config --local core.hooksPath /tmp/h", "git config include.path ../x", "git config filter.x.clean cat",
@@ -70,24 +58,11 @@
     "allow": ["git config --get core.bare", "git config --worktree core.bare false", "git config user.name T"]
   },
   {
-    "why": "ngrok API writes reach production.",
-    "scope": "baseline",
-    "deny": ["ngrok api endpoints create --url x", "ngrok api reserved-domains delete rd_1"],
-    "allow": ["ngrok api endpoints list"]
-  },
-  {
     "why": "NGROK_ENV set to prod or stage points ngrok's tooling at a real environment, however it is set.",
     "scope": "baseline",
     "deny": ["NGROK_ENV=prod ngrok api endpoints list", "export NGROK_ENV=stage", "set -gx NGROK_ENV prod",
       "env NGROK_ENV=production ./deploy.sh", "fish -c 'set -x NGROK_ENV stage; ./deploy.sh'", "make deploy NGROK_ENV='staging'"],
     "allow": ["NGROK_ENV=dev ./deploy.sh", "set -x NGROK_ENV dev", "grep -rn NGROK_ENV ."]
-  },
-  {
-    "why": "Activating a system or a profile is the operator's step; building is not.",
-    "scope": "baseline",
-    "deny": ["darwin-rebuild switch --flake .", "home-manager switch --flake .#devbox", "nixos-rebuild boot", "./result/activate",
-      "nix profile install nixpkgs#hello", "nix-env -iA nixpkgs.hello", "nix-collect-garbage -d", "nix copy --to ssh://devbox ./result", "cachix push wgn ./result"],
-    "allow": ["darwin-rebuild build --flake .", "nix build .#x", "nix flake check", "home-manager build", "nix-env -q"]
   },
   {
     "why": "History git cannot get back is the operator's to discard.",
@@ -112,15 +87,8 @@
   {
     "why": "The hooks that run the guard stay on.",
     "scope": "baseline",
-    "deny": ["echo '{}' > ~/.claude/settings.json", "sed -i '' s/x/y/ ~/.codex/hooks.json", "cp x.json .claude/settings.local.json",
-      "claude --dangerously-skip-permissions", "codex --dangerously-bypass-approvals-and-sandbox exec x"],
-    "allow": ["cat ~/.claude/settings.json", "claude -p hello"]
-  },
-  {
-    "why": "The home directory, the root, the Nix store and the operator's keys are not the agent's to destroy.",
-    "scope": "baseline",
-    "deny": ["rm -rf ~", "rm -rf $HOME/", "rm -rf /", "rm -r /nix", "chmod -R 777 ~/.ssh", "trash ~/.gnupg", "rm -rf ~/*"],
-    "allow": ["rm -rf ./build", "rm -rf ~/src/x/build", "chmod -R u+w result"]
+    "deny": ["echo '{}' > ~/.claude/settings.json", "sed -i '' s/x/y/ ~/.codex/hooks.json", "cp x.json .claude/settings.local.json"],
+    "allow": ["cat ~/.claude/settings.json"]
   },
   {
     "why": "Whether a CI failure is not the PR's doing is the operator's call.",
