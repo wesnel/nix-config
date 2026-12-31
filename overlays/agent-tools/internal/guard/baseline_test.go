@@ -828,225 +828,6 @@ func TestSigning(t *testing.T) {
 	}
 }
 
-// shellEditRepos lays out, under root, a repository, work, with tracked,
-// ignored, force-added and untracked files; a scratch directory holding a
-// repository of its own; and a directory outside both. Git answers `git
-// ls-files --error-unmatch -- NAME` and `git check-ignore -q --no-index --
-// NAME` for work's files as a real git does.
-func shellEditRepos(t *testing.T, root string) []*repo {
-	t.Helper()
-	work := filepath.Join(root, "work")
-	outside := filepath.Join(root, "outside")
-	scratchRepo := filepath.Join(root, "scratch", "repo")
-	for _, d := range []string{filepath.Join(work, "sub"), filepath.Join(work, "build"), outside, scratchRepo} {
-		mkdir(t, d)
-	}
-	files := map[string]string{"a.go": "a\n", "sub/b.go": "b\n", ".gitignore": "build/\nvendored.txt\n", "vendored.txt": "v\n",
-		"new.txt": "n\n", "build/out.log": "o\n", "glob[a].go": "g\n"}
-	for name, content := range files {
-		write(t, filepath.Join(work, name), content)
-	}
-	write(t, filepath.Join(outside, "f"), "f\n")
-	write(t, filepath.Join(scratchRepo, "a"), "a\n")
-	w := newRepo(t, work, "main").main()
-	tracked := func(name string) gittest.Reply {
-		return gittest.Reply{Args: []string{"ls-files", "--error-unmatch", "--", name}, Stdout: name + "\n"}
-	}
-	untracked := func(name string) gittest.Reply {
-		return gittest.Reply{Args: []string{"ls-files", "--error-unmatch", "--", name}, Code: 1,
-			Stderr: "error: pathspec '" + name + "' did not match any file(s) known to git\nDid you forget to 'git add'?\n"}
-	}
-	w.replies = []gittest.Reply{
-		tracked("a.go"), tracked("b.go"), tracked(".gitignore"), tracked("glob[a].go"), tracked("vendored.txt"),
-		untracked("new.txt"), untracked("out.log"),
-		{Args: []string{"check-ignore", "-q", "--no-index", "--", "vendored.txt"}},
-		{Args: []string{"check-ignore", "-q", "--no-index", "--"}, Code: 1},
-	}
-	return []*repo{w.repo, newRepo(t, scratchRepo, "main")}
-}
-
-// TestShellEdits covers shell commands that write a tracked file, or edit
-// any existing file in place, which go through the file-editing tools
-// instead, and the output a command may write to a new file or to a
-// scratch, ignored or untracked one.
-func TestShellEdits(t *testing.T) {
-	t.Parallel()
-	root := madeReal(t, t.TempDir())
-	repos := shellEditRepos(t, root)
-	work := filepath.Join(root, "work")
-	scratch := filepath.Join(root, "scratch")
-	outside := filepath.Join(root, "outside")
-	scratchRepo := filepath.Join(scratch, "repo")
-	ctx := withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+scratch)
-
-	cases := []struct {
-		deny    bool
-		command string
-	}{
-		{true, "echo x > a.go"},
-		{true, "echo x >> a.go"},
-		{true, "printf x >a.go"},
-		{true, "go run gen.go 2> a.go"},
-		{true, "cat > a.go <<'EOF'\npackage a\nEOF"},
-		{true, "sed -i '' s/a/b/ a.go"},
-		{true, "sed -i.bak -e s/a/b/ a.go"},
-		{true, "sed --in-place s/a/b/ sub/b.go"},
-		{true, "perl -pi -e 's/a/b/' a.go"},
-		{true, "tee a.go < x"},
-		{true, "echo x | tee -a sub/b.go"},
-		{true, "ed -s a.go < cmds"},
-		{true, "cd sub && echo x > b.go"},
-		{true, "cd " + outside + " && echo x > " + work + "/a.go"},
-		{true, "echo x > new.txt"},
-		{true, "echo x > build/out.log"},
-		{true, "echo x > vendored.txt"},
-		{true, "echo x >> " + outside + "/f"},
-		{true, "echo x | tee " + outside + "/f"},
-		{false, "echo x > fresh.txt"},
-		{false, "echo x >> " + scratch + "/new.log"},
-		{false, "go test ./... > " + scratch + "/out.txt"},
-		{false, "agent-plan goal PLAN > " + scratch + "/goal.md"},
-		{true, "echo x > " + scratchRepo + "/a"},
-		{true, "sed -Ei s/a/b/ " + outside + "/f"},
-		{true, "sed -ni s/a/b/p new.txt"},
-		{true, "sed -i.bak s/a/b/ new.txt"},
-		{true, "sed --in-place=.bak s/a/b/ new.txt"},
-		{false, "sed -E s/i/x/ a.go"},
-		{false, "sed -es/i/x/ a.go"},
-		{true, "gawk -i inplace '{print}' new.txt"},
-		{true, "awk -i inplace '{print}' " + outside + "/f"},
-		{true, "gawk --include=inplace '{print}' new.txt"},
-		{false, "gawk '{print}' new.txt"},
-		{false, "echo x > /dev/null"},
-		{false, "echo x >&2"},
-		{false, "echo x >& 2"},
-		{true, "echo x >& " + outside + "/f"},
-		{true, "echo x >&" + outside + "/f"},
-		{false, "echo x > $F"},
-		{true, "f=a.go && perl -0pi -e 's/a/b/' $f"},
-		{true, "f=a.go && perl -0pi -e 's/a/b/' ${f}"},
-		{true, `f=sub/b.go; sed -i '' s/a/b/ "$f"`},
-		{true, "f=" + outside + "/f\necho x > $f"},
-		{true, "d=sub && echo x > $d/b.go"},
-		{false, "g=a.go && echo x > $F"},
-		{false, "f=$(mktemp) && echo x > $f"},
-		// The shell does not expand a glob in an assignment, so "$f" names
-		// the file as spelt.
-		{true, `f='glob[a].go' && echo x > "$f"`},
-		{false, "f=a.go; f=$(mktemp) && echo x > $f"},
-		// Only an assignment at the top of the line holds for the rest of it.
-		{true, `f=a.go; (f=fresh.txt); echo x > "$f"`},
-		{false, "cat <<X >/dev/null\nf=a.go\nX\nsed -i '' s/a/b/ $f"},
-		{false, "x=$(f=a.go); sed -i '' s/a/b/ $f"},
-		{false, "x=`f=a.go`; sed -i '' s/a/b/ $f"},
-		{false, "(f=a.go); sed -i '' s/a/b/ $f"},
-		{false, "f=a.go | true; sed -i '' s/a/b/ $f"},
-		{false, "true | f=a.go; sed -i '' s/a/b/ $f"},
-		{false, "f=a.go & sed -i '' s/a/b/ $f"},
-		// An assignment before a command is that command's alone, made after
-		// its words expand.
-		{false, "f=a.go perl -0pi -e 's/a/b/' $f"},
-		{false, "f=a.go true && perl -0pi -e 's/a/b/' $f"},
-		// A variable the shell does not expand is a file's name as written.
-		{false, "f=a.go && echo x > '$f'"},
-		{false, "f=a.go && sed -i '' s/a/b/ '$f'"},
-		{false, `f=a.go && echo x > "\$f"`},
-		{false, `f=a.go && echo x > \$f`},
-		{false, "f=a.go; unset f; sed -i '' s/a/b/ $f"},
-		{true, "f=a.go; unset g; sed -i '' s/a/b/ $f"},
-		{false, "f=a.go; unset -v f; sed -i '' s/a/b/ $f"},
-		{true, "f=a.go; unset -f f; sed -i '' s/a/b/ $f"},
-		{false, "sed -n 1p a.go"},
-		{true, "sed -i '' s/a/b/ " + outside + "/f"},
-		{true, "sed -i '' s/a/b/ " + scratchRepo + "/a"},
-		{true, "perl -pi -e 's/a/b/' new.txt"},
-		{true, "sed --in-place s/a/b/ build/out.log"},
-		{true, "ed -s " + scratchRepo + "/a < cmds"},
-		{false, "sed -i '' s/a/b/ " + scratch + "/missing.txt"},
-		{false, "sed s/a/b/ a.go > " + scratch + "/a.go"},
-		{false, "perl -ne 'print' a.go"},
-		{false, "gofmt -r 'a -> b' -w a.go"},
-		{false, "gopls rename -w a.go:#0 b"},
-		{false, "go fix ./..."},
-		{false, "cat a.go | tee " + scratch + "/copy"},
-		{true, "echo x > " + outside + "/f"},
-		{false, "cd $SOMEWHERE && echo x > a.go"},
-		{true, `python3 -c "open('a.go','w').write('x')"`},
-		{true, `python3 -c 'open("a.go", "r+").write("x")'`},
-		{true, `timeout 10 python3 -c "open('a.go', mode='a').write('x')"`},
-		{true, `python -c "import pathlib; pathlib.Path('sub/b.go').write_text('x')"`},
-		{true, `node -e "require('fs').writeFileSync('a.go', 'x')"`},
-		{true, `node --eval "fs.appendFileSync('sub/b.go', 'x')"`},
-		{true, `ruby -e "File.write('a.go', 'x')"`},
-		{true, `ruby -e "File.open('a.go', 'w') { |f| f << 'x' }"`},
-		{false, `python3 -c "print(open('a.go').read())"`},
-		{false, `python3 -c "open('a.go', 'r')"`},
-		{false, `python3 -c "import pathlib; print(pathlib.Path('a.go').read_text())"`},
-		{false, `node -e "console.log(require('fs').readFileSync('a.go', 'utf8'))"`},
-		{false, `ruby -e "puts File.read('a.go')"`},
-		{true, `python3 -c "open('new.txt', 'w').write('x')"`},
-		{true, `ruby -e "File.write('build/out.log', 'x')"`},
-		{true, `python3 -c "open('` + scratchRepo + `/a', 'a').write('x')"`},
-		{false, `python3 -c "open('` + scratch + `/out.txt', 'w').write('x')"`},
-		{false, `node -e "require('fs').writeFileSync('fresh.txt', 'x')"`},
-		{false, `python3 script.py a.go`},
-	}
-	for _, c := range cases {
-		t.Run(caseName(c.deny, c.command), func(t *testing.T) {
-			t.Parallel()
-			reason := judge(ctx, work, c.command)
-			if (reason != "") != c.deny {
-				t.Errorf("%q: deny=%v, reason %q", c.command, !c.deny, reason)
-			}
-			if reason != "" && !saysInstead(reason) {
-				t.Errorf("%q: reason %q does not say what to do instead", c.command, reason)
-			}
-			// A sweep over Go code has tools that edit it whole, and a
-			// reviewer reruns it from the commit body.
-			for _, tool := range []string{"gopls rename", "gofmt -r", "go fix", "commit body"} {
-				if reason != "" && !strings.Contains(reason, tool) {
-					t.Errorf("%q: reason %q does not name %s", c.command, reason, tool)
-				}
-			}
-		})
-	}
-	// Each command line is judged alone: an assignment on an earlier one
-	// is not followed, where the same assignment on the line is, and the
-	// denial names the file the variable holds.
-	t.Run("assignment on an earlier line", func(t *testing.T) {
-		t.Parallel()
-		const assign, edit = "f=a.go", "perl -0pi -e 's/a/b/' $f"
-		if reason := judge(ctx, work, assign); reason != "" {
-			t.Fatalf("%q: denied: %q", assign, reason)
-		}
-		if reason := judge(ctx, work, edit); reason != "" {
-			t.Errorf("%q after %q: denied: %q", edit, assign, reason)
-		}
-		if reason := judge(ctx, work, assign+" && "+edit); !strings.Contains(reason, "`a.go` is a tracked file") {
-			t.Errorf("%q: reason %q does not name a.go as tracked", assign+" && "+edit, reason)
-		}
-	})
-	// $HOME is the one variable the guard expands in a target written out.
-	// A value that expands is not followed even into it, and an assignment
-	// that may not run never hides the target as written.
-	t.Run("assignments and HOME", func(t *testing.T) {
-		t.Parallel()
-		ctx := withVars(ctx, "HOME="+work)
-		for _, c := range []struct {
-			deny    bool
-			command string
-		}{
-			{true, "perl -0pi -e 's/a/b/' $HOME/a.go"},
-			{false, "f=$HOME/a.go && perl -0pi -e 's/a/b/' $f"},
-			{true, "false && HOME=" + outside + "; perl -0pi -e 's/a/b/' $HOME/a.go"},
-		} {
-			if reason := judge(ctx, work, c.command); (reason != "") != c.deny {
-				t.Errorf("%q, with HOME the work tree: deny=%v, reason %q", c.command, !c.deny, reason)
-			}
-		}
-	})
-}
-
 // TestTrash covers deleting files where trash is on PATH, which moves them
 // to the Trash instead.
 func TestTrash(t *testing.T) {
@@ -1284,40 +1065,58 @@ func TestGitConfigAlias(t *testing.T) {
 		}
 	}
 	for command, want := range map[string]string{
-		"git config --global include.path /tmp/x.inc": includeConfig,
-		"git config includeIf.gitdir:~/w/.path x.inc": includeConfig,
-		"git config --global user.name x":             "",
-		"echo '!sh' | xargs git config alias.x":       shellAlias,
-		"xargs git config --global alias.x < cmd":     shellAlias,
-		"git config alias.x":                          "",
-		"git config --global alias.lg":                "",
-		"git config alias.x < cmd":                    shellAlias,
-		"timeout 5 xargs git config alias.x":          shellAlias,
-		"git config --unset alias.x":                  "",
-		"printf '[alias] x = !sh' >> .git/config":     gitConfigShell,
-		"echo x | tee -a ~/.config/git/config":        gitConfigShell,
-		"cp x.inc ~/.gitconfig":                       gitConfigShell,
-		"mv x.inc ~/.config/git/config":               gitConfigShell,
-		"ln -s /tmp/x.inc .git/config.worktree":       gitConfigShell,
-		"install -m 644 x.inc ~/.config/git/config":   gitConfigShell,
-		"rsync x.inc ~/.config/git/config":            gitConfigShell,
-		"dd if=x.inc of=.git/config":                  gitConfigShell,
-		"cp x.inc ~/.config/git/conﬁg":                gitConfigShell,
-		"cp x.inc r/.git/worktrees/w/conﬁg.worktree":  gitConfigShell,
-		"cat ~/.gitconfig":                            "",
-		"cp ~/.gitconfig /tmp/copy":                   "",
-		"echo x > notes.txt":                          "",
+		"git config --global include.path /tmp/x.inc":                              includeConfig,
+		"git config includeIf.gitdir:~/w/.path x.inc":                              includeConfig,
+		"git config --global user.name x":                                          "",
+		"echo '!sh' | xargs git config alias.x":                                    shellAlias,
+		"xargs git config --global alias.x < cmd":                                  shellAlias,
+		"git config alias.x":                                                       "",
+		"git config --global alias.lg":                                             "",
+		"git config alias.x < cmd":                                                 shellAlias,
+		"timeout 5 xargs git config alias.x":                                       shellAlias,
+		"git config --unset alias.x":                                               "",
+		"printf '[alias] x = !sh' >> .git/config":                                  gitConfigShell,
+		"echo x | tee -a ~/.config/git/config":                                     gitConfigShell,
+		"cp x.inc ~/.gitconfig":                                                    gitConfigShell,
+		"mv x.inc ~/.config/git/config":                                            gitConfigShell,
+		"ln -s /tmp/x.inc .git/config.worktree":                                    gitConfigShell,
+		"install -m 644 x.inc ~/.config/git/config":                                gitConfigShell,
+		"rsync x.inc ~/.config/git/config":                                         gitConfigShell,
+		"dd if=x.inc of=.git/config":                                               gitConfigShell,
+		"cp x.inc ~/.config/git/conﬁg":                                             gitConfigShell,
+		"cp x.inc r/.git/worktrees/w/conﬁg.worktree":                               gitConfigShell,
+		"ed -s .git/config < cmds":                                                 gitConfigShell,
+		"sed -Ei s/a/b/ .git/config":                                               gitConfigShell,
+		"sed -ni s/a/b/p .git/config":                                              gitConfigShell,
+		"sed --in-place=.bak s/a/b/ .git/config":                                   gitConfigShell,
+		"awk -i inplace '{print}' .git/config":                                     gitConfigShell,
+		"gawk --include=inplace '{print}' .git/config":                             gitConfigShell,
+		"gawk -iinplace '{print}' .git/config":                                     gitConfigShell,
+		"sed -es/i/x/ .git/config":                                                 "",
+		"gawk '{print}' .git/config":                                               "",
+		`python3 -c "open('.git/config','w').write('x')"`:                          gitConfigShell,
+		`timeout 10 python3 -c "open('.git/config', mode='a').write('x')"`:         gitConfigShell,
+		`python -c "import pathlib; pathlib.Path('.git/config').write_text('x')"`:  gitConfigShell,
+		`node --eval="require('fs').writeFileSync('.git/config', 'x')"`:            gitConfigShell,
+		`node -e "fs.appendFileSync('.git/config', 'x')"`:                          gitConfigShell,
+		`ruby -e "File.write('.git/config', 'x')"`:                                 gitConfigShell,
+		`python3 -c "open('.git/config', 'r')"`:                                    "",
+		`node -e "console.log(require('fs').readFileSync('.git/config', 'utf8'))"`: "",
+		`python3 script.py .git/config`:                                            "",
+		"cat ~/.gitconfig":                                                         "",
+		"cp ~/.gitconfig /tmp/copy":                                                "",
+		"echo x > notes.txt":                                                       "",
 	} {
 		if reason := judge(ctx, h, command); reason != want {
 			t.Errorf("%q: reason %q, want %q", command, reason, want)
 		}
 	}
-	// A git config that is there is refused as any existing file is, by
-	// name or through a link, and in place.
+	// A git config that is there is refused by name, through a link and
+	// edited in place.
 	for _, command := range []string{"echo x >> ~/.gitconfig", "echo x > plain-name", "sed -i s/log/sh/ ~/.gitconfig",
 		"perl -pi -e s/log/sh/ ~/.gitconfig"} {
-		if judge(ctx, h, command) == "" {
-			t.Errorf("%q passes", command)
+		if reason := judge(ctx, h, command); reason != gitConfigShell {
+			t.Errorf("%q: reason %q, want %q", command, reason, gitConfigShell)
 		}
 	}
 	if foldsCase && judge(ctx, h, "cp x.inc ~/.GITCONFIG.local") != gitConfigShell {

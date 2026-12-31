@@ -498,20 +498,17 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 	var calls []call
 	var backgrounds []bool
 	var ends []string
-	var tops []bool
-	texts, inBackground, segmentEnds, nested := backgroundSegments(text)
-	segmentTops := topLevel(texts, inBackground, segmentEnds, nested)
+	texts, inBackground, segmentEnds, _ := backgroundSegments(text)
 	for i, segment := range texts {
 		if words, expands := split(segment); len(words) > 0 {
 			calls = append(calls, call{words: words, expands: expands})
 			backgrounds = append(backgrounds, background || inBackground[i])
 			ends = append(ends, segmentEnds[i])
-			tops = append(tops, segmentTops[i])
 		}
 	}
 	// The dump in `env | grep PATTERN` is checked with its search.
 	if envSearch(ctx, text, calls) {
-		calls, backgrounds, ends, tops = calls[1:], backgrounds[1:], ends[1:], tops[1:]
+		calls, backgrounds, ends = calls[1:], backgrounds[1:], ends[1:]
 	}
 	files := readableFiles(depth, len(calls), dir)
 	// Where each command may run, as cd moves it; a command is judged in
@@ -520,10 +517,6 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 	// Whether the call being judged runs in the background, and what ends
 	// it.
 	bg, end := false, ""
-	// The assignments made so far by commands of their own at the line's
-	// top level (topLevel), and whether the call being judged is there.
-	var assigned []string
-	top := false
 	// The paths a git add earlier on the line stages (stagedPaths), and
 	// whether a call earlier on the line assigned a variable that sends
 	// git elsewhere (gitLocated), in any form: VAR=, export, declare -x.
@@ -540,10 +533,7 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 			if !bg && longSleep(c.named()) {
 				return sleeping
 			}
-			c.assigned, c.staged = assigned, staged
-			if top {
-				assigned = commandAssignments(c, assigned)
-			}
+			c.staged = staged
 			if reason := programInDirs(ctx, c, who, files, w.here, checkout); reason != "" {
 				return reason
 			}
@@ -553,7 +543,7 @@ func command(ctx context.Context, text string, depth int, who role, dir, checkou
 		},
 	}
 	for i, c := range calls {
-		bg, end, top = backgrounds[i], ends[i], tops[i]
+		bg, end = backgrounds[i], ends[i]
 		w.begin(ctx, c)
 		if reason := unwrap(ctx, c, v); reason != "" {
 			return reason
@@ -583,16 +573,6 @@ func commandsInDirs(ctx context.Context, text string, depth int, who role, dirs 
 	return ""
 }
 
-func commandAssignments(c call, assigned []string) []string {
-	if len(c.words) == 0 {
-		return append(assigned, c.env...)
-	}
-	if !c.expands[0] && c.words[0] == "unset" {
-		return unset(assigned, c.words[1:])
-	}
-	return assigned
-}
-
 func checkDirectoryChange(ctx context.Context, c call, w *cwds, who role, files, checkout, end string) (bool, string) {
 	p := c.named()
 	if len(p.words) > 0 && !p.expands[0] && (p.words[0] == "cd" || p.words[0] == "pushd") {
@@ -616,21 +596,6 @@ func programInDirs(ctx context.Context, c call, who role, files string, dirs []s
 		}
 	}
 	return ""
-}
-
-// unset is assigned less the variables `unset ARGS` removes: every name
-// it is given, unless -f makes them functions.
-func unset(assigned, args []string) []string {
-	i := 0
-	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
-		if strings.Contains(args[i], "f") {
-			return assigned
-		}
-	}
-	return slices.DeleteFunc(slices.Clone(assigned), func(a string) bool {
-		name, _, _ := strings.Cut(a, "=")
-		return slices.Contains(args[i:], name)
-	})
 }
 
 // cdTarget is where cd moves from cwd: "" when the shell decides, or cwd

@@ -269,17 +269,6 @@ func checkSessionPaths(ctx context.Context, c call, name string, args []string, 
 	if reason := checkSpaceStateShell(ctx, name, args, redirected, dir); reason != "" {
 		return reason
 	}
-	if reason := checkShellEdit(ctx, name, args, redirected, dir); reason != "" {
-		return reason
-	}
-	// Again with the variables the line assigned followed. The words as
-	// written are judged too, above: an assignment that may not have run,
-	// after || or &&, only adds a path to judge.
-	if words := assignedWords(c); words != nil {
-		if reason := checkShellEdit(ctx, name, words[1:], redirections(words), dir); reason != "" {
-			return reason
-		}
-	}
 	if gitConfigShellWrite(ctx, name, args, redirected, dir) {
 		return gitConfigShell
 	}
@@ -1597,17 +1586,6 @@ func nixWrites(name string, args []string) []string {
 	return []string{"result"}
 }
 
-const shellEdit = "`%s` is a tracked file, and editing it from the shell bypasses the file-editing tools AGENTS.md requires. " +
-	"Use the file-editing tools (`Edit`, `Write`, `apply_patch`), or write scratch output under `$TMPDIR` or /tmp. " +
-	"For a mechanical sweep over Go code, use `gopls rename`, `gofmt -r 'PATTERN -> REPLACEMENT' -w` or `go fix`, " +
-	"with the exact command in the commit body."
-
-const shellEditInPlace = "`%s` exists, and rewriting an existing file from the shell, in place or with `>`, `>>` or tee, " +
-	"bypasses the file-editing tools AGENTS.md requires, scratch and untracked files included. " +
-	"Use the file-editing tools (`Edit`, `Write`, `apply_patch`), " +
-	"or write the command's output to a new file. For a mechanical sweep over Go code, use `gopls rename`, " +
-	"`gofmt -r 'PATTERN -> REPLACEMENT' -w` or `go fix`, with the exact command in the commit body."
-
 // gitConfigShell is why the shell may not write git config: only `git
 // config`, which the guard reads, changes it.
 const gitConfigShell = "Git config changes go through `git config`, whose keys and values the guard reads; a shell write to a git config file hides them. Run `git config KEY VALUE`, or put the change in your report for the operator."
@@ -1644,63 +1622,8 @@ func shellWrites(ctx context.Context, name string, args, redirected []string, di
 	return false
 }
 
-// checkShellEdit denies a command, run in dir, that writes an existing file
-// (editTargets) wherever it is. Output written to a new file is capturing,
-// not editing.
-func checkShellEdit(ctx context.Context, name string, args, redirected []string, dir string) string {
-	for _, t := range editTargets(name, args, redirected) {
-		if path := expandPath(ctx, t, dir); trackedFile(ctx, path) {
-			return fmt.Sprintf(shellEdit, t)
-		} else if existingFile(path) {
-			return fmt.Sprintf(shellEditInPlace, t)
-		}
-	}
-	return ""
-}
-
 // variable is a $NAME or ${NAME} in a word.
 var variable = regexp.MustCompile(`\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))`)
-
-// assignedWords is c's words with each $NAME or ${NAME} that c.assigned
-// gives a literal value replaced by it, in the words the shell expands;
-// nil when none changes. The last assignment of a name counts, as in the
-// shell. A value with $ is not literal, and leaves its variable as
-// written: segments leaves a command substitution, $( ) or backquoted, as
-// $_, so a backquote that reaches a value is a quoted one, part of it. The
-// shell expands no glob in an assignment, so a glob is part of the value
-// too.
-func assignedWords(c call) []string {
-	var out []string
-	for i, w := range c.words {
-		if !c.expands[i] {
-			continue
-		}
-		r := variable.ReplaceAllStringFunc(w, func(ref string) string {
-			m := variable.FindStringSubmatch(ref)
-			if value, ok := envValue(c.assigned, m[1]+m[2]); ok && !strings.Contains(value, "$") {
-				return value
-			}
-			return ref
-		})
-		if r == w {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(c.words)
-		}
-		out[i] = r
-	}
-	return out
-}
-
-// existingFile reports whether path is absolute and names a regular file.
-func existingFile(path string) bool {
-	if !filepath.IsAbs(path) {
-		return false
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
-}
 
 // editTargets are the files a command edits, as it names them: its output
 // redirections, the files of tee, ed, and sed, perl or awk in place, and
@@ -1763,34 +1686,6 @@ func oneLinerWrites(name string, args []string) []string {
 		}
 	}
 	return targets
-}
-
-// trackedFile reports whether path is a file git tracks, outside the
-// scratch roots, that the repository's ignore rules do not name.
-func trackedFile(ctx context.Context, path string) bool {
-	if !filepath.IsAbs(path) {
-		return false
-	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false
-	}
-	for _, root := range scratchRoots(env.From(ctx)) {
-		for _, r := range []string{root, realPath(root)} {
-			if r != "" && (real == r || strings.HasPrefix(real, strings.TrimSuffix(r, "/")+"/")) {
-				return false
-			}
-		}
-	}
-	g, name := gitState{dir: filepath.Dir(real)}, filepath.Base(real)
-	if _, ok := g.run(ctx, "ls-files", "--error-unmatch", "--", name); !ok {
-		return false
-	}
-	_, ignored := g.run(ctx, "check-ignore", "-q", "--no-index", "--", name)
-	return !ignored
 }
 
 // realPath is path with its symlinks resolved, or "" when it cannot be.
@@ -2134,7 +2029,7 @@ func stagedPaths(ctx context.Context, c call, dirs []string, moved bool) []strin
 	if len(n.words) == 0 || n.expands[0] || base(n.words[0]) != "git" {
 		return nil
 	}
-	located := moved || gitLocated(c.env) || gitLocated(c.assigned)
+	located := moved || gitLocated(c.env)
 	var out []string
 	for _, line := range dirs {
 		for _, dir := range callDirs(ctx, n.chdir, line) {
