@@ -1,10 +1,10 @@
 // Package taskworktree creates a task worktree, a linked worktree of the
-// repository at <main>/.claude/worktrees/<branch>, <main> being its main
-// checkout, for an agent whose sandbox cannot write the repository's
-// .git/worktrees. The branch and base come from the agent, so each is
-// checked as git reads it before git acts on it, and git runs as
-// internal/git runs it: no hooks, no fsmonitor, and no repository config
-// that names a program. The checkout leaves LFS files as pointers.
+// repository at Path of its main checkout and branch, for an agent whose
+// sandbox cannot write the repository's .git/worktrees. The branch and base
+// come from the agent, so each is checked as git reads it before git acts on
+// it, and git runs as internal/git runs it: no hooks, no fsmonitor, and no
+// repository config that names a program. The checkout leaves LFS files as
+// pointers.
 package taskworktree
 
 import (
@@ -173,11 +173,20 @@ type worktree struct {
 	bare         bool
 }
 
-// Dir is where task worktrees go, relative to the main checkout: the
-// directory Claude Code's EnterWorktree enters with no approval prompt.
+// Dir is where task worktrees go, relative to the main checkout.
 const Dir = ".claude/worktrees"
 
-// Create makes branch from base and its worktree at Dir/<branch> in the
+// Path is where the worktree called name goes in the main checkout main:
+// directly under Dir, each `/` of name written `+`, as Claude Code's
+// EnterWorktree places the worktree it is given by name. From inside
+// another worktree, EnterWorktree enters only a directory directly under
+// Dir with no approval prompt. Names that differ only in `/` and `+` share
+// a path.
+func Path(main, name string) string {
+	return filepath.Join(main, filepath.FromSlash(Dir), strings.ReplaceAll(name, "/", "+"))
+}
+
+// Create makes branch from base and its worktree at Path in the
 // main checkout of the repository containing dir, or recovers branch where
 // it already points at base with no worktree, with git run where ctx says
 // (git.In). Refusing a branch checked out in another worktree, it names
@@ -242,14 +251,13 @@ func Create(ctx context.Context, dir string, sessions Sessions, branchName, base
 // place is the path of the worktree name in the main checkout main, which
 // it makes git ignore there, refused where a link would lead it elsewhere.
 func (r repo) place(main worktree, name string) (string, error) {
-	rel := Dir + "/" + name
-	target := filepath.Join(main.path, filepath.FromSlash(rel))
+	target := Path(main.path, name)
 	if link := linkUnder(main.path, target); link != "" {
 		return "", refusal.New("%s is a symbolic link, so the worktree %s, which this command makes "+
 			"outside the sandbox, could land outside %s; hand the operator this message, to remove the link",
 			link, target, main.path)
 	}
-	return target, (repo{g: r.g, dir: main.path}).ignore(rel)
+	return target, (repo{g: r.g, dir: main.path}).ignore(Dir + "/" + filepath.Base(target))
 }
 
 // mainCheckout is the first of trees, the main checkout git lists, where it

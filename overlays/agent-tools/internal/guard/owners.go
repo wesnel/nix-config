@@ -14,6 +14,7 @@ import (
 	"github.com/wesnel/agent-tools/internal/env"
 	"github.com/wesnel/agent-tools/internal/gitenv"
 	"github.com/wesnel/agent-tools/internal/plans"
+	"github.com/wesnel/agent-tools/internal/taskworktree"
 )
 
 // AuthorizeGitStage rechecks that agent, in session, may still edit
@@ -323,7 +324,7 @@ func mainCheckoutRefusal(ctx context.Context, e editPath, opened []string) strin
 // OWNERS gives it to an agent other than main and the caller. A worktree
 // no plan names is allowed, so a session enters its new worktree before
 // `agent-plan new` records it. The worktree is the call's path, or, for
-// its name, that name under .claude/worktrees of the repository's main
+// its name, taskworktree.Path of that name in the repository's main
 // checkout, where Claude Code creates or resumes it. Every place that
 // checkout may be is checked, whether or not the worktree exists yet: the
 // parent of in.Cwd's git common directory, and in.Cwd's toplevel where
@@ -355,7 +356,7 @@ func checkEnterWorktree(ctx context.Context, in input) string {
 			mains = append(mains, opened[2])
 		}
 		for _, main := range mains {
-			if why := enterRefusal(ctx, in, resolved(filepath.Join(main, ".claude", "worktrees", args.Name))); why != "" {
+			if why := enterRefusal(ctx, in, resolved(taskworktree.Path(main, args.Name))); why != "" {
 				return why
 			}
 		}

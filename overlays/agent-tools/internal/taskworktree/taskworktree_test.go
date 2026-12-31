@@ -305,7 +305,10 @@ func TestCreate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(f.root, "topic", "one")
+		// One level under root, whatever the branch: from inside another
+		// worktree, Claude Code's EnterWorktree enters only such a
+		// directory without asking.
+		want := filepath.Join(f.root, "topic+one")
 		if got.Worktree != want || got.Branch != "topic/one" || got.Base != "refs/remotes/origin/main" || got.Commit != firstID || got.Recovered {
 			t.Errorf("got %+v, want worktree %s on topic/one from refs/remotes/origin/main at %s", got, want, firstID)
 		}
@@ -380,8 +383,8 @@ func TestCreate(t *testing.T) {
 		// git takes $ and ' in a branch name: the shell the command is
 		// pasted into would expand the one and end the quote at the other.
 		for _, c := range []struct{ branch, quoted string }{
-			{"topic/$draft", "topic/$draft"},
-			{"topic/it's", `topic/it'\''s`},
+			{"topic/$draft", "topic+$draft"},
+			{"topic/it's", `topic+it'\''s`},
 		} {
 			f := newFixture(t, "src/repo")
 			got, err := f.create(t, c.branch, "origin/main")
@@ -503,11 +506,20 @@ func TestCreate(t *testing.T) {
 		if err := os.MkdirAll(f.root, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, filepath.Join(f.root, "x")); err != nil {
+		if err := os.Symlink(outside, filepath.Join(f.root, "x+y")); err != nil {
 			t.Fatal(err)
 		}
 		_, err := f.create(t, "x/y", "origin/main")
 		wantRefusal(t, err, "link")
+		f.wantNoWorktree(t)
+	})
+
+	t.Run("refuses a branch whose directory another branch's worktree has", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, "src/repo")
+		taken := f.checkedOut(t, filepath.Join(f.root, "topic+one"), "topic+one")
+		_, err := f.create(t, "topic/one", "origin/main")
+		wantRefusal(t, err, taken+" already exists", "name another branch")
 		f.wantNoWorktree(t)
 	})
 

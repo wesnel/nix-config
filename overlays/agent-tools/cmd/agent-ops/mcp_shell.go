@@ -34,7 +34,7 @@ func init() {
 	mcpTools = append(mcpTools, mcpTool{
 		name: "git_task_worktree",
 		desc: "git task-worktree: create branch from base, without an upstream, and its worktree at MAIN/.claude/worktrees/BRANCH, " +
-			"MAIN being the main checkout of the worktree's repository. For an existing branch with no worktree, pass it as its own base. " +
+			"each / of BRANCH written +, MAIN being the main checkout of the worktree's repository. For an existing branch with no worktree, pass it as its own base. " +
 			"Returns branch, base (the full ref), commit, worktree and recovered, then a Claude Code coordinator's next steps.",
 		params: []mcpParam{
 			{name: "branch", kind: text, required: true, desc: "the branch to create"},
