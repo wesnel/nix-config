@@ -46,7 +46,7 @@ poll     looks for requests once, and starts at most one review. A timer
 A finished review's session stays open in Emacs until the next review
 starts, which ends it; claude --resume opens it again.
 
-The organizations it acts in come from agent-tools' config, which a
+The repositories it acts in come from agent-tools' config, which a
 home-manager switch writes. Exit status: 0 nothing needs you, 3 a review
 fell short or could not be prepared (status and poll) or the last poll
 failed (status), 2 refused or a usage error, 1 otherwise, such as a poll

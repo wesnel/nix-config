@@ -22,12 +22,12 @@ in {
       the review-watch service and shows a line in each new fish shell until
       it is retried or dismissed; `review-watch status` says what is wrong'';
 
-    organizations = mkOption {
-      type = types.nonEmptyListOf (types.strMatching "[A-Za-z0-9][A-Za-z0-9-]*");
-      example = ["ngrok-private"];
+    repositories = mkOption {
+      type = types.nonEmptyListOf (types.strMatching "[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*");
+      example = ["ngrok-private/ngrok-agent"];
       description = ''
-        The GitHub organizations whose pull requests it reviews. A request
-        from any other is ignored.
+        The GitHub repositories, as owner/name, whose pull requests it
+        reviews. A request from any other is ignored.
       '';
     };
   };
