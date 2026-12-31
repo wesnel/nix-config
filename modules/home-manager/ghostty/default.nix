@@ -36,6 +36,9 @@ in {
           "confirm-close-surface" = false;
           "font-size" = 10;
           "font-family" = "ComicShannsMono Nerd Font Mono";
+          # Ghostty's macOS default, fullscreen, would keep cmd+enter from
+          # Claude Code, which submits on it.
+          "keybind" = ["super+enter=unbind"];
         };
       };
     };

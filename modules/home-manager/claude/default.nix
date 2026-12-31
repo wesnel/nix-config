@@ -840,6 +840,23 @@ in {
         // {
           ".claude/CLAUDE.md".source = config.wgn.home.llm.instructions;
 
+          # A terminal must report extended keys for cmd+enter and ctrl+enter
+          # to arrive. Elsewhere, ctrl+x enter submits: keep that default bound.
+          ".claude/keybindings.json".text = builtins.toJSON {
+            "$schema" = "https://www.schemastore.org/claude-code-keybindings.json";
+            "$docs" = "https://code.claude.com/docs/en/keybindings";
+            bindings = [
+              {
+                context = "Chat";
+                bindings = {
+                  "enter" = "chat:newline";
+                  "cmd+enter" = "chat:submit";
+                  "ctrl+enter" = "chat:submit";
+                };
+              }
+            ];
+          };
+
           # ~/.claude/skills/questions is a real directory wherever an earlier
           # generation linked only its SKILL.md, and Home Manager refuses to
           # replace a directory with a link, so only SKILL.md is linked.
