@@ -668,10 +668,12 @@ Artifact or Pages tools; the post-tool hook records the native creation
 receipt. Later checkpoints update the same destination. References in the Org plan
 remain navigation links; the session binding determines where updates go.
 
-The global page, the open items of all plans, is configured separately under
-`wgn.home.llm.agentPlans`. The operator creates a Space page, sets
-`spacePage` to its ID, then activates the configuration. Unset, nothing is
-published.
+The global page shows the open items of every plan that has any and links the
+pull requests each records, merged and closed ones included. To stay within
+256 KiB it shows the oldest plans' counts in place of their items, then leaves
+the oldest plans out. It is configured separately under
+`wgn.home.llm.agentPlans`. The operator creates a Space page, sets `spacePage`
+to its ID, then activates the configuration. Unset, nothing is published.
 
 Its one writer is on ngrok, where `wgn.home.llm.agentPlans.enable` enables a
 launchd watcher on the plans directory with a five-minute timer. It runs
