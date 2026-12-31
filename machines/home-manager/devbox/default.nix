@@ -47,7 +47,10 @@
           organizations = ["ngrok-private"];
         };
 
-        zellij.enable = true;
+        zellij = {
+          enable = true;
+          remote.enable = true;
+        };
       };
 
       home.programs.wgn.emacs = {

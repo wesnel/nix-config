@@ -1394,6 +1394,87 @@
             touch $out
           '';
 
+      # Remote access to the devbox's zellij, with the secrets file replaced
+      # by one of the test's own, so the check does not depend on which keys
+      # secrets/wgn.yaml holds. With the tunnel's keys, ngrok accepts the
+      # rendered config, which forwards to loopback, signs visitors in with
+      # Google before anything else, denies every email but the secret one,
+      # and serves no request inspector. Without any one of them, neither
+      # ngrok secret is declared, as sops-nix would fail every other one with
+      # it, and no tunnel runs.
+      # zellij accepts its rendered config, which shares new sessions. The
+      # tools are the building system's, as the devbox's own run on Linux
+      # alone.
+      checks.zellij-remote = let
+        devbox = keys:
+          (self.homeConfigurations.devbox.extendModules {
+            modules = [
+              {
+                sops.defaultSopsFile = pkgs.lib.mkForce (builtins.toFile "secrets.yaml" (pkgs.lib.concatMapStrings (key: "${key}: x\n") keys));
+              }
+            ];
+          })
+          .config;
+        tunnelKeys = ["zellij-ngrok-authtoken" "zellij-ngrok-url" "email-work"];
+        keyed = devbox tunnelKeys;
+        # Whether a devbox whose secrets file lacks only this key keeps the
+        # web server, leaves the tunnel out and says which key to add.
+        tunnelLeftOutWithout = key: let
+          config = devbox (pkgs.lib.remove key tunnelKeys);
+        in
+          config.systemd.user.services ? zellij-web
+          && !(config.systemd.user.services ? zellij-ngrok)
+          && !(config.sops.secrets ? zellij-ngrok-authtoken)
+          && !(config.sops.secrets ? zellij-ngrok-url)
+          && builtins.any (pkgs.lib.hasSuffix "lacks ${key}.") config.warnings;
+        rendered =
+          builtins.replaceStrings
+          (map (name: keyed.sops.placeholder.${name}) tunnelKeys)
+          ["fake-token" "https://zellij.example.com" "operator@example.com"]
+          keyed.sops.templates."zellij-ngrok.yml".content;
+        unfree = import nixpkgs {
+          inherit system;
+          config.allowUnfreePredicate = package: pkgs.lib.getName package == "ngrok";
+        };
+      in
+        assert pkgs.lib.assertMsg (keyed.systemd.user.services ? zellij-ngrok)
+        "with its keys in the secrets file, the tunnel must run";
+        assert pkgs.lib.all (key:
+          pkgs.lib.assertMsg (tunnelLeftOutWithout key)
+          "without ${key} in the secrets file, the web server must stay, the tunnel must declare no secret and no service, and a warning must name the key")
+        tunnelKeys;
+        assert pkgs.lib.assertMsg (let
+          tunnel = keyed.systemd.user.services.zellij-ngrok;
+          runsWith = names: builtins.elem "sops-nix.service" names;
+        in
+          runsWith (tunnel.Unit.Requires or []) && runsWith tunnel.Unit.After && runsWith tunnel.Install.WantedBy)
+        "the tunnel must start after each successful decryption, and stay down after a failed one";
+        assert pkgs.lib.assertMsg (keyed.systemd.user.services.zellij-web.Service.KillMode == "process")
+        "stopping zellij-web must leave the sessions it started running";
+          pkgs.runCommand "zellij-remote" {
+            nativeBuildInputs = [pkgs.jq pkgs.zellij unfree.ngrok];
+            inherit rendered;
+            zellijConfig = keyed.xdg.configFile."zellij/config.kdl".text;
+            passAsFile = ["rendered" "zellijConfig"];
+          } ''
+            export HOME=$TMPDIR
+            zellij --config "$zellijConfigPath" setup --check
+            grep -qx 'web_sharing "on"' "$zellijConfigPath"
+            ngrok config check --config "$renderedPath"
+            jq -e --arg allowed "!(actions.ngrok.oauth.identity.email in ['operator@example.com'])" '
+              .agent.web_addr == false
+              and (.endpoints | length) == 1
+              and (.endpoints[0]
+                | .url == "https://zellij.example.com"
+                and .upstream.url == "http://127.0.0.1:8082"
+                and (.traffic_policy.on_http_request
+                  | .[0] == {"actions": [{"type": "oauth", "config": {"provider": "google"}}]}
+                  and .[1].expressions == [$allowed]
+                  and .[1].actions[0].type == "deny"))
+            ' "$renderedPath"
+            touch $out
+          '';
+
       # Linux's sandbox cannot bind a path that does not exist, so a write
       # grant for one does nothing. On the ngrok Mac and the devbox, the
       # sandboxWritePaths activation block, run alone, makes every directory
