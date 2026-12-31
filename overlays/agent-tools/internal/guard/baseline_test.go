@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -182,7 +181,6 @@ func TestSessionRules(t *testing.T) {
 		{true, "ssh -O exit devbox"},
 		{true, "launchctl bootout gui/501/org.x"},
 		{true, "launchctl kickstart -k gui/501/org.x"},
-		{true, "emacsclient -e '(kill-emacs)'"},
 		{true, "kill -9 -1"},
 		{true, "kill 0"},
 		{true, "rm -rf ~"},
@@ -251,11 +249,8 @@ func TestSessionRules(t *testing.T) {
 		{false, "goreleaser check"},
 		{true, "pkill -f my-test-server"},
 		{true, "killall sleep"},
-		{true, "emacsclient -s server -e '(kill-emacs)'"},
 		{false, "pkill -l"},
-		{false, "emacsclient -s /tmp/et.ab12/server -e '(kill-emacs)'"},
 		{false, "launchctl list"},
-		{false, "emacsclient -e '(+ 1 2)'"},
 		{false, "kill %1"},
 		{false, "rm -rf ./build"},
 		{false, "rm -rf ~/src/x/build"},
@@ -879,307 +874,6 @@ func TestSigning(t *testing.T) {
 	}
 }
 
-// remoteRepos are repositories whose remotes the guard resolves, under
-// root, answering as a real git does: ssh, with remotes over SSH, HTTPS,
-// an insteadOf alias (gh: for git@github.com:), an HTTPS fetch URL with an
-// SSH push URL, and groups of them; https, whose only remote is HTTPS; and
-// three whose submodules are over SSH, over HTTPS, and relative to an SSH
-// origin.
-func remoteRepos(t *testing.T, root string) []*repo {
-	t.Helper()
-	var repos []*repo
-	in := func(name string, remotes map[string]string, replies ...gittest.Reply) {
-		r := newRepo(t, filepath.Join(root, name), "main")
-		r.remotes = remotes
-		r.main().replies = replies
-		repos = append(repos, r)
-	}
-	modules := func(name, url string) gittest.Reply {
-		return gittest.Reply{
-			Args:   []string{"config", "-f", filepath.Join(root, name, ".gitmodules"), "--get-regexp", `^submodule\..*\.url$`},
-			Stdout: "submodule.m.url " + url + "\n",
-		}
-	}
-	in("ssh", map[string]string{
-		"origin": "git@github.com:o/r.git", "web": "https://github.com/o/r.git", "aliased": "git@github.com:o/r",
-		"sourcehut": "ssh://git@git.sr.ht/~w/r", "pushonly": "https://github.com/o/p.git",
-	},
-		gittest.Reply{Args: []string{"config", "--get-all", "remotes.mixed"}, Stdout: "web sourcehut\n"},
-		gittest.Reply{Args: []string{"config", "--get-all", "remotes.webonly"}, Stdout: "web pushonly\n"})
-	in("https", map[string]string{"origin": "https://github.com/o/r.git"})
-	in("sub-ssh", map[string]string{"origin": "https://github.com/o/r.git"}, modules("sub-ssh", "git@github.com:o/m.git"))
-	in("sub-https", nil, modules("sub-https", "https://github.com/o/m.git"))
-	in("sub-relative", map[string]string{"origin": "git@github.com:o/r.git"}, modules("sub-relative", "../m.git"))
-	return repos
-}
-
-// TestKeyTouch covers commands that would connect over SSH, which waits for
-// a touch of the operator's hardware key: git commands that contact a remote
-// whose URL, as git resolves it, is SSH, ssh, scp and sftp to the git hosts,
-// and the signing pass.
-func TestKeyTouch(t *testing.T) {
-	t.Parallel()
-	root := madeReal(t, t.TempDir())
-	ctx := withRepos(t, guardCtx(t), remoteRepos(t, root))
-	dir := func(name string) string { return filepath.Join(root, name) }
-	sshConfig := filepath.Join(t.TempDir(), "ssh_config")
-	if err := os.WriteFile(sshConfig, []byte("Host gh\n\tHostName github.com\nHost box\n\tHostName 192.0.2.1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ssh, https := dir("ssh"), dir("https")
-
-	cases := []struct {
-		deny         bool
-		dir, command string
-	}{
-		{true, ssh, "git fetch"},
-		{true, ssh, "git fetch origin"},
-		{true, ssh, "git fetch --prune origin main"},
-		{true, ssh, "git fetch --all"},
-		{true, ssh, "git fetch aliased"},
-		{true, ssh, "git fetch sourcehut"},
-		{true, ssh, "git fetch mixed"},
-		{true, ssh, "git fetch --multiple web sourcehut"},
-		{true, ssh, "git pull"},
-		{true, ssh, "git pull --rebase"},
-		{true, ssh, "git pull --rebase origin main"},
-		{true, ssh, "git ls-remote"},
-		{true, ssh, "git ls-remote --heads origin"},
-		{true, ssh, "git remote update"},
-		{true, ssh, "git remote update mixed"},
-		{true, ssh, "git remote show origin"},
-		{true, ssh, "git remote prune origin"},
-		{true, ssh, "git remote set-head origin --auto"},
-		{true, ssh, "git archive --remote=origin HEAD"},
-		{true, ssh, "git archive --remote origin HEAD"},
-		{true, https, "git -C " + ssh + " fetch"},
-		{true, https, "cd " + ssh + " && git pull"},
-		{true, https, "nice git -C " + ssh + " fetch origin"},
-		{true, https, "bash -c 'git -C " + ssh + " ls-remote'"},
-		{true, https, "git -c fetch.prune=true -C " + ssh + " fetch"},
-		{true, https, "git fetch git@github.com:o/r.git"},
-		{true, https, "git fetch ssh://git@github.com/o/r main"},
-		{true, https, "git pull git@git.sr.ht:~w/r main"},
-		{true, https, "git ls-remote git@github.com:o/r.git"},
-		{true, https, "git clone git@github.com:o/r.git"},
-		{true, https, "git clone --depth 1 -b main ssh://git@github.com/o/r x"},
-		{true, https, "git clone --origin up git+ssh://git@github.com/o/r"},
-		{true, https, "git submodule add git@github.com:o/m.git m"},
-		{true, dir("sub-ssh"), "git submodule update --init"},
-		{true, dir("sub-relative"), "git submodule update"},
-		{true, https, "git sign-pass"},
-		{true, https, "git sign-pass --push"},
-		{true, https, "git-sign-pass --resume"},
-		{true, https, "ssh git@github.com"},
-		{true, https, "ssh -T git@github.com"},
-		{true, https, "ssh -p 22 git@git.sr.ht"},
-		{true, https, "ssh ssh://git@github.com"},
-		{true, https, "ssh -F " + sshConfig + " gh"},
-		{true, https, "scp git@github.com:o/r/x ."},
-		{true, https, "sftp git.sr.ht"},
-		{false, ssh, "git fetch web"},
-		{false, ssh, "git fetch pushonly"},
-		{false, ssh, "git fetch webonly"},
-		{false, ssh, "git remote update webonly"},
-		{false, ssh, "git ls-remote web"},
-		{false, ssh, "git ls-remote --get-url origin"},
-		{false, ssh, "git remote show -n origin"},
-		{false, ssh, "git remote -v"},
-		{false, ssh, "git remote get-url origin"},
-		{false, ssh, "git archive HEAD"},
-		{false, ssh, "git log origin/main"},
-		{false, https, "git fetch"},
-		{false, https, "git pull --rebase"},
-		{false, https, "git ls-remote"},
-		{false, https, "git remote update"},
-		{false, https, "git fetch /srv/git/r.git"},
-		{false, https, "git clone https://github.com/o/r.git"},
-		{false, https, "git clone --origin up /srv/git/r.git x"},
-		{false, https, "git submodule add https://github.com/o/m.git m"},
-		{false, dir("sub-https"), "git submodule update --init"},
-		{false, dir("sub-ssh"), "git submodule sync"},
-		{false, dir("sub-ssh"), "git submodule status"},
-		{false, https, "ssh -F " + sshConfig + " box"},
-		{false, https, "ssh -G github.com"},
-		{false, https, "ssh -V"},
-		{false, https, "gh pr view 1"},
-	}
-	for _, c := range cases {
-		t.Run(caseName(c.deny, filepath.Base(c.dir)+": "+c.command), func(t *testing.T) {
-			t.Parallel()
-			reason := judge(ctx, c.dir, c.command)
-			if (reason != "") != c.deny {
-				t.Errorf("%s: %q: deny=%v, reason %q", filepath.Base(c.dir), c.command, !c.deny, reason)
-			}
-			if c.deny && !strings.Contains(reason, "hardware key") {
-				t.Errorf("%q: reason %q does not name the key", c.command, reason)
-			}
-			if reason != "" && !saysInstead(reason) {
-				t.Errorf("%q: reason %q does not say what to do instead", c.command, reason)
-			}
-		})
-	}
-
-	// A login to the devbox rides a master connection when one is open, and
-	// otherwise opens a connection whose agent forwards wait for a touch.
-	t.Run("the devbox", func(t *testing.T) {
-		t.Parallel()
-		// A fake ssh stands in for a live master, which only an SSH server
-		// the test cannot run would give: it answers -O check as a master
-		// opened by a plain ssh devbox or ssh devbox-agent does, finding the
-		// control path with the real ssh -G and a ControlPath of user, host
-		// and port the check's own options override, so a check that names
-		// another user, port or control path fails as ssh's does on a
-		// socket with no master. It hands every other call, ssh -G among
-		// them, to the real ssh. Each real ssh reads an empty config of the
-		// test's own, in place of the login user's and the system's, unless
-		// the command names one with a later -F.
-		live := t.TempDir()
-		empty := filepath.Join(t.TempDir(), "ssh_config")
-		if err := os.WriteFile(empty, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		real := filepath.Join(testBin, "ssh") + " -F " + empty
-		fake := "#!/bin/sh\n" +
-			"[ \"$1\" = -O ] || exec " + real + " \"$@\"\n" +
-			"[ \"$2\" = check ] || exit 1\n" +
-			"shift 2\n" +
-			"path() {\n" +
-			"\t" + real + " -G \"$@\" -o 'ControlPath=" + live + "/%r@%h:%p' |\n" +
-			"\t\twhile read -r k v; do [ \"$k\" = controlpath ] && echo \"$v\"; done\n" +
-			"}\n" +
-			"got=$(path \"$@\")\n" +
-			"[ -n \"$got\" ] && { [ \"$got\" = \"$(path devbox)\" ] || [ \"$got\" = \"$(path devbox-agent)\" ]; }\n"
-		if err := exefile.Write(filepath.Join(live, "ssh"), fake); err != nil {
-			t.Fatal(err)
-		}
-		// The real ssh, reading a config whose ControlPath names no socket.
-		noMaster := filepath.Join(t.TempDir(), "ssh_config")
-		if err := os.WriteFile(noMaster, []byte("Host *\n\tControlPath "+filepath.Join(t.TempDir(), "none")+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		for _, c := range []struct {
-			deny    bool
-			path    string
-			command string
-		}{
-			{false, live, "ssh devbox true"},
-			{false, live, "ssh devbox-agent true"},
-			{false, live, "scp notes.txt devbox:/tmp/"},
-			{false, live, "sftp devbox"},
-			{false, live, "ssh ssh://devbox"},
-			{false, live, "ssh -o ControlMaster=auto -p 22 devbox true"},
-			{false, live, "scp -P 22 notes.txt devbox:/tmp/"},
-			{true, live, "ssh -oControlPath=none devbox"},
-			{true, live, "ssh -M devbox"},
-			{true, live, "ssh -tM devbox"},
-			{true, live, "ssh -o ControlMaster=ask devbox"},
-			{true, live, "ssh ssh://devbox:2222"},
-			{true, live, "sftp sftp://devbox:2222"},
-			// ssh takes the first port given, by -p or by a URI.
-			{true, live, "ssh ssh://devbox:2222 -p 22"},
-			{false, live, "ssh -p 22 ssh://devbox:2222"},
-			// scp and sftp give ssh a URI's port in place of -P.
-			{true, live, "scp -P 22 scp://devbox:2222/notes.txt ."},
-			{true, live, "sftp -P 22 sftp://devbox:2222"},
-			{false, live, "sftp -P 2222 sftp://devbox:22"},
-			{true, live, "ssh -l other devbox"},
-			{true, live, "ssh other@devbox"},
-			{true, live, "ssh -p 2222 devbox"},
-			{true, live, "ssh devbox -p 2222 uptime"},
-			{false, live, "ssh devbox uptime -p 2222"},
-			{false, live, "ssh devbox ls -M"},
-			{true, live, "ssh -S none devbox"},
-			{true, live, "ssh -o ControlPath=none devbox"},
-			{true, live, "scp -P 2222 notes.txt devbox:/tmp/"},
-			{true, live, "sftp other@devbox"},
-			{false, testBin, "ssh -F " + noMaster + " devboxes"},
-			{true, testBin, "ssh -F " + noMaster + " devbox true"},
-			{true, testBin, "ssh -F " + noMaster + " devbox-agent"},
-			{true, testBin, "scp -F " + noMaster + " notes.txt devbox:/tmp/"},
-			{true, testBin, "sftp -F " + noMaster + " devbox"},
-			// A URI, scp and sftp take the brackets off a host.
-			{true, testBin, "ssh -F " + noMaster + " ssh://[devbox]"},
-			{true, testBin, "scp -F " + noMaster + " [devbox]:/tmp/notes.txt ."},
-			{true, testBin, "sftp -F " + noMaster + " [devbox]"},
-			{false, testBin, "ssh -F " + noMaster + " -O check devbox"},
-			// The check's own failure, ssh missing here, is no master.
-			{true, t.TempDir(), "ssh devbox true"},
-		} {
-			t.Run(caseName(c.deny, c.command), func(t *testing.T) {
-				t.Parallel()
-				reason := judge(withVars(ctx, "PATH="+c.path), https, c.command)
-				if (reason != "") != c.deny {
-					t.Errorf("%q: deny=%v, reason %q", c.command, !c.deny, reason)
-				}
-				if c.deny && !strings.Contains(reason, "hardware key") {
-					t.Errorf("%q: reason %q does not name the key", c.command, reason)
-				}
-			})
-		}
-	})
-
-	// The guard asks git for a remote's URL with the caller's environment,
-	// so an insteadOf that GIT_CONFIG_GLOBAL's file maps to SSH counts.
-	// git resolves it; here the answer rewrites the URL when the variable
-	// names that file.
-	t.Run("an insteadOf in the global configuration", func(t *testing.T) {
-		t.Parallel()
-		root := madeReal(t, t.TempDir())
-		short := newRepo(t, filepath.Join(root, "short"), "main")
-		short.remotes = map[string]string{"origin": "https://mirror.invalid/o/r"}
-		global := filepath.Join(root, "gitconfig")
-		answer := reposAnswer(t, []*repo{short})
-		ctx := git.Fake(guardCtx(t), func(dir string, env []string, stdin []byte, args []string) ([]byte, string, int) {
-			out, stderr, code := answer(dir, env, stdin, args)
-			if v, _ := envValue(env, "GIT_CONFIG_GLOBAL"); v == global && slices.Contains(args, "--get-url") {
-				out = []byte(strings.Replace(string(out), "https://mirror.invalid/", "git@github.com:", 1))
-			}
-			return out, stderr, code
-		})
-		for _, command := range []string{"git fetch", "git clone https://mirror.invalid/o/r"} {
-			if reason := judge(ctx, short.main().top, command); reason != "" {
-				t.Errorf("%q without the global insteadOf, denied: %q", command, reason)
-			}
-		}
-		ctx = withVars(ctx, "GIT_CONFIG_GLOBAL="+global)
-		for _, command := range []string{"git fetch", "git clone https://mirror.invalid/o/r"} {
-			if reason := judge(ctx, short.main().top, command); !strings.Contains(reason, "hardware key") {
-				t.Errorf("%q with the global insteadOf: reason %q", command, reason)
-			}
-		}
-	})
-
-	// Each agent is told to hand the command over as a line beginning with
-	// `!`, which its prompt runs in the session.
-	t.Run("formats", func(t *testing.T) {
-		t.Parallel()
-		for _, c := range []struct {
-			name, event string
-		}{
-			{"Claude Code", `{"tool_name":"Bash","cwd":%q,"tool_input":{"command":"git fetch origin"}}`},
-			{"Codex", `{"tool_name":"exec_command","turn_id":"t","cwd":%q,"tool_input":{"command":"git fetch origin"}}`},
-		} {
-			t.Run(c.name, func(t *testing.T) {
-				t.Parallel()
-				var out bytes.Buffer
-				mainIn(ctx, []string{"--baseline"}, strings.NewReader(fmt.Sprintf(c.event, ssh)), &out, io.Discard)
-				var decision struct {
-					HookSpecificOutput struct{ PermissionDecisionReason string }
-				}
-				json.Unmarshal(out.Bytes(), &decision)
-				reason := decision.HookSpecificOutput.PermissionDecisionReason
-				if !strings.Contains(reason, "hardware key") {
-					t.Fatalf("not denied for the key: %s", out.String())
-				}
-				if !strings.Contains(reason, "`!`") {
-					t.Errorf("reason %q does not say to begin with `!`", reason)
-				}
-			})
-		}
-	})
-}
-
 // shellEditRepos lays out, under root, a repository, work, with tracked,
 // ignored, force-added and untracked files; a scratch directory holding a
 // repository of its own; and a directory outside both. Git answers `git
@@ -1447,30 +1141,22 @@ func TestTrash(t *testing.T) {
 // if it ran without nwrap, and nwrap's own commands are allowed.
 func TestNwrap(t *testing.T) {
 	t.Parallel()
-	remotes, edits := madeReal(t, t.TempDir()), madeReal(t, t.TempDir())
-	repos := slices.Concat(remoteRepos(t, remotes), shellEditRepos(t, edits))
-	ssh := filepath.Join(remotes, "ssh")
-	work := filepath.Join(edits, "work")
-	ctx := withTrash(t, withVars(withRepos(t, guardCtx(t), repos), "TMPDIR="+filepath.Join(edits, "scratch")))
+	work := filepath.Join(madeReal(t, t.TempDir()), "work")
+	ctx := withTrash(t, withRepos(t, guardCtx(t), []*repo{newRepo(t, work, "main")}))
 
 	prefixes := []string{"nwrap", "./scripts/nwrap", "/src/ngrok/scripts/nwrap", "nwrap --", "nwrap -b main --",
 		"nwrap --branch=main", "nwrap -B feat --no-autocommit --no-copy-files --no-direnv-exec", "nwrap attach -s 3 --",
 		"nwrap -a --session=3", "nwrap --attach --session 3"}
-	for _, c := range []struct{ dir, command string }{
-		{work, "git push origin HEAD"},
-		{ssh, "git fetch origin"},
-		{work, "sed -i '' s/a/b/ a.go"},
-		{work, "rm a.go"},
-	} {
-		alone := judge(ctx, c.dir, c.command)
+	for _, command := range []string{"git tag v1", "git stash drop", "git commit --no-verify -m x", "rm a.go"} {
+		alone := judge(ctx, work, command)
 		if alone == "" {
-			t.Fatalf("%q is allowed alone, so it cannot show nwrap judged as it", c.command)
+			t.Fatalf("%q is allowed alone, so it cannot show nwrap judged as it", command)
 		}
 		for _, p := range prefixes {
-			t.Run(caseName(true, p+" "+c.command), func(t *testing.T) {
+			t.Run(caseName(true, p+" "+command), func(t *testing.T) {
 				t.Parallel()
-				if reason := judge(ctx, c.dir, p+" "+c.command); reason != alone {
-					t.Errorf("%q: reason %q, alone %q", p+" "+c.command, reason, alone)
+				if reason := judge(ctx, work, p+" "+command); reason != alone {
+					t.Errorf("%q: reason %q, alone %q", p+" "+command, reason, alone)
 				}
 			})
 		}
@@ -1486,7 +1172,7 @@ func TestNwrap(t *testing.T) {
 	}
 	// An option the guard does not know may take a value, which would then
 	// be judged as the program, so it is refused, naming the known ones.
-	for _, command := range []string{"nwrap --target main git push origin HEAD", "nwrap -x rm a.go",
+	for _, command := range []string{"nwrap --target main git tag v1", "nwrap -x rm a.go",
 		"nwrap --target=main go test ./...", "nwrap -b main --verbose -- go test ./..."} {
 		t.Run(caseName(true, command), func(t *testing.T) {
 			t.Parallel()
@@ -1609,227 +1295,6 @@ func TestKillUnseen(t *testing.T) {
 		if reason := judge(ctx, "/", command); reason != want {
 			t.Errorf("%q: reason %q, want %q", command, reason, want)
 		}
-	}
-}
-
-// A test Emacs is stopped by its own absolute socket alone.
-func TestTestEmacsSocket(t *testing.T) {
-	t.Parallel()
-	tmp := filepath.Clean(os.TempDir())
-	uid := itoa(os.Getuid())
-	for args, want := range map[string]bool{
-		"-s /tmp/et.ab12/server -e (kill-emacs)":                     true,
-		"--socket-name=/tmp/et.ab12/server --eval (kill-emacs)":      true,
-		"-s " + tmp + "/test/server -e (kill-emacs)":                 true,
-		"-s /tmp/claude-" + uid + "/x/server -e (kill-emacs)":        true,
-		"-s " + tmp + "/emacs" + uid + "/server -e (kill-emacs)":     false,
-		"-s /run/user/" + uid + "/emacs/server -e (kill-emacs)":      false,
-		"-s server -e (kill-emacs)":                                  false,
-		"-e (kill-emacs)":                                            false,
-		"-s /tmp/et.ab12/../emacs" + uid + "/server -e (kill-emacs)": false,
-		"-s /home/x/server -e (kill-emacs)":                          false,
-		"-s /tmp/et./server -e (kill-emacs)":                         false,
-		// emacsclient takes the last socket, by any abbreviation of
-		// --socket-name, its value in the next word, and clustered short
-		// options; every socket must be a test one.
-		"-s /tmp/et.ab12/server --socket=server -e (kill-emacs)":         false,
-		"-s /tmp/et.ab12/server --socket server -e (kill-emacs)":         false,
-		"-s /tmp/et.ab12/server --so=/home/x/server -e (kill-emacs)":     false,
-		"--socket /tmp/et.ab12/server -e (kill-emacs)":                   true,
-		"-ns/tmp/et.ab12/server -e (kill-emacs)":                         true,
-		"-nss /tmp/et.ab12/server -e (kill-emacs)":                       false,
-		"-nw -s /tmp/et.ab12/server -e (kill-emacs)":                     true,
-		"--s /tmp/et.ab12/server -e (kill-emacs)":                        false,
-		"-s /tmp/et.ab12/server -f /home/x/server -e (kill-emacs)":       false,
-		"-s /tmp/et.ab12/server --server-file=server -e (kill-emacs)":    false,
-		"-s /tmp/et.ab12/server --se=server -e (kill-emacs)":             false,
-		"-s " + tmp + "/EMACS" + uid + "/server -e (kill-emacs)":         runtime.GOOS != "darwin",
-		"-s /private" + tmp + "/emacs" + uid + "/server -e (kill-emacs)": false,
-		"-s /tmp/et.ab12/server -x -e (kill-emacs)":                      false,
-		"-s /tmp/et.ab12/server -- -s /home/x/server -e (kill-emacs)":    true,
-		"-e (kill-emacs) -s /tmp/et.ab12/server":                         true,
-		"-e (kill-emacs) -s":                                             false,
-	} {
-		if got := testEmacsSocket(strings.Fields(args)); got != want {
-			t.Errorf("%q: %v, want %v", args, got, want)
-		}
-	}
-}
-
-func TestEmacsAlternateEditor(t *testing.T) {
-	t.Parallel()
-	ctx := withVars(guardCtx(t), "ALTERNATE_EDITOR=false")
-	for command, deny := range map[string]bool{
-		`emacsclient -a "" -e '(+ 1 2)'`:                                    true,
-		`emacsclient --alternate-editor= -e '(+ 1 2)'`:                      true,
-		`emacsclient --alternate= -e '(+ 1 2)'`:                             true,
-		`emacsclient -na "" -e '(+ 1 2)'`:                                   true,
-		`ALTERNATE_EDITOR="" emacsclient -e '(+ 1 2)'`:                      true,
-		`env ALTERNATE_EDITOR= emacsclient -e '(+ 1 2)'`:                    true,
-		`emacsclient -a "" -s /tmp/et.ab12/server -e '(+ 1 2)'`:             false,
-		`ALTERNATE_EDITOR= emacsclient -s /tmp/et.ab12/server -e '(+ 1 2)'`: false,
-		`emacsclient -a "" -s /tmp/et.ab12/server -s server -e '(+ 1 2)'`:   true,
-		`ALTERNATE_EDITOR= emacsclient -a false -e '(+ 1 2)'`:               false,
-		`emacsclient -a "" -a false -e '(+ 1 2)'`:                           false,
-		`emacsclient -a false -a "" -e '(+ 1 2)'`:                           true,
-		`emacsclient -a false -e '(+ 1 2)'`:                                 false,
-		`emacsclient -- -a ""`:                                              false,
-		`emacsclient -r -a "" -e '(+ 1 2)'`:                                 true,
-		`emacsclient -p 1 -a "" -e '(+ 1 2)'`:                               true,
-	} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			if reason := judge(ctx, "/tmp", command); (reason != "") != deny {
-				t.Errorf("reason %q, want refusal %v", reason, deny)
-			}
-		})
-	}
-	t.Run("inherited empty editor", func(t *testing.T) {
-		t.Parallel()
-		ctx := withVars(ctx, "ALTERNATE_EDITOR=")
-		if reason := judge(ctx, "/tmp", `emacsclient -e '(+ 1 2)'`); reason == "" {
-			t.Fatal("inherited empty alternate editor was accepted")
-		}
-		if reason := judge(ctx, "/tmp", `emacsclient -a false -e '(+ 1 2)'`); reason != "" {
-			t.Fatalf("explicit nonempty alternate editor refused: %s", reason)
-		}
-	})
-}
-
-// Lisp that stops Emacs, or deletes or starts a server, goes only to a
-// test socket, and names no other server there.
-func TestEmacsServerCall(t *testing.T) {
-	t.Parallel()
-	ctx := guardCtx(t)
-	for command, deny := range map[string]bool{
-		"emacsclient -e '(server-force-delete)'":                                                   true,
-		"emacsclient --eval '(server-force-delete \"server\")'":                                    true,
-		"emacsclient -e '(server-start)'":                                                          true,
-		"emacsclient -e '(save-buffers-kill-emacs)'":                                               true,
-		"emacsclient -s server -e '(server-force-delete)'":                                         true,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-force-delete \"server\")'":                 true,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-force-delete server-name)'":                true,
-		"emacsclient -s /tmp/et.ab12/server -e '(let ((server-name \"server\")) (server-start))'":  true,
-		"emacsclient -s /tmp/et.ab12/server -e '(setq server-socket-dir \"/x\")' '(server-start)'": true,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-eval-at \"server\" (quote (kill-emacs)))'": true,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-force-delete)'":                            false,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-force-delete \"/tmp/et.ab12/server\")'":    false,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-start nil t)'":                             false,
-		"emacsclient -s /tmp/et.ab12/server -e '(kill-emacs)'":                                     false,
-		"emacsclient -s /tmp/et.ab12/server -e '(+ 1 2)'":                                          false,
-		"emacsclient -e '(restart-emacs)'":                                                         true,
-		"emacsclient -e '(server-mode -1)'":                                                        true,
-		"emacsclient -e '(server-mode)'":                                                           true,
-		"emacsclient -e '(server-stop)'":                                                           true,
-		"emacsclient -e '(delete-process server-process)'":                                         true,
-		"emacsclient -e '(+ 1 2)'":                                                                 false,
-		"emacsclient -s /tmp/et.ab12/server -e '(server-mode -1)'":                                 false,
-		"emacsclient -s /tmp/et.ab12/server -e '(restart-emacs)'":                                  false,
-		"emacsclient-30.2 -e '(kill-emacs)'":                                                       true,
-		"/nix/store/x-emacs/bin/emacsclient30 -e '(server-force-delete)'":                          true,
-		"emacsclient-30.2 -s /tmp/et.ab12/server -e '(kill-emacs)'":                                false,
-	} {
-		if got := judge(ctx, "/tmp", command) == killEmacs; got != deny {
-			t.Errorf("%q: refused %v, want %v", command, got, deny)
-		}
-	}
-}
-
-// A batch Emacs, whose own server is the operator's default one, runs no
-// Lisp that starts or deletes a server by that name or evaluates in
-// another, in its arguments or in a file it loads, unless the same Lisp
-// names a test socket as its server.
-func TestEmacsBatchServer(t *testing.T) {
-	t.Parallel()
-	ctx := guardCtx(t)
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "bad.el"), []byte("(require 'server)\n(server-force-delete)\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "good.el"), []byte("(message \"checked\")\n"), 0o644)
-	for command, deny := range map[string]bool{
-		"emacs -Q --batch --eval '(server-force-delete)'":                            true,
-		"emacs -Q --batch --eval '(server-force-delete \"server\")'":                 true,
-		"emacs -Q --batch --eval '(server-eval-at \"server\" (quote (kill-emacs)))'": true,
-		"emacs -Q --batch -l bad.el":                                                 true,
-		"emacs -Q --script " + filepath.Join(dir, "bad.el"):                          true,
-		"emacs -Q --batch --load=bad.el":                                             true,
-		"emacs -Q --batch --eval '(server-force-delete \"/tmp/et.ab12/server\")'":    false,
-		"emacs -Q --batch -l good.el -f ert-run-tests-batch-and-exit":                false,
-		"emacs -Q --batch --eval '(kill-emacs 0)'":                                   false,
-		"emacs -Q --batch --eval '(server-start)'":                                   true,
-		"emacs -Q --batch --eval '(server-mode)'":                                    true,
-		"emacs -Q --batch --eval '(server-mode 1)'":                                  true,
-		"emacs-30.2 -Q --batch --eval '(server-start)'":                              true,
-		"emacs30 -Q --batch --eval '(server-force-delete)'":                          true,
-	} {
-		if got := judge(ctx, dir, command) == emacsBatchServer; got != deny {
-			t.Errorf("%q: refused %v, want %v", command, got, deny)
-		}
-	}
-	for lisp, deny := range map[string]bool{
-		`(setq server-name "server") (server-start)`:                                  true,
-		`(setq server-name x) (server-start)`:                                         true,
-		`(setq server-name "/tmp/et.ab12/server") (server-start)`:                     false,
-		`(let ((server-name "/tmp/et.ab12/s")) (server-start) (server-force-delete))`: false,
-		// Forms named in a string or a comment are no calls.
-		`(message "server-start is a function")`:             false,
-		"(progn ;; server-start\n (message \"x\"))":          false,
-		`(message "a \"server-start\"") (insert ?")`:         false,
-		`(message "server-start") (server-start)`:            true,
-		"(progn ;; (message \"x\")\n (server-force-delete))": true,
-	} {
-		if got := judge(ctx, dir, "emacs -Q --batch --eval '"+lisp+"'") == emacsBatchServer; got != deny {
-			t.Errorf("%q: refused %v, want %v", lisp, got, deny)
-		}
-	}
-	// A loaded file is read the same way.
-	os.WriteFile(filepath.Join(dir, "mentions.el"),
-		[]byte(";; server-start is not called here\n(ert-deftest t1 () (should (fboundp 'message)) (message \"server-force-delete\"))\n"), 0o644)
-	if judge(ctx, dir, "emacs -Q --batch -l mentions.el -f ert-run-tests-batch-and-exit") != "" {
-		t.Error("a test file that names server forms only in a comment and a string is refused")
-	}
-}
-
-// A socket under a test root that links to the operator's is theirs, and
-// so is one under a link the guard cannot follow, such as one to a
-// directory that is not there.
-func TestTestEmacsSocketLink(t *testing.T) {
-	t.Parallel()
-	roots := map[string]func(t *testing.T) string{
-		"tmpdir": func(t *testing.T) string { return t.TempDir() },
-		"et": func(t *testing.T) string {
-			root, err := os.MkdirTemp("/tmp", "et.")
-			if err != nil {
-				t.Skip(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(root) })
-			return root
-		},
-	}
-	for rootName, mkRoot := range roots {
-		t.Run(rootName, func(t *testing.T) {
-			t.Parallel()
-			root := mkRoot(t)
-			for name, own := range map[string]string{
-				"existing": "/usr",
-				// A child of a device, which no system lets exist.
-				"not a directory": "/dev/null/emacs",
-				// Names in a directory of the test's own, which it never
-				// makes.
-				"missing":          filepath.Join(t.TempDir(), "gone"),
-				"missing relative": "gone",
-			} {
-				link := filepath.Join(root, name)
-				if err := os.Symlink(own, link); err != nil {
-					t.Fatal(err)
-				}
-				if testEmacsSocket([]string{"-s", link + "/server", "-e", "(kill-emacs)"}) {
-					t.Errorf("a link from %s to %s passes", link, own)
-				}
-			}
-			if !testEmacsSocket([]string{"-s", filepath.Join(root, "test", "server"), "-e", "(kill-emacs)"}) {
-				t.Errorf("%s's own socket is refused", root)
-			}
-		})
 	}
 }
 

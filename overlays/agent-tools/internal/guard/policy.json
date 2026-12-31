@@ -201,8 +201,8 @@
     "why": "The operator's session depends on these processes.",
     "scope": "baseline",
     "deny": ["pkill emacs", "killall -9 gpg-agent", "pkill -f 'emacs --daemon'", "gpgconf --kill gpg-agent", "ssh -O exit devbox",
-      "launchctl bootout gui/501/org.x", "launchctl kickstart -k gui/501/org.x", "emacsclient -e '(kill-emacs)'"],
-    "allow": ["launchctl list", "emacsclient -e '(+ 1 2)'"]
+      "launchctl bootout gui/501/org.x", "launchctl kickstart -k gui/501/org.x"],
+    "allow": ["launchctl list"]
   },
   {
     "why": "A kill by name or pattern can hit processes this session did not start; a kill by PID takes only its own.",
@@ -218,57 +218,10 @@
     "allow": ["kill -l", "kill %1", "kill -9 %2"]
   },
   {
-    "why": "Only a test Emacs this session started is stopped, by its own absolute socket.",
-    "scope": "baseline",
-    "deny": ["emacsclient -s server -e '(kill-emacs)'", "emacsclient --socket-name=server --eval '(kill-emacs)'",
-      "emacsclient -s /tmp/et.ab12/server --socket=server -e '(kill-emacs)'",
-      "emacsclient -s /tmp/et.ab12/server --socket server -e '(kill-emacs)'",
-      "emacsclient -s /tmp/et.ab12/server -f ~/.emacs.d/server/server -e '(kill-emacs)'",
-      "emacsclient --server-file=server -s /tmp/et.ab12/server -e '(kill-emacs)'"],
-    "allow": ["emacsclient -s /tmp/et.ab12/server -e '(kill-emacs)'", "emacsclient -ns/tmp/et.ab12/server -e '(kill-emacs)'",
-      "emacsclient --socket=/tmp/et.ab12/server -e '(kill-emacs)'"]
-  },
-  {
-    "why": "A server is deleted or started only in a test Emacs, by its own socket, and no Lisp sent there names another server.",
-    "scope": "baseline",
-    "deny": ["emacsclient -e '(server-force-delete)'", "emacsclient -e '(server-start)'",
-      "emacsclient -s /tmp/et.ab12/server -e '(server-force-delete \"server\")'",
-      "emacsclient -s /tmp/et.ab12/server -e '(let ((server-name \"server\")) (server-start))'",
-      "emacsclient -s /tmp/et.ab12/server -e '(server-eval-at \"server\" (quote (kill-emacs)))'",
-      "emacsclient -e '(server-mode -1)'", "emacsclient -e '(restart-emacs)'", "emacsclient -e '(server-stop)'"],
-    "allow": ["emacsclient -s /tmp/et.ab12/server -e '(server-force-delete)'",
-      "emacsclient -s /tmp/et.ab12/server -e '(server-start nil t)'",
-      "emacsclient -s /tmp/et.ab12/server -e '(server-mode -1)'"]
-  },
-  {
-    "why": "Elisp is checked by a batch Emacs with none of the operator's init; any other Emacs runs their init or a daemon.",
-    "scope": "baseline",
-    "deny": ["emacs", "emacs --batch -l test.el", "emacs -Q -nw", "emacs -Q --daemon=/tmp/et.ab12/server",
-      "emacs -Q --batch -daemon", "emacs -Q --batch --daem", "emacs -Q --batch -fg-daemon", "emacs-30.2 --daemon",
-      "emacs -Q --batch --eval '(server-force-delete)'",
-      "emacs -Q --batch --eval '(server-eval-at \"server\" (quote (kill-emacs)))'",
-      "emacs -Q --batch --eval '(server-start)'", "emacs30 -Q --batch --eval '(server-mode 1)'"],
-    "allow": ["emacs -Q --batch --init-directory=/tmp/et.ab12 -l test.el -f ert-run-tests-batch-and-exit",
-      "emacs --quick --script check.el"]
-  },
-  {
     "why": "The home directory, the root, the Nix store and the operator's keys are not the agent's to destroy.",
     "scope": "baseline",
     "deny": ["rm -rf ~", "rm -rf $HOME/", "rm -rf /", "rm -r /nix", "chmod -R 777 ~/.ssh", "trash ~/.gnupg", "rm -rf ~/*"],
     "allow": ["rm -rf ./build", "rm -rf ~/src/x/build", "chmod -R u+w result"]
-  },
-  {
-    "why": "Signing needs the hardware key.",
-    "scope": "baseline",
-    "deny": ["git sign-pass --push", "git -C /w sign-pass --notify x", "cd /w && git sign-pass"],
-    "allow": ["git status", "agent-plan sign-result 2026-10-15-git-sign-pass-notify.box.0a1b2c3d"]
-  },
-  {
-    "why": "Signing needs the hardware key.",
-    "scope": "baseline",
-    "deny": ["git-sign-pass", "/nix/store/x/bin/git-sign-pass --push"],
-    "allow": ["git status", "cat overlays/agent-tools/cmd/git-sign-'pass'/main.go",
-      "agent-plan sign-result 2026-10-15-git-sign-pass-notify.box.0a1b2c3d"]
   },
   {
     "why": "Whether a CI failure is not the PR's doing is the operator's call.",

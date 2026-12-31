@@ -701,8 +701,6 @@ func program(ctx context.Context, c call, who role, files, dir, checkout string)
 		return reviewerReport
 	case name == "git-sign-pass" && who == reviewer:
 		return reviewerReport
-	case name == "git-sign-pass":
-		return keyTouch
 	case name == "codex" && len(words) > 1 && words[1] == "queue" && !queueOnly(words[2:]):
 		return codexQueueOptions
 	case name == "curl" || name == "wget" || name == "http" || name == "https" || name == "xh" || name == "xhs":
@@ -1537,12 +1535,8 @@ func checkGitOperation(ctx context.Context, sub string, rest []string, expands [
 	case sub == "credential" && len(rest) > 0 && rest[0] == "fill",
 		sub == "credential-osxkeychain" && len(rest) > 0 && rest[0] == "get":
 		return secretRead
-	case sub == "sign-pass":
-		return keyTouch
 	case sub == "push":
 		return "Publishing a branch is the operator's step, signed with their key. Open a new branch as a draft PR with `agent-pr open`, or end your report with `git sign-pass --push` for the operator to run."
-	case overSSH(ctx, sub, rest, g):
-		return keyTouch
 	case sub == "remote" && len(rest) > 0 && (rest[0] == "add" || rest[0] == "set-url"):
 		return remotes
 	case hasFlag(rest, "--no-verify") || sub == "commit" && hasFlag(rest, "-n"):

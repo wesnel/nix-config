@@ -352,7 +352,7 @@ func testPostRecordsFacts(t *testing.T) {
 	t.Parallel()
 	ctx, w, linked, p := planned(t)
 	main := w.top
-	w.repo.remotes = map[string]string{"origin": "git@github.com:o/r.git"}
+	w.repo.origin = "git@github.com:o/r.git"
 	partFile := strings.TrimSuffix(p.File(), ".org") + ".P1.org"
 	commit := "git -c commit.gpgsign=false commit -m 'Add the loop'"
 	out := postHook(t, ctx, claudeEvent("s1", main, commit, w.commit("Add the loop")+" 1 file changed, 1 insertion(+)\n create mode 100644 a\n"))
