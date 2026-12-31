@@ -74,9 +74,9 @@ let
 
   agentPlan = getExe' cfg.agentTools "agent-plan";
 
-  # The notes repository's deploy key, which only git's ssh reads: every
-  # agent is denied it, by the guard and by Claude Code's Read rules for
-  # ~/.ssh/id_*, and the sandbox cannot read ~/.ssh at all.
+  # The notes repository's deploy key, which only git's ssh reads: Claude
+  # Code's Read rules for ~/.ssh/id_* deny it to agents, and the sandbox
+  # cannot read ~/.ssh at all.
   notesKey = "${config.home.homeDirectory}/.ssh/id_notes_deploy";
 
   # sops-nix fails every secret when one it is told of is missing from the
@@ -394,10 +394,10 @@ in {
 
       description = ''
         Absolute path prefixes of credentials, which stay out of every
-        session: the guard denies a shell command or file tool naming a path
-        that starts with one, in Claude Code and Codex alike; Claude Code's
-        `Read` is denied them through `permissions.deny`; and the host
-        sandbox denies its commands reading them. A prefix matches a file or
+        session: the host sandbox denies its commands reading them; Claude
+        Code's `Read` is denied them through `permissions.deny`; and the
+        guard denies a file tool writing a path that starts with one, in
+        Claude Code and Codex alike. A prefix matches a file or
         directory of any name it starts, as `~/.ssh/id_` does every private
         key, and one ending in `/` only that directory and what it holds.
         The guard matches one holding a glob against a path and each of its
@@ -556,8 +556,8 @@ in {
         in
           directories
           ++ credentials
-          # The guard refuses a .env file by its name; the sandbox needs
-          # these patterns.
+          # The guard keeps file tools from writing a .env file by its name;
+          # the sandbox needs these patterns.
           ++ [
             "~/git/**/.env"
             "~/git/**/.env.*"
@@ -1024,7 +1024,7 @@ in {
     };
 
     # Read by `agent-plan`, `agent-review`, agent-pr's public-text check and
-    # the guard, which keeps each plan's log append-only.
+    # the guard, which keeps file tools off each plan's files.
     xdg.configFile."agent-tools/config.json".source = agentToolsConfig;
 
     xdg.configFile.${notesSshConfigFile}.text = notesSshConfig;

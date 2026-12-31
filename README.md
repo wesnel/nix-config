@@ -237,10 +237,11 @@ one outside it. Hooks, MCP servers and the file tools run outside it.
   npm's and Cargo's logins, `~/.netrc`, agents' logins, `.env` files under
   `~/git` and the agents' worktrees, browser profiles, shell histories and
   the notes deploy key. The credentials are one list,
-  `wgn.home.llm.guard.credentialPaths`, which the guard refuses to every
-  command and file tool in Claude Code and Codex alike, with any `.env`
-  file by its name. Credential variables (`GH_TOKEN`, `SSH_AUTH_SOCK`, the
-  ngrok and API keys) are taken out of every command's environment.
+  `wgn.home.llm.guard.credentialPaths`, which the guard also keeps the file
+  tools from writing in Claude Code and Codex alike, with any `.env` file by
+  its name. A command can read a `.env` file anywhere else. Credential
+  variables (`GH_TOKEN`, `SSH_AUTH_SOCK`, the ngrok and API keys) are taken
+  out of every command's environment.
 - **Writes.** The session's working directory and temporary directory, the
   agents' worktrees, Go's and golangci-lint's caches, the Nix and uv caches.
   Never mise's or buf's caches, which commands outside the sandbox load
@@ -295,8 +296,8 @@ refusal names what it found:
 - `plan-dash snapshot`, `claim` and `release`, which write a plan mirror's
   state.
 
-None runs a program its arguments name, and the guard refuses a file
-argument that names a credential. Every other command runs in the sandbox,
+None runs a program its arguments name, and the only file one takes is a
+plan. Every other command runs in the sandbox,
 `agent-plan init` among them.
 
 In Codex a shell command that writes what its sandbox denies asks first:
@@ -861,8 +862,8 @@ Code's `--settings` or a Codex `-c` override or `-p` profile, or running
   Monitor, ExitWorktree, the file tools and MCP tools. `Read` is denied the credential files
   through `permissions.deny` instead, made from the same list as the
   guard's, `wgn.home.llm.guard.credentialPaths`. In auto mode the classifier
-  also holds every session to `autoMode.hard_deny` rules that restate the
-  guard's hardest lines in prose.
+  also holds every session to the `autoMode.hard_deny` rules, which say in
+  prose what stays the operator's.
 - Codex: `~/.codex/hooks.json`, for every tool but `write_stdin`, which
   runs no hook; so the guard refuses to start a command that only reads
   the terminal, which `write_stdin` could then drive. Codex skips a hook
@@ -870,29 +871,26 @@ Code's `--settings` or a Codex `-c` override or `-p` profile, or running
   whenever a switch or rollback changes its command: trust follows the
   command's hash.
 
-It denies what is yours to do: pushing (hand over `git sign-pass --push`,
-or open a draft with `agent-pr open`), anything else that waits for a key
-touch (`git sign-pass`, a fetch, pull, clone or ls-remote whose URL is SSH
-after `insteadOf`, and ssh, scp or sftp to github.com or git.sr.ht),
-merging, closing, marking ready,
-reviews and top-level comments, GitHub settings, gh's login and token, git
-credential and transport settings, remote rewrites, settings every worktree
-shares, defining a git alias that runs a shell command (`!…`), adding a
-git config include or writing a git config file other than with `git
-config`, discarding the main checkout's work, dropping or
-clearing the stash every worktree shares, deleting unpushed history or a worktree's
-uncommitted work, reading credentials or the whole environment, ngrok API writes, running
-with `NGROK_ENV` set to prod or stage however it is set, switching
-the system, root, publishing packages, killing Emacs, gpg-agent, ssh,
-nix-daemon or mcp-proxy, killing by name or pattern (`pkill`, `killall`)
-or any PID the session's own commands did not start or that is not
-written as a number (`kill $(pgrep …)`, `xargs kill`), stopping or
-restarting an Emacs or deleting, starting or stopping its server other
-than a test one by its own socket, sending a test one Lisp that names
-another server, destroying the home directory, the Nix store or
-your keys, switching its own hooks off, changing agent-tools' config,
-sleeping 30 seconds or more in the
-foreground, and writing a plan's log other than with `agent-plan log`.
+It denies what the sandbox lets a command do and an agent should not:
+
+- in git: changing credential, transport or signing settings, a remote, or
+  a setting every worktree shares; defining an alias that runs a shell
+  command (`!…`) or adding a config include; making tags; skipping hooks;
+  committing without `-c commit.gpgsign=false` or with a conflict marker;
+  discarding the main checkout's work; dropping or clearing the stash every
+  worktree shares; and deleting unpushed history or a worktree's
+  uncommitted work;
+- running with `NGROK_ENV` set to prod or stage, however it is set;
+- switching its own hooks off, changing agent-tools' config, and writing a
+  git config file other than with `git config`;
+- `rm`, where the Trash takes the file, and sleeping 30 seconds or more in
+  the foreground.
+
+The file tools run outside the sandbox, so it also keeps them from writing
+a credential file, a plan or its log, a demo digest or a brag file. Commands
+that push, write through `gh`, use SSH, publish, become root, switch the
+system or read a listed credential are the sandbox's to stop.
+
 MCP tools are checked against `overlays/agent-tools/internal/guard/mcp.json`.
 The [MCP servers](#mcp-servers) section lists the services and each client's
 confirmation policy. Reviewers get reads alone, and tools absent from a
@@ -929,37 +927,32 @@ are in the guard's Go tests. A call whose input the guard cannot read is
 denied, and Claude Code's hooks run with `onFailure: "block"`, so a hook
 that cannot run denies too.
 
-Each rule is held by what each harness has. In Claude Code the sandbox and
-permission rules hold most of them, and the hook catches the spellings they
-cannot see and holds the file tools, which run outside the sandbox; Codex
-has the hook, and its sandbox where the table says so:
+This is what holds each rule. Once you approve a command that Codex asks to
+run outside its sandbox, only three things hold it: the hook, the sandbox's
+denied paths, the credential files among them, and the network proxy, which
+asks you again for a host it does not allow:
 
 | Rule | Claude Code | Codex |
 |---|---|---|
-| Credential reads (paths, security, sops -d, op, pass, env dumps) | sandbox denyRead and the hook, one list | hook |
-| sudo, doas, su, pkexec, osascript | hook | hook |
-| darwin-rebuild/nixos-rebuild/home-manager switch, nix profile/copy, nix-env | hook; sandbox (profiles not writable) | hook |
-| Publishing (npm, cargo, twine, gem, docker push, goreleaser) | sandbox egress allowlist, hook, deny rules | hook |
-| NGROK_ENV prod/stage in any form; ngrok API writes | hook (sandbox scrubs the tokens); on the ngrok Mac nothing holds writes through the v4 daemon's socket, which needs no token and which the hook's `ngrok api` rule does not see | hook; on the ngrok Mac, as in Claude Code, nothing holds writes through the daemon's socket |
-| Fetch/clone/login over SSH (touch) | sandbox (no SSH_AUTH_SOCK, ~/.ssh, port 22) and hook | hook |
+| Credential files, one list | sandbox denyRead (commands), Read deny rules and hook (file tools) | sandbox (commands), hook (file tools) |
+| Root, system switches, publishing, SSH, git push and gh writes | sandbox (no privileges, keys, logins or writable profiles; egress allowlist), deny rules for the usual spellings | sandbox |
+| NGROK_ENV prod/stage in any form | hook | hook |
+| ngrok API writes | sandbox (scrubs the tokens, egress allowlist); on the ngrok Mac nothing holds writes through the v4 daemon's socket, which needs no token | sandbox; on the ngrok Mac, as in Claude Code, nothing holds writes through the daemon's socket |
 | Signing commits (touch) | sandbox (~/.gnupg, agent socket) and hook | hook |
-| git push, gh writes, GitHub API/GraphQL writes | sandbox (no credentials), hook, deny rules | hook |
 | git-state rules (main checkout, stash, worktrees, history loss, shared config, shell aliases) | hook | hook |
 | Committing a conflict marker (git commit and the --continue of rebase, cherry-pick, revert, merge and am, with a staged line, or one commit -a, a path or a git add earlier on the command line takes, starting with seven < or >) | hook | hook |
-| Shell edits of tracked files, rm where trash is | hook | hook |
+| rm where trash is | hook | hook |
 | Guard-off writes (settings, hooks, agent-tools config) | hook; sandbox for ~/.claude | hook |
-| Plan logs and files | sandbox denyWrite (Bash), Edit deny rules and hook (file tools) | sandbox read-only entries, which an approved escalated run passes, and hook |
+| Plan logs and files | sandbox denyWrite (commands), Edit deny rules and hook (file tools) | sandbox read-only entries (commands), hook (file tools) |
 | Edits while a design review the main thread started is unanswered (outside plans and scratch) | hook, from the record agent-plan remind makes when the main thread starts a design-reviewer in the background or one returns in the foreground | none: no design-reviewer type to record |
-| Destroying home, root, store, keys | sandbox and hook | hook |
-| Kills (protected processes, patterns, others' PIDs) | hook | hook |
+| Destroying home, root, store, keys | sandbox | sandbox |
 | Long foreground sleeps | hook | hook |
-| Bypass-permissions launches | disableBypassPermissionsMode and hook | hook |
+| Bypass-permissions launches | disableBypassPermissionsMode, and the sandbox around the command that launches one | sandbox around the command that launches one |
 | ExitWorktree discarding work | hook | (no such tool) |
 | Ownership fence | hook (file tools and shell) | hook |
 | Reviewer read-only | agent tools (Read, Bash, StructuredOutput) and the frontmatter hook | (no role agents) |
 | MCP reads/confirms; unlisted tools refused | hook, permission rules and mcp-proxy's filter | hook and mcp-proxy's filter |
 | Terminal readers | (n/a) | hook |
-| Emacs (forms named as written; Lisp that builds a form's name at run time is not read) | hook | hook |
 
 git itself does not use the keychain's GitHub login:
 `credential."https://github.com".helper` is empty in `wgn.home.git`.

@@ -559,7 +559,7 @@ in {
     }
 
     # Pins interactive sessions' sandbox to the profile above; the guard
-    # hook holds the rest of what Codex may do. agent-review's
+    # hook holds what the profile lets a command do. agent-review's
     # `codex exec --ignore-user-config` reads none of it. Merged into the
     # config.toml Codex writes, whose `default_permissions` wins over a
     # `sandbox_mode` in the same file but not over `--sandbox` or a
