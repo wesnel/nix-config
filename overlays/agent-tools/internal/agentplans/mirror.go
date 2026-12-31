@@ -31,7 +31,6 @@ type Mirror struct {
 	BlockHash     string         `json:"blockHash"`
 	CreateKey     string         `json:"createKey"`
 	Pending       *MirrorPending `json:"pending,omitempty"`
-	Scope         string         `json:"scope,omitempty"`
 }
 
 // MirrorPending is the native call journalled before it runs. Refused is why
@@ -46,11 +45,11 @@ type MirrorPending struct {
 
 // pendingError says a publication awaits reconciliation, and why its receipt
 // was refused when one was.
-func pendingError(scope string, p *MirrorPending) error {
+func pendingError(p *MirrorPending) error {
 	if p.Refused != "" {
-		return fmt.Errorf("%s publication pending (receipt refused: %s); operator reconciliation required", scope, p.Refused)
+		return fmt.Errorf("mirror publication pending (receipt refused: %s); operator reconciliation required", p.Refused)
 	}
-	return fmt.Errorf("%s publication pending; operator reconciliation required", scope)
+	return errors.New("mirror publication pending; operator reconciliation required")
 }
 
 // MirrorDir is where the mirrors are kept, under Dir of the process
@@ -89,12 +88,12 @@ func LoadMirror(session string) (Mirror, error) {
 	return loadMirror(session)
 }
 
-// mirrorLock serializes only one session or the singleton aggregate owner.
-func mirrorLock(key string, fn func() error) error {
+// mirrorLock serializes the changes to one session's mirror.
+func mirrorLock(session string, fn func() error) error {
 	if err := os.MkdirAll(MirrorDir(), 0700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(MirrorDir(), PageHash([]byte(key))+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(filepath.Join(MirrorDir(), PageHash([]byte(session))+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -136,9 +135,6 @@ func saveMirror(m Mirror) error {
 	if err != nil {
 		return err
 	}
-	if m.Scope == "aggregate" {
-		return mirrorWrite(filepath.Join(MirrorDir(), "aggregate-mirror.json"), b)
-	}
 	return mirrorWrite(mirrorFile(m.Session), b)
 }
 
@@ -168,7 +164,7 @@ func PrepareMirror(session, plan, title, revision string, html []byte) (Mirror, 
 			return errors.New("mirror title binding is immutable")
 		}
 		if m.Pending != nil {
-			return pendingError("mirror", m.Pending)
+			return pendingError(m.Pending)
 		}
 		m.Plan = plan
 		if reusableSnapshot(m, revision) {
@@ -201,14 +197,13 @@ func BeginMirror(session, tool, call string, input json.RawMessage) error {
 	if call == "" {
 		return errors.New("native mirror call has no identity")
 	}
-	key := mirrorCallKey(session, tool, input)
-	return mirrorLock(key, func() error {
-		m, err := loadCallMirror(session, key)
+	return mirrorLock(session, func() error {
+		m, err := loadMirror(session)
 		if err != nil {
 			return err
 		}
 		if m.Pending != nil {
-			return pendingError("mirror", m.Pending)
+			return pendingError(m.Pending)
 		}
 		if err := matchMirror(m, tool, input); err != nil {
 			return err
@@ -356,9 +351,8 @@ func RecordMirror(event []byte) error {
 	if err := currentSession(session); err != nil {
 		return err
 	}
-	key := mirrorCallKey(session, e.Tool, e.Input)
-	return mirrorLock(key, func() error {
-		m, err := loadCallMirror(session, key)
+	return mirrorLock(session, func() error {
+		m, err := loadMirror(session)
 		if err != nil {
 			return err
 		}
@@ -503,174 +497,3 @@ func applyVisualizationReceipt(m *Mirror, r pageMirrorReceipt) error {
 }
 
 func present(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
-
-type aggregateOwner struct {
-	Session string `json:"session"`
-	Target  string `json:"target"`
-}
-
-func ClaimAggregate(session string) (string, error) {
-	if err := currentSession(session); err != nil {
-		return "", err
-	}
-	if !strings.HasPrefix(session, "claude:") {
-		return "", errors.New("aggregate Artifact owner requires Claude")
-	}
-	targets, err := LoadTargets(env.Process())
-	if err != nil {
-		return "", err
-	}
-	if targets.ClaudePage == "" {
-		return "", errors.New("aggregate Artifact target is unset")
-	}
-	status := "claimed"
-	err = mirrorLock("aggregate", func() error {
-		file := filepath.Join(MirrorDir(), "aggregate.json")
-		var owner aggregateOwner
-		b, err := os.ReadFile(file)
-		if err == nil {
-			if json.Unmarshal(b, &owner) != nil {
-				return errors.New("invalid aggregate owner")
-			}
-			if owner.Session != "" && (owner.Session != session || owner.Target != targets.ClaudePage) {
-				status = "busy"
-				return nil
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		b, err = json.Marshal(aggregateOwner{session, targets.ClaudePage})
-		if err != nil {
-			return err
-		}
-		return mirrorWrite(file, b)
-	})
-	return status, err
-}
-
-func ReleaseAggregate(session string) error {
-	if err := currentSession(session); err != nil {
-		return err
-	}
-	return mirrorLock("aggregate", func() error {
-		file := filepath.Join(MirrorDir(), "aggregate.json")
-		b, err := os.ReadFile(file)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		var owner aggregateOwner
-		if json.Unmarshal(b, &owner) != nil || owner.Session != "" && owner.Session != session {
-			return errors.New("aggregate belongs to another session")
-		}
-		if m, err := loadAggregate(); err == nil && m.Pending != nil {
-			return pendingError("aggregate", m.Pending)
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return mirrorWrite(file, []byte(`{}`))
-	})
-}
-
-func loadAggregate() (Mirror, error) {
-	var m Mirror
-	b, err := os.ReadFile(filepath.Join(MirrorDir(), "aggregate-mirror.json"))
-	if err != nil {
-		return m, err
-	}
-	err = json.Unmarshal(b, &m)
-	if err == nil && (m.Scope != "aggregate" || m.File != filepath.Join(MirrorDir(), "aggregate.html")) {
-		err = errors.New("invalid aggregate mirror")
-	}
-	return m, err
-}
-
-func aggregateOwned(session string) error {
-	b, err := os.ReadFile(filepath.Join(MirrorDir(), "aggregate.json"))
-	if err != nil {
-		return err
-	}
-	var owner aggregateOwner
-	if json.Unmarshal(b, &owner) != nil || owner.Session != session {
-		return errors.New("aggregate belongs to another session")
-	}
-	targets, err := LoadTargets(env.Process())
-	if err != nil {
-		return err
-	}
-	if targets.ClaudePage == "" || owner.Target != targets.ClaudePage {
-		return errors.New("aggregate target changed")
-	}
-	return nil
-}
-
-func mirrorCallKey(session, tool string, input json.RawMessage) string {
-	if tool == "Artifact" {
-		var a struct {
-			File string `json:"file_path"`
-		}
-		if json.Unmarshal(input, &a) == nil && a.File == filepath.Join(MirrorDir(), "aggregate.html") {
-			return "aggregate"
-		}
-	}
-	return session
-}
-
-func loadCallMirror(session, key string) (Mirror, error) {
-	if key != "aggregate" {
-		return loadMirror(session)
-	}
-	if err := aggregateOwned(session); err != nil {
-		return Mirror{}, err
-	}
-	m, err := loadAggregate()
-	if err == nil && m.Session != session {
-		return Mirror{}, errors.New("aggregate snapshot belongs to another session")
-	}
-	return m, err
-}
-
-// PrepareAggregate requires explicit ownership of the configured Artifact.
-// Ownership has no expiration and cannot be released during an uncertain write.
-// Revision has the same meaning as in PrepareMirror.
-func PrepareAggregate(session, revision string, html []byte) (Mirror, error) {
-	var m Mirror
-	if err := currentSession(session); err != nil {
-		return m, err
-	}
-	if revision == "" || len(html) == 0 || len(html) > MaxSnapshot || !utf8.Valid(html) {
-		return m, errors.New("invalid aggregate snapshot")
-	}
-	err := mirrorLock("aggregate", func() error {
-		if err := aggregateOwned(session); err != nil {
-			return err
-		}
-		old, err := loadAggregate()
-		if err == nil && old.Pending != nil {
-			return pendingError("aggregate", old.Pending)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		targets, err := LoadTargets(env.Process())
-		if err != nil {
-			return err
-		}
-		if old.Page == targets.ClaudePage && reusableSnapshot(old, revision) {
-			m = old
-			m.Session = session
-			return saveMirror(m)
-		}
-		m = Mirror{Session: session, Scope: "aggregate", Plan: "aggregate", Title: "All open plan items", File: filepath.Join(MirrorDir(), "aggregate.html"), Hash: PageHash(html), Revision: revision, Backend: "claude", Page: targets.ClaudePage}
-		if old.Page == m.Page {
-			m.PublishedHash = old.PublishedHash
-		}
-		if err := mirrorWrite(m.File, html); err != nil {
-			return err
-		}
-		return saveMirror(m)
-	})
-	return m, err
-}

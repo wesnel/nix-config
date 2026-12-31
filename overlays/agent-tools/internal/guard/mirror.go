@@ -243,7 +243,7 @@ func mirrorShellMutation(ctx context.Context, command string, depth int) bool {
 			w := c.named().words
 			if len(w) > 1 && base(w[0]) == "plan-dash" {
 				switch w[1] {
-				case "snapshot", "claim", "release", "record":
+				case "snapshot", "record":
 					found = true
 				}
 			}

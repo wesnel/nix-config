@@ -59,7 +59,9 @@ func sessionPlan(c plans.Config, session string) (string, error) {
 	return "", errors.New("no session plan")
 }
 
-func snapshot(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+// snapshot prepares the session's mirror of the plan file, or of the
+// session's one plan where file is "".
+func snapshot(ctx context.Context, file string, stdout, stderr io.Writer) int {
 	session, err := mirrorSession(ctx)
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
@@ -68,16 +70,7 @@ func snapshot(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	file := ""
-	all := false
-	for _, arg := range args {
-		if arg == "--open" {
-			all = true
-		} else {
-			file = arg
-		}
-	}
-	if len(args) == 0 {
+	if file == "" {
 		file, err = sessionPlan(c, session)
 	}
 	if err != nil {
@@ -87,36 +80,12 @@ func snapshot(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	if err != nil {
 		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
-	var result agentplans.Mirror
-	if all {
-		result, err = agentplans.PrepareAggregate(session, export.MirrorRevision(html), html)
-	} else {
-		p, openErr := c.Open(file)
-		if openErr != nil {
-			return cli.Report("plan-dash", nil, openErr, 0, stdout, stderr)
-		}
-		result, err = agentplans.PrepareMirror(session, p.File(), "Current plan", export.MirrorRevision(html), html)
+	p, err := c.Open(file)
+	if err != nil {
+		return cli.Report("plan-dash", nil, err, 0, stdout, stderr)
 	}
+	result, err := agentplans.PrepareMirror(session, p.File(), "Current plan", export.MirrorRevision(html), html)
 	return cli.Report("plan-dash", result, err, 0, stdout, stderr)
-}
-
-func mirrorClaim(ctx context.Context, release bool, stdout, stderr io.Writer) int {
-	session, err := mirrorSession(ctx)
-	status := "released"
-	if err == nil {
-		if release {
-			err = agentplans.ReleaseAggregate(session)
-		} else {
-			status, err = agentplans.ClaimAggregate(session)
-		}
-	}
-	targets, targetErr := agentplans.LoadTargets(env.From(ctx))
-	err = errors.Join(err, targetErr)
-	return cli.Report("plan-dash", struct {
-		Status string `json:"status"`
-		Page   string `json:"page"`
-		Owner  string `json:"owner"`
-	}{status, targets.ClaudePage, session}, err, 0, stdout, stderr)
 }
 
 func mirrorRecord(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) int {

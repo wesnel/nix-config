@@ -1,5 +1,5 @@
 {lib}: rec {
-  planMirrorCommands = ["snapshot" "claim" "release"];
+  planMirrorCommands = ["snapshot"];
 
   # Callers add skills of their own straight to the set, which never passes
   # through the option's type, so the shorthands are accepted here too.

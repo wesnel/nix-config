@@ -60,6 +60,40 @@ func TestMirrorCLI(t *testing.T) {
 			t.Fatalf("snapshot: %+v, read %v, html %s", result, err, data)
 		}
 	})
+	t.Run("snapshot PLAN names one of a session's plans", func(t *testing.T) {
+		ctx, _ := setUp(t)
+		ctx = env.With(ctx, env.From(ctx).Set("CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=mirror-session"))
+		mirrorReadsProcess(t, ctx)
+		c, err := plans.Load(env.From(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var files []string
+		for _, slug := range []string{"first", "second"} {
+			p, err := c.New(ctx, plans.NewOptions{Title: "The " + slug + " plan", Slug: slug, Goal: "Show it.", Sessions: []string{"codex:mirror-session"}}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, p.File)
+		}
+		var out, errout bytes.Buffer
+		if code := run(ctx, []string{"snapshot"}, &out, &errout); code != 1 || !strings.Contains(errout.String(), "session matches 2 plans") {
+			t.Fatalf("snapshot without PLAN exit %d: %s %s", code, out.String(), errout.String())
+		}
+		out.Reset()
+		errout.Reset()
+		if code := run(ctx, []string{"snapshot", files[0]}, &out, &errout); code != 0 {
+			t.Fatalf("snapshot PLAN exit %d: %s", code, errout.String())
+		}
+		var result struct{ File, Plan string }
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(result.File)
+		if err != nil || result.Plan != files[0] || !strings.Contains(string(data), "The first plan") {
+			t.Errorf("snapshot PLAN: %+v, read %v, html %s", result, err, data)
+		}
+	})
 }
 
 // mirrorReadsProcess sets in this process's environment, for the rest of
@@ -121,7 +155,8 @@ func TestRetiredCommands(t *testing.T) {
 	if err := os.WriteFile(env.From(ctx).Get("AGENT_TOOLS_CONFIG"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"watch"}, {"page"}, {"page", "published"}, {"prime"}, {"space"}, {"export"}} {
+	for _, args := range [][]string{{"watch"}, {"page"}, {"page", "published"}, {"prime"}, {"space"}, {"export"},
+		{"claim"}, {"release"}, {"snapshot", "--open"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			var out, errout bytes.Buffer
 			if code := run(ctx, args, &out, &errout); code != 2 || out.Len() != 0 || !strings.Contains(errout.String(), "snapshot") {
@@ -145,7 +180,8 @@ func TestUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "refresh") ||
 		!strings.Contains(stdout.String(), "snapshot") || strings.Contains(stdout.String(), "  watch ") ||
-		strings.Contains(stdout.String(), "  export ") {
+		strings.Contains(stdout.String(), "  export ") || strings.Contains(stdout.String(), "  claim ") ||
+		strings.Contains(stdout.String(), "--open") {
 		t.Errorf("--help: exit %d: %s", code, stdout.String())
 	}
 }

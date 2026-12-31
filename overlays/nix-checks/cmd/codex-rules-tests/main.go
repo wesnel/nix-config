@@ -179,13 +179,9 @@ func (t *tests) installed(state string) {
 			state, promptRules)
 	}
 	slices.Sort(mirrorRules)
-	want := []string{
-		`prefix_rule(pattern=["plan-dash","claim"], decision="allow")`,
-		`prefix_rule(pattern=["plan-dash","release"], decision="allow")`,
-		`prefix_rule(pattern=["plan-dash","snapshot"], decision="allow")`,
-	}
+	want := []string{`prefix_rule(pattern=["plan-dash","snapshot"], decision="allow")`}
 	if !slices.Equal(mirrorRules, want) {
-		c.Fatalf("over a %s nix.rules: only snapshot, claim and release may bypass the command sandbox: %q", state, mirrorRules)
+		c.Fatalf("over a %s nix.rules: only snapshot may bypass the command sandbox: %q", state, mirrorRules)
 	}
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		c.Fatalf("over a %s nix.rules: nix.rules has mode %o, not 600", state, mode)
@@ -234,10 +230,9 @@ func (t *tests) native(codex string) {
 		expected *string
 	}{
 		{[]string{"snapshot"}, &allow},
-		{[]string{"snapshot", "--open"}, &allow},
 		{[]string{"snapshot", "/fixture/plan.org"}, &allow},
-		{[]string{"claim"}, &allow},
-		{[]string{"release"}, &allow},
+		{[]string{"claim"}, nil},
+		{[]string{"release"}, nil},
 		{[]string{"record"}, nil},
 		{[]string{"refresh"}, nil},
 		{[]string{"remind"}, nil},

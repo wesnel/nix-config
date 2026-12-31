@@ -14,7 +14,7 @@
   home,
   mirrorState,
 }: let
-  mirrorCommands = ["plan-dash claim *" "plan-dash release *" "plan-dash snapshot *"];
+  mirrorCommands = ["plan-dash snapshot *"];
   hasStateWrite = paths:
     builtins.any
     (path: let

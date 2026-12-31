@@ -46,7 +46,7 @@ let
       inherit (cfg.review) privateModules;
     };
     agentPlans = {
-      inherit (cfg.agentPlans) enable claudePage spacePage;
+      inherit (cfg.agentPlans) enable spacePage;
     };
     # Read by agent-spawn (internal/agentspawn), which takes the socket and
     # the programs from here alone, never from a caller.
@@ -280,27 +280,16 @@ in {
     # Read by plan-dash from agentPlans in agent-tools/config.json, which is
     # read-only and guarded, so no session can point publication elsewhere.
     agentPlans = {
-      enable = mkEnableOption "refreshing the configured Space plan mirror on macOS";
-
-      claudePage = mkOption {
-        type = types.nullOr (types.strMatching "https://claude\\.ai/(code/)?artifact/[A-Za-z0-9-]{1,100}");
-        default = null;
-
-        description = ''
-          The aggregate Agent plans artifact URL. A working Claude session
-          publishes it through the plan-mirrors skill after taking a claim.
-          The operator creates the artifact, configures its URL and activates
-          before a session publishes aggregate updates.
-        '';
-      };
+      enable = mkEnableOption "refreshing the global Agent plans page on macOS";
 
       spacePage = mkOption {
         type = types.nullOr (types.strMatching "[A-Za-z0-9_-]{1,256}");
         default = null;
 
         description = ''
-          The aggregate Agent plans Space page ID. The macOS refresh worker
-          updates its visualization block without starting a model turn.
+          The Space page ID of the global Agent plans page. The macOS refresh
+          worker, its only writer, updates its visualization block without
+          starting a model turn.
           The operator creates the page, configures its ID and activates.
           Unset, refresh publishes nothing. Requires Codex signed in with
           the Space plugin connected on the host running refresh.

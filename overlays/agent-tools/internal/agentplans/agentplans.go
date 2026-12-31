@@ -42,15 +42,13 @@ const MaxSnapshot = 256 << 10
 // Session is the session's working directory, which holds its settings.
 func Session(e env.Env) string { return filepath.Join(Dir(e), "session") }
 
-// Targets are where the dashboard is published, each "" where the machine
-// sets none: "agentPlans" in agent-tools' config.json, which the llm
-// module writes from wgn.home.llm.agentPlans. The file is the operator's,
-// read-only and guarded, so no session can point publication elsewhere.
+// Targets are where the global page is published: "agentPlans" in
+// agent-tools' config.json, which the llm module writes from
+// wgn.home.llm.agentPlans. The file is the operator's, read-only and
+// guarded, so no session can point publication elsewhere.
 type Targets struct {
-	// ClaudePage is the Agent plans artifact's claude.ai URL.
-	ClaudePage string `json:"claudePage"`
 	// SpacePage is the ID of the ChatGPT Space page plan-dash refresh
-	// publishes to.
+	// publishes to, "" where the machine sets none.
 	SpacePage string `json:"spacePage"`
 }
 
@@ -73,20 +71,13 @@ func LoadTargets(e env.Env) (Targets, error) {
 	}
 	var config struct {
 		AgentPlans struct {
-			ClaudePage *string `json:"claudePage"`
-			SpacePage  *string `json:"spacePage"`
+			SpacePage *string `json:"spacePage"`
 		} `json:"agentPlans"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return Targets{}, fmt.Errorf("%s: %w", file, err)
 	}
 	var t Targets
-	if p := config.AgentPlans.ClaudePage; p != nil {
-		if !pageURL.MatchString(*p) {
-			return Targets{}, fmt.Errorf("%s: agentPlans.claudePage is not an artifact's claude.ai URL, https://claude.ai/artifact/ID", file)
-		}
-		t.ClaudePage = *p
-	}
 	if p := config.AgentPlans.SpacePage; p != nil {
 		if !spacePage.MatchString(*p) {
 			return Targets{}, fmt.Errorf("%s: agentPlans.spacePage is not a Space page's ID", file)
